@@ -1,0 +1,9 @@
+# OAuth credentials / local script mapping
+.clasprc.json
+.clasp.json
+.env
+.env.*
+*.pem
+*.key
+node_modules/
+.DS_Store
