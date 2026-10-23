@@ -15,7 +15,7 @@ Run these commands on your own computer:
 ```bash
 git clone https://github.com/VladIsLove16/Mospoly_MtsLinkConnector.git
 cd Mospoly_MtsLinkConnector
-npm install -g @google/clasp@3.2.0
+npm install -g @google/clasp
 clasp login
 clasp clone 1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc --rootDir src
 git status
@@ -36,11 +36,11 @@ Clasp stores the Google project mapping in `.clasp.json`, and the user OAuth ses
 To enable it after the source has been imported and validated, set the following GitHub Actions repository secrets at **Settings → Secrets and variables → Actions → New repository secret**:
 
 - `CLASPRC_JSON`: the **entire text** of `~/.clasprc.json` on the machine used with `clasp login`; sensitive OAuth refresh token.
-- `CLASP_JSON`: the **entire text** of `.clasp.json` inside this repository folder after the clone.
+- `CLASP_SCRIPT_ID`: the existing Google Apps Script ID (`1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc`).
 
-The workflow at `.github/workflows/deploy.yml` uses **Actions → Deploy Apps Script → Run workflow**. It will refuse to run without valid source files, credentials, or the expected Script ID. It **overwrites** the live Apps Script source when manually dispatched; always review changes first. Changes to script properties are not deployed by this workflow.
+The workflow at `.github/workflows/deploy.yml` uses **Actions → Deploy Apps Script → Run workflow**. It will refuse to run if source files, credentials, or the expected Script ID are missing. It **overwrites** the live Apps Script source when manually dispatched; always review changes first. Changes to script properties are not deployed by this workflow.
 
-**Security:** GitHub Actions secrets are privileged. Use an approved Google account, restrict repo/Actions access, and revoke tokens if compromised. Do not copy either secret into ChatGPT, commits, screenshots, or issues.
+**Security:** GitHub Actions secrets are privileged. Use an approved Google account, restrict repo/Actions access, and revoke tokens if compromised. Do not copy the OAuth secret into ChatGPT, commits, screenshots, or issues.
 
 ## Development workflow
 
