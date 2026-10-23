@@ -1,0 +1,27 @@
+
+
+// МТС Линк | Модуль: Menu.gs
+// Все команды меню Google Таблиц: только onOpen()
+// Версия: 2026-10-23 | Перенесено из рабочего исходника БЕЗ изменения логики.
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('МТС Линк')
+    .addItem('1. Показать данные выбранной строки', 'mtsRoomsPreviewSelected')
+    .addItem('2. Проверить API и доступ к сотрудникам', 'mtsRoomsTestApi')
+    .addItem('3. Проверить комнаты и свободные места', 'mtsRoomsCheckCapacity')
+    .addSeparator()
+    .addItem('4. Создать одну встречу (Комната 270–350)', 'mtsRoomsCreateOne')
+    .addItem('5. Создать до 10 встреч (Комната 270–350)', 'mtsRoomsCreateTen')
+    .addSeparator()
+    .addItem('Записи: создать/открыть журнал', 'mtsRecOpenRegister')
+    .addItem('Записи: найти для выбранной встречи', 'mtsRecDiscoverForMeeting')
+    .addItem('Записи: конвертировать выбранную', 'mtsRecStartConversion')
+    .addItem('Записи: проверить одну конвертацию', 'mtsRecCheckConversion')
+    .addItem('Записи: проверить следующие 10', 'mtsRecCheckTen')
+    .addSeparator()
+    .addItem('Записи: скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
+    .addItem('Записи: загрузить небольшой MP4 в Drive', 'mtsRecUploadSmallToDrive')
+    .addToUi();
+}
+
+
