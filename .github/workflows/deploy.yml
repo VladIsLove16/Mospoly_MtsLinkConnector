@@ -1,0 +1,37 @@
+name: Deploy Apps Script (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source and target
+        env:
+          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+        run: |
+          test -n "$SCRIPT_ID" || { echo "Missing CLASP_SCRIPT_ID"; exit 1; }
+          test "$SCRIPT_ID" = "1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc" || { echo "Unexpected script ID"; exit 1; }
+          test -f src/appsscript.json || { echo "Import the existing Apps Script into src/ first"; exit 1; }
+          find src -maxdepth 1 -name '*.gs' -type f | grep -q . || { echo "No Apps Script code to deploy"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set up clasp credentials
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+        run: |
+          test -n "$CLASPRC_JSON" || { echo "Missing CLASPRC_JSON"; exit 1; }
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+          printf '{"scriptId":"%s","rootDir":"src"}\n' "$SCRIPT_ID" > .clasp.json
+      - name: Publish source to existing Apps Script
+        run: |
+          npm install -g @google/clasp
+          clasp push --force
