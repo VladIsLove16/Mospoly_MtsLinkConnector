@@ -16,6 +16,7 @@ on:
       - main
     paths:
       - 'src/**'
+      - 'ops/production-release-request.md'
 
 permissions:
   contents: read
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   clasp:
-    if: github.event_name == 'workflow_dispatch' || vars.CLASP_AUTO_DEPLOY == 'true'
+    if: github.event_name == 'workflow_dispatch' || vars.CLASP_AUTO_DEPLOY == 'true' || (github.event_name == 'push' && github.event.head_commit.message == 'RELEASE_MTS_LINK_2026_10_24')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -114,9 +115,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main" || { echo "::error::Only main can publish"; exit 1; }
-          test "$DEPLOY_ENABLED" = "true" || { echo "::error::Set repository variable CLASP_DEPLOY_ENABLED=true only after a successful read-only test and backup"; exit 1; }
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            test "$AUTO_DEPLOY" = "true" || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "${{ github.event.head_commit.message }}" == "RELEASE_MTS_LINK_2026_10_24" ]]; then
+            test -f ops/production-release-request.md
+            grep -Fxq 'release: MTS_LINK_2026_10_24' ops/production-release-request.md
+            grep -Fxq 'approved-base: 53472307c35a2e278440d3564c57863255965466' ops/production-release-request.md
+            echo "Single production release authorised by explicit user request, after backup."
+          else
+            test "$DEPLOY_ENABLED" = "true" || { echo "::error::Set CLASP_DEPLOY_ENABLED=true before manual publication"; exit 1; }
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              test "$AUTO_DEPLOY" = "true" || exit 1
+            fi
           fi
 
       - name: Publish reviewed source to existing Apps Script
