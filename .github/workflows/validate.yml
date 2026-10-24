@@ -38,8 +38,8 @@ jobs:
       - name: Execute local regression tests if provided
         shell: bash
         run: |
-          if test -f tests/safety.test.cjs; then
-            node --test tests/safety.test.cjs
+          if compgen -G 'tests/*.test.cjs' > /dev/null; then
+            node --test tests/*.test.cjs
           else
             echo "No regression test suite in this branch yet"
           fi
