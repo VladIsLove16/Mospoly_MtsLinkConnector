@@ -21,6 +21,22 @@ function onOpen() {
     .addSeparator()
     .addItem('Записи: скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
     .addItem('Записи: загрузить небольшой MP4 в Drive', 'mtsRecUploadSmallToDrive')
+    .addSeparator()
+    .addItem('Партнёры: проверить все строки', 'mtsPartnersPreviewAll')
+    .addItem('Партнёры: проверить выделенные строки', 'mtsPartnersPreviewSelected')
+    .addItem('Партнёры: заполнить пустые поля', 'mtsPartnersApplyAll')
+    .addSeparator()
+    .addItem('Пакет: привязать существующие ссылки', 'mtsBulkBindSelected')
+    .addItem('Пакет: создать встречи из выделения', 'mtsBulkCreateSelected')
+    .addItem('Пакет: найти записи', 'mtsBulkDiscoverSelected')
+    .addItem('Пакет: запустить конвертации', 'mtsBulkConvertSelected')
+    .addItem('Пакет: проверить конвертации', 'mtsBulkCheckSelected')
+    .addItem('Пакет: отправить MP4 в Яндекс Диск', 'mtsBulkUploadSelected')
+    .addItem('Пакет: проверить Яндекс Диск', 'mtsBulkCheckYandexSelected')
+    .addSeparator()
+    .addItem('Яндекс: проверить подключение', 'mtsYdTestConnection')
+    .addItem('Яндекс: загрузить выбранную MP4', 'mtsYdStartSelected')
+    .addItem('Яндекс: проверить загрузку', 'mtsYdCheckSelected')
     .addToUi();
 }
 
