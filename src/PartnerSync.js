@@ -10,6 +10,7 @@
 const MTS_PARTNERS=Object.freeze({
   registry:'МТС Партнёры',id:'ID связи',
   fields:['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя'],
+  optional:['менеджеры','менеджер'],
   batch:120,maxMs:210000
 });
 function mtsPartnerNorm_(v){return String(v==null?'':v).replace(/\u00a0/g,' ').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
@@ -99,6 +100,7 @@ function mtsPartnerPlan_(opts){
       else partnerKeys.set(r.key,unique);
       if(r.id){if(partnerIds.has(r.id))conflicts.push('Повтор ID связи у партнёров: '+r.id);else partnerIds.set(r.id,unique);}
       const m=r.id?byId.get(r.id)||byKey.get(r.key):byKey.get(r.key);
+      if(r.id&&!m){conflicts.push('Потеряна основная строка для ID связи '+r.id+' — не создавать дубликат.');continue;}
       if(m&&r.id&&m.id&&r.id!==m.id)conflicts.push('Несовпадение ID связи: '+r.key);
       if(m&&m.id&&byId.has(m.id)&&byId.get(m.id)!==m)conflicts.push('Неоднозначный ID: '+r.key);
       if(!all&&(!m||!selected.has(m.row)))continue;
@@ -118,7 +120,7 @@ function mtsPartnerPlan_(opts){
     }
     const ops=[];
     if(m){
-      for(const field of MTS_PARTNERS.fields){
+      for(const field of MTS_PARTNERS.fields.concat(MTS_PARTNERS.optional)){
         if(!ph[mtsPartnerNorm_(field)])continue;
         const source=mtsPartnerGet_(p,ph,field);
         const dest=mtsPartnerGet_(m,mh,field);
@@ -154,12 +156,16 @@ function mtsPartnerRun_(opts){
     if(report.conflicts.length||dryRun)return report;
     const {main,mh}=plan;
     const mainId=mtsPartnerAddColumn_(main,mh,MTS_PARTNERS.id);
+    for(const e of plan.plan)for(const field of MTS_PARTNERS.optional){
+      if(e.item.ph[mtsPartnerNorm_(field)]&&mtsPartnerGet_(e.item.p,e.item.ph,field))
+        mtsPartnerAddColumn_(main,mh,field);
+    }
     for(const entry of plan.plan){
       const {p,ph,m}=entry.item,partnerId=mtsPartnerAddColumn_(p.sh,ph,MTS_PARTNERS.id);
       const id=p.id||(m&&m.id)||Utilities.getUuid();
       if(!m){
         const values=new Array(main.getLastColumn()).fill('');
-        for(const field of MTS_PARTNERS.fields){
+        for(const field of MTS_PARTNERS.fields.concat(MTS_PARTNERS.optional)){
           const col=mh[mtsPartnerNorm_(field)];
           if(col)values[col-1]=mtsPartnerGet_(p,ph,field);
         }
