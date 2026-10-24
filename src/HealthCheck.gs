@@ -17,6 +17,7 @@ function mtsHealthCheck() {
     mtsTokenConfigured:!!props.getProperty('MTS_TOKEN'),
     yandexTokenConfigured:!!props.getProperty('MTS_YANDEX_TOKEN'),
     automationEnabled:props.getProperty('MTS_AUTO_ENABLED')==='true',
+    recordingAutomationEnabled:props.getProperty('MTS_AUTO_RECORDINGS')==='true',
     partnerRecordLinksEnabled:props.getProperty('MTS_AUTO_PARTNER_LINKS')==='true',
     rowsInMaster:main?Math.max(0,main.getLastRow()-1):0
   };
