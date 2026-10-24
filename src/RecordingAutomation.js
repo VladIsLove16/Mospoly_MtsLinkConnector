@@ -1,0 +1,261 @@
+/**
+ * RecordingAutomation.js
+ * Unattended, bounded pipeline. NEVER deletes MTS records; public links require separate opt-in.
+ * Reads organisation-wide /records, matches only verified session IDs in master.
+ * Script properties: MTS_MASTER_SHEET, MTS_AUTO_ENABLED=true, optional
+ * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
+ * MTS_AUTO_PARTNER_LINKS=true.
+ */
+const MTS_AUTO=Object.freeze({discover:80,convert:3,check:20,upload:3,uploadCheck:20,minutes:4});
+function mtsAutoProps_(){return PropertiesService.getScriptProperties();}
+function mtsAutoMaster_(){
+  const name=mtsAutoProps_().getProperty('MTS_MASTER_SHEET');
+  if(!name)throw Error('MTS_MASTER_SHEET не настроен.');
+  const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if(!sh)throw Error('Основной лист '+name+' не найден.');
+  return sh;
+}
+function mtsAutoIndex_(){
+  const sh=mtsAutoMaster_(),h=mtsRoomsHeaderMap_(sh);
+  const linkCol=(h['ссылка']||[])[0];
+  if(!linkCol)throw Error('Нет столбца «ссылка».');
+  const n=sh.getLastRow()-1,bySession=new Map();
+  if(n<1)return bySession;
+  const notes=sh.getRange(2,linkCol,n,1).getNotes();
+  const rows=sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues();
+  const idCol=mtsPartnerHeader_(sh)[mtsPartnerNorm_('ID связи')];
+  for(let i=0;i<n;i++){
+    const note=notes[i][0];
+    if(!note||!note.startsWith(MTS_ROOMS.statePrefix))continue;
+    let state;try{state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));}catch(_){continue;}
+    if(!state.sessionId||!state.eventId)continue;
+    const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
+      ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),title:rows[i][(h['дисциплина']||[])[0]-1]||'',
+      link:rows[i][linkCol-1]||'',linkId:idCol?rows[i][idCol-1]||'':''};
+    if(!d.link||!d.title)continue;
+    if(bySession.has(d.sessionId))throw Error('ID сессии '+d.sessionId+' сопоставлен нескольким строкам.');
+    bySession.set(d.sessionId,d);
+  }
+  return bySession;
+}
+function mtsAutoDiscover_(ctx){
+  const now=new Date();
+  const defaultFrom=Utilities.formatDate(new Date(now.getTime()-8*86400000),'Europe/Moscow','yyyy-MM-dd');
+  const date=mtsAutoProps_().getProperty('MTS_AUTO_FROM')||defaultFrom;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('MTS_AUTO_FROM: нужен формат yyyy-MM-dd.');
+  const index=ctx.index;
+  // Organisation-wide query: no userId. Never infer recordings by folder absence.
+  const remote=mtsRecAllRecords_(date+' 00:00:00',null);
+  const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
+  let matched=0,added=0;
+  for(const item of remote){
+    if(Date.now()>ctx.deadline||added>=MTS_AUTO.discover)break;
+    const sessionId=String(item.eventSession&&item.eventSession.id||'');
+    const row=index.get(sessionId),id=String(item.id||'');
+    if(!row||!id)continue;
+    matched++;
+    if(seen.has(id))continue;
+    mtsRecAppend_(sh,{
+      'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
+      'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
+      'Название записи':String(item.name||row.title),
+      'Статус конвертации':'Найдена, не конвертирована'
+    });
+    seen.add(id);added++;
+  }
+  return {remote:remote.length,matched,added};
+}
+function mtsAutoRecordRows_(sh,filter,max,cursorKey){
+  const result=[],n=sh.getLastRow()-1;
+  if(n<1)return result;
+  const cols=mtsRecColumns_(sh);
+  // Read the entire journal ONCE instead of one remote Sheets call per cell/row.
+  const values=sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues();
+  const prop=mtsAutoProps_();
+  const start=cursorKey?Math.max(0,Math.min(n-1,Number(prop.getProperty(cursorKey)||0))):0;
+  let examined=0;
+  for(;examined<n&&result.length<max;examined++){
+    const idx=(start+examined)%n;
+    const vals=values[idx];
+    const preview={row:idx+2,get(name){
+      const col=cols[mtsRoomsNormalize_(name)];
+      if(!col)throw Error('Нет столбца '+name);
+      return String(vals[col-1]||'').trim();
+    }};
+    if(filter(preview))result.push(mtsRecContext_(sh,idx+2));
+  }
+  if(cursorKey)prop.setProperty(cursorKey,String((start+examined)%n));
+  return result;
+}
+function mtsAutoConvert_(ctx){
+  const sh=mtsRecSheet_();
+  const candidates=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации')==='Найдена, не конвертирована'&&
+    /^\d+$/.test(c.get('ID записи'))&&ctx.index.has(c.get('ID сессии')),MTS_AUTO.convert*8,'MTS_AUTO_CONVERT_CURSOR');
+  if(!candidates.length)return {started:0,existing:0};
+  const selected={sh,rows:candidates.map(c=>c.row)};
+  const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,x.ownerId]));
+  // Any error accessing remote conversions aborts to prevent duplicate jobs.
+  const remote=mtsBulkRemoteConversions_(selected,owners);
+  let started=0,existing=0;const usedOwners=new Set();
+  for(const c of candidates){
+    if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
+    const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
+    const old=remote.conversions.get(id);
+    if(old&&old.id){
+      c.set('ID конвертации',String(old.id));
+      c.set('Статус конвертации',String(old.state||'waiting').toLowerCase());
+      existing++;continue;
+    }
+    if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+    c.set('Статус конвертации','Запрос отправлен — проверить');
+    SpreadsheetApp.flush();
+    try{
+      const result=mtsRoomsApi_('post','records/'+encodeURIComponent(id)+'/conversions',
+        {quality:'720',view:'chat'});
+      if(!result||!result.id)throw Error('API не вернул ID конвертации.');
+      c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
+      usedOwners.add(owner);remote.busy.add(owner);started++;
+    }catch(e){
+      c.set('Статус конвертации','Ошибка запуска — проверить вручную');
+      c.set('Комментарий',String(e.message||e).slice(0,300));
+    }
+  }return {started,existing};
+}
+function mtsAutoCheckConversions_(ctx){
+  const sh=mtsRecSheet_();let done=0,checked=0;
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
+    !['completed','failed','canceled','cancelled'].includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
+  for(const c of cands){
+    if(Date.now()>ctx.deadline)break;
+    try{if(mtsRecRefresh_(c)==='completed')done++;checked++;}
+    catch(e){c.set('Комментарий',String(e.message||e).slice(0,300));}
+  }return {checked,done};
+}
+function mtsAutoUpload_(ctx){
+  const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
+  let uploaded=0;
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации').toLowerCase()==='completed'&&
+    !c.get('Яндекс: путь')&&!c.get('Яндекс: операция')&&!c.get('Яндекс: статус')&&
+    !c.get('Яндекс: ссылка'),MTS_AUTO.upload,'MTS_AUTO_UPLOAD_CURSOR');
+  for(const c of cands){
+    if(Date.now()>ctx.deadline)break;
+    try{mtsYdSubmit_(c,true);uploaded++;}
+    catch(e){c.set('Яндекс: ошибка',String(e.message||e).slice(0,300));}
+  }return {uploaded};
+}
+function mtsAutoCheckUploads_(ctx){
+  const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
+  let checked=0,done=0;
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: путь')&&c.get('Яндекс: статус')!=='Загружено',MTS_AUTO.uploadCheck,'MTS_AUTO_UPLOADCHECK_CURSOR');
+  for(const c of cands){
+    if(Date.now()>ctx.deadline)break;
+    try{if(mtsYdCheck_(c)==='Загружено')done++;checked++;}
+    catch(e){c.set('Яндекс: ошибка',String(e.message||e).slice(0,300));}
+  }return {checked,done};
+}
+/**
+ * Publishing changes file privacy. Deliberately OFF unless a separate explicit
+ * MTS_AUTO_PUBLIC_YANDEX=true flag is enabled after privacy approval.
+ */
+function mtsAutoPublishLinks_(ctx){
+  if(mtsAutoProps_().getProperty('MTS_AUTO_PUBLIC_YANDEX')!=='true')return {disabled:true};
+  const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: статус')==='Загружено'&&
+    !!c.get('Яндекс: путь')&&!c.get('Яндекс: ссылка'),3,'MTS_AUTO_PUBLIC_CURSOR');
+  let published=0;
+  for(const c of cands){
+    if(Date.now()>ctx.deadline)break;
+    try{
+      const path=c.get('Яндекс: путь');
+      const resource=mtsYdGetResource_(path);
+      // Reverify existence and file size before making it public.
+      mtsYdConfirmFile_(c,resource);
+      mtsYdRequest_('put','/resources/publish',{path});
+      const after=mtsYdGetResource_(path);
+      if(!/^https:\/\//.test(String(after&&after.public_url||'')))
+        throw Error('Яндекс не вернул public_url');
+      c.set('Яндекс: ссылка',after.public_url);published++;
+    }catch(e){c.set('Яндекс: ошибка','Публикация: '+String(e.message||e).slice(0,250));}
+  }return {published};
+}
+function mtsAutoPartnerLinks_(ctx){
+  if(mtsAutoProps_().getProperty('MTS_AUTO_PARTNER_LINKS')!=='true')return {disabled:true};
+  const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
+  const headers=['ID связи','Дисциплина','Дата занятия','ID записи','ID сессии','Ссылка на запись'];
+  const targets=new Map();
+  for(const r of mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet())){
+    const book=SpreadsheetApp.openById(r.id),source=book.getSheetByName(r.name);
+    if(!source)continue;
+    const h=mtsPartnerHeader_(source),col=h[mtsPartnerNorm_('ID связи')];
+    if(!col)continue;
+    const ids=new Set(mtsPartnerRows_(source,h).map(x=>x.id).filter(Boolean));
+    const journal=book.getSheetByName('МТС Записи')||book.insertSheet('МТС Записи');
+    if(journal.getLastRow()===0)journal.getRange(1,1,1,headers.length).setValues([headers]);
+    const jh=mtsPartnerHeader_(journal);
+    if(headers.some(x=>!jh[mtsPartnerNorm_(x)]))throw Error('Неожиданные столбцы листа записей партнёра '+r.name);
+    const recordCol=jh[mtsPartnerNorm_('ID записи')];
+    const stored=new Set(journal.getLastRow()>1?
+      journal.getRange(2,recordCol,journal.getLastRow()-1).getDisplayValues().map(v=>String(v[0])):[]);
+    for(const id of ids) {
+      if(targets.has(id))throw Error('ID связи '+id+' обнаружен у нескольких партнёров.');
+      targets.set(id,{journal,jh,stored});
+    }
+  }
+  let copied=0;
+  for(const c of mtsAutoRecordRows_(sh,c=>c.get('Яндекс: статус')==='Загружено'&&
+     /^https:\/\//.test(c.get('Яндекс: ссылка')),200)){
+    if(Date.now()>ctx.deadline||copied>=40)break;
+    const master=ctx.index.get(c.get('ID сессии'));
+    if(!master||!master.linkId)continue;
+    const t=targets.get(master.linkId),id=c.get('ID записи');
+    if(!t||t.stored.has(id))continue;
+    const record={
+      'ID связи':master.linkId,'Дисциплина':master.title,'Дата занятия':c.get('Дата записи'),
+      'ID записи':id,'ID сессии':master.sessionId,'Ссылка на запись':c.get('Яндекс: ссылка')
+    };
+    const vals=new Array(t.journal.getLastColumn()).fill('');
+    for(const k of headers)vals[t.jh[mtsPartnerNorm_(k)]-1]=record[k];
+    t.journal.appendRow(vals);t.stored.add(id);copied++;
+  }
+  return {copied};
+}
+function mtsAutoDaily(){
+  const p=mtsAutoProps_();
+  if(p.getProperty('MTS_AUTO_ENABLED')!=='true'||p.getProperty('MTS_AUTO_RECORDINGS')!=='true') {
+    Logger.log('Записи: пропуск, отсутствуют разрешения MTS_AUTO_ENABLED=true и MTS_AUTO_RECORDINGS=true.');
+    return {skipped:true};
+  }
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))return;
+  try{
+    const ctx={index:mtsAutoIndex_(),deadline:Date.now()+MTS_AUTO.minutes*60000};
+    const report={at:new Date().toISOString(),meetings:ctx.index.size};
+    report.discover=mtsAutoDiscover_(ctx);
+    if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
+    if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
+    if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
+    if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
+    if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
+    Logger.log(JSON.stringify(report));
+  }finally{lock.releaseLock();}
+}
+function mtsAutoInstallDailyTrigger(){
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('Расписание МТС Линк',
+    'Создать ежедневные триггеры: партнёры ~02:00, встречи ~03:00, записи ~04:00? '+
+    'Они ничего не изменяют до явной настройки MTS_AUTO_ENABLED=true и отдельных флагов.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const handlers=[
+    {name:'mtsAutoPartnerDaily',hour:2},
+    {name:'mtsAutoMeetingDaily',hour:3},
+    {name:'mtsAutoDaily',hour:4}
+  ];
+  const existing=new Set(ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction()));
+  let added=0;
+  for(const h of handlers)if(!existing.has(h.name)){
+    ScriptApp.newTrigger(h.name).timeBased().everyDays(1).atHour(h.hour).create();added++;
+  }
+  ui.alert('Готово. Установлено новых заданий: '+added+
+    '. Действия выключены до явного разрешения через Script Properties.');
+}
