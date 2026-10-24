@@ -6,6 +6,9 @@
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('МТС Линк')
+    .addItem('Проверить конфигурацию автоматизации', 'mtsHealthCheckFromMenu')
+    .addItem('Установить ежедневное расписание (без активации)', 'mtsAutoInstallDailyTrigger')
+    .addSeparator()
     .addItem('1. Показать данные выбранной строки', 'mtsRoomsPreviewSelected')
     .addItem('2. Проверить API и доступ к сотрудникам', 'mtsRoomsTestApi')
     .addItem('3. Проверить комнаты и свободные места', 'mtsRoomsCheckCapacity')
