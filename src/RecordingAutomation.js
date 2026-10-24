@@ -219,8 +219,11 @@ function mtsAutoPartnerLinks_(ctx){
   return {copied};
 }
 function mtsAutoDaily(){
-  const p=mtsAutoProps_();if(p.getProperty('MTS_AUTO_ENABLED')!=='true')
-    throw Error('Автоматизация выключена. Установите MTS_AUTO_ENABLED=true только после тестирования.');
+  const p=mtsAutoProps_();
+  if(p.getProperty('MTS_AUTO_ENABLED')!=='true'||p.getProperty('MTS_AUTO_RECORDINGS')!=='true') {
+    Logger.log('Записи: пропуск, отсутствуют разрешения MTS_AUTO_ENABLED=true и MTS_AUTO_RECORDINGS=true.');
+    return {skipped:true};
+  }
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(10000))return;
   try{
