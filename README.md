@@ -4,13 +4,13 @@ Google Apps Script automation for MTS Link meetings and recordings.
 
 **Production Apps Script:** `1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc`
 
-> The live Apps Script has **not** yet been imported into this repository. Do **not** run the Deploy workflow until `src/` is populated with the exact working source and reviewed.
+> The working Apps Script source was imported into `src/` in commit `2287584`. New automation modules are being developed in a draft pull request. **Do not deploy to production before a tested pilot and a backup of the current Google Apps Script.** See [rollout checklist](docs/ROLLOUT_AUTOMATION_2026-10-24.md).
 
-## One-time import of the EXISTING Google Apps Script
+## Historical first import of the EXISTING Google Apps Script (already completed)
 
 Prerequisites: [Node.js](https://nodejs.org/), Git, a Google account that can edit the existing script, and the [Apps Script API enabled](https://script.google.com/home/usersettings).
 
-Run these commands on your own computer:
+These commands document the **already completed** first import. Do not repeat `clasp clone` into an existing populated project directory:
 
 ```bash
 git clone https://github.com/VladIsLove16/Mospoly_MtsLinkConnector.git
@@ -21,7 +21,7 @@ clasp clone 1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc --rootDir 
 git status
 ```
 
-This downloads the **current script**; it does not overwrite it. Check that `src/appsscript.json` and the existing `.gs` files are present before committing:
+This imported the source on 2026-10-23 as `.js` files alongside `src/appsscript.json`. The following historical commands are not a required deployment step:
 
 ```bash
 git add src
@@ -38,7 +38,7 @@ To enable it after the source has been imported and validated, set the following
 - `CLASPRC_JSON`: the **entire text** of `~/.clasprc.json` on the machine used with `clasp login`; sensitive OAuth refresh token.
 - `CLASP_SCRIPT_ID`: the existing Google Apps Script ID (`1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc`).
 
-The workflow at `.github/workflows/deploy.yml` uses **Actions → Deploy Apps Script → Run workflow**. It will refuse to run if source files, credentials, or the expected Script ID are missing. It **overwrites** the live Apps Script source when manually dispatched; always review changes first. Changes to script properties are not deployed by this workflow.
+The workflow at `.github/workflows/deploy.yml` uses **Actions → Deploy Apps Script → Run workflow**. It checks for an existing `.gs` file (`src/HealthCheck.gs` in the automation branch), configured credentials, and the expected Script ID. It **overwrites** the live Apps Script source when manually dispatched; always review changes first. Changes to script properties are not deployed by this workflow.
 
 **Security:** GitHub Actions secrets are privileged. Use an approved Google account, restrict repo/Actions access, and revoke tokens if compromised. Do not copy the OAuth secret into ChatGPT, commits, screenshots, or issues.
 
