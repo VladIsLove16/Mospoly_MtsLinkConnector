@@ -2,6 +2,10 @@ name: Check clasp access (read only)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/backup-requests/request.md'
 
 permissions:
   contents: read
@@ -42,6 +46,13 @@ jobs:
           test "$count" -gt 0
           echo "Clasp can read the correct Apps Script project. Files: $count"
           echo "No source files have been modified in Google."
+      - name: Save read-only production backup as private artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-apps-script-readonly-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/readonly-clasp-check/src/
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove local OAuth credential
         if: always()
         shell: bash
