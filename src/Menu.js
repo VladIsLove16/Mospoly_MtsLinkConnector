@@ -32,6 +32,7 @@ function onOpen() {
     .addSeparator()
     .addItem('Партнёры: проверить все строки', 'mtsPartnersPreviewAll')
     .addItem('Партнёры: проверить выделенные строки', 'mtsPartnersPreviewSelected')
+    .addItem('Партнёры: применить выделенные строки', 'mtsPartnersApplySelected')
     .addItem('Партнёры: заполнить пустые поля', 'mtsPartnersApplyAll')
     .addSeparator()
     .addItem('Пакет: привязать существующие ссылки', 'mtsBulkBindSelected')
