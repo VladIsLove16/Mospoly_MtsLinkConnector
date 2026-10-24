@@ -1,0 +1,78 @@
+/**
+ * MeetingAutomation.js — optional daily master reconciliation.
+ * NEVER runs unless MTS_AUTO_ENABLED and individual feature flag are both true.
+ * Flags: MTS_AUTO_PARTNERS=true, MTS_AUTO_CREATE_MEETINGS=true,
+ * MTS_AUTO_UPDATE_MEETINGS=true.
+ */
+function mtsAutoPartnerDaily(){
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty('MTS_AUTO_ENABLED')!=='true'||p.getProperty('MTS_AUTO_PARTNERS')!=='true')return;
+  const r=mtsPartnerRun_({dryRun:false,scope:'all'});
+  Logger.log('Partners: '+JSON.stringify(r));
+  if(r.conflicts.length)throw Error('Партнёрская синхронизация остановлена: '+r.conflicts.slice(0,5).join('; '));
+}
+function mtsAutoCreateMeetingsBatch_(){
+  const sh=mtsAutoMaster_(),map=mtsRoomsHeaderMap_(sh);
+  const required=['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя',
+    'ссылка','дата создания','аккаунт'];
+  for(const col of required)if(!map[col].length)throw Error('Нужен столбец '+col+' в основной таблице.');
+  const count=Math.max(0,sh.getLastRow()-1);
+  if(!count)return {created:0,scanned:0};
+  const all=new Set(),duplicated=new Set();
+  for(let row=2;row<=sh.getLastRow();row++){
+    const d=mtsRoomsRow_(sh,row,map);
+    if(!d.title||!d.description)continue;
+    const k=mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
+    if(all.has(k))duplicated.add(k);else all.add(k);
+  }
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(30000))throw Error('Создание встреч: другой запуск ещё работает.');
+  try{
+    const props=PropertiesService.getScriptProperties();
+    const key='MTS_AUTO_CREATE_CURSOR';
+    const start=Math.max(2,Math.min(sh.getLastRow(),Number(props.getProperty(key)||2)));
+    const snapshot=mtsRoomsSnapshot_();
+    let visited=0,created=0,skipped=0;
+    const issues=[],began=Date.now();
+    while(visited<count&&created<4&&Date.now()-began<180000){
+      const row=2+((start-2+visited)%count);visited++;
+      const d=mtsRoomsRow_(sh,row,map);
+      if(!d.title||d.link){skipped++;continue;}
+      const k=mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
+      if(duplicated.has(k)){issues.push('Строка '+row+': неоднозначное имя преподавателя и дисциплина.');continue;}
+      if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
+        issues.push('Строка '+row+': неполные обязательные данные.');continue;
+      }
+      const cell=sh.getRange(row,map['ссылка'][0]);
+      const existing=mtsRoomsReadState_(cell);
+      const room=existing&&existing.ownerId?
+        snapshot.rooms.find(r=>String(r.id)===String(existing.ownerId)):
+        snapshot.rooms.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
+      if(!room){issues.push('Комнаты закончились либо недоступен сохранённый владелец.');break;}
+      try{
+        const added=mtsRoomsCreateRow_(sh,d,map,room,existing);
+        if(added)snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id))||0)+1);
+        created++;
+      }catch(e){
+        issues.push('Строка '+row+': '+String(e.message||e));
+        // Stop after ambiguous API result. The saved cell note protects against duplicates.
+        break;
+      }
+    }
+    const next=2+((start-2+visited)%count);
+    props.setProperty(key,String(next));
+    return {created,skipped,scanned:visited,issues,nextRow:next};
+  }finally{lock.releaseLock();}
+}
+function mtsAutoMeetingDaily(){
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty('MTS_AUTO_ENABLED')!=='true')return;
+  if(p.getProperty('MTS_AUTO_CREATE_MEETINGS')==='true'){
+    const created=mtsAutoCreateMeetingsBatch_();
+    Logger.log('Auto meetings create: '+JSON.stringify(created));
+  }
+  if(p.getProperty('MTS_AUTO_UPDATE_MEETINGS')==='true'){
+    const updated=mtsMeetingBulk_({dryRun:false,scope:'all',limit:8});
+    Logger.log('Auto meetings reconcile: '+JSON.stringify(updated));
+  }
+}
