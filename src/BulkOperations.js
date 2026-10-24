@@ -315,7 +315,7 @@ function mtsBulkRemoteConversions_(selected, owners) {
   const dates=entries.map(c=>Date.parse(c.get('Дата записи'))).filter(Number.isFinite);
   const fallback=Date.now()-365*86400000;
   const minDate=dates.length?Math.min(...dates):fallback;
-  const from=new Date(Math.min(minDate,fallback)).toISOString().slice(0,10);
+  const from=new Date(Math.max(0,minDate-2*86400000)).toISOString().slice(0,10);
   const remote=mtsRoomsListAll_('converted-records?from='+encodeURIComponent(from));
   const conversions=new Map();
   const busy=new Set();
@@ -325,7 +325,7 @@ function mtsBulkRemoteConversions_(selected, owners) {
       const key=String(recordId);
       if(!conversions.has(key)) conversions.set(key,item);
     }
-    const sessionId=item.eventSession && item.eventSession.id;
+    const sessionId=item.recordFile && item.recordFile.eventSession && item.recordFile.eventSession.id;
     const owner=sessionId!=null?owners.get(String(sessionId)):null;
     const state=String(item.state||'').toLowerCase();
     if(owner && state && !/^(completed|failed|error|canceled|cancelled)$/.test(state)) busy.add(owner);
