@@ -64,17 +64,32 @@ function mtsAutoDiscover_(ctx){
   }
   return {remote:remote.length,matched,added};
 }
-function mtsAutoRecordRows_(sh,filter,max){
-  const result=[];const last=sh.getLastRow();
-  for(let i=2;i<=last&&result.length<max;i++){
-    const c=mtsRecContext_(sh,i);
-    if(filter(c))result.push(c);
-  }return result;
+function mtsAutoRecordRows_(sh,filter,max,cursorKey){
+  const result=[],n=sh.getLastRow()-1;
+  if(n<1)return result;
+  const cols=mtsRecColumns_(sh);
+  // Read the entire journal ONCE instead of one remote Sheets call per cell/row.
+  const values=sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues();
+  const prop=mtsAutoProps_();
+  const start=cursorKey?Math.max(0,Math.min(n-1,Number(prop.getProperty(cursorKey)||0))):0;
+  let examined=0;
+  for(;examined<n&&result.length<max;examined++){
+    const idx=(start+examined)%n;
+    const vals=values[idx];
+    const preview={row:idx+2,get(name){
+      const col=cols[mtsRoomsNormalize_(name)];
+      if(!col)throw Error('Нет столбца '+name);
+      return String(vals[col-1]||'').trim();
+    }};
+    if(filter(preview))result.push(mtsRecContext_(sh,idx+2));
+  }
+  if(cursorKey)prop.setProperty(cursorKey,String((start+examined)%n));
+  return result;
 }
 function mtsAutoConvert_(ctx){
   const sh=mtsRecSheet_();
   const candidates=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации')==='Найдена, не конвертирована'&&
-    /^\d+$/.test(c.get('ID записи'))&&ctx.index.has(c.get('ID сессии')),MTS_AUTO.convert*8);
+    /^\d+$/.test(c.get('ID записи'))&&ctx.index.has(c.get('ID сессии')),MTS_AUTO.convert*8,'MTS_AUTO_CONVERT_CURSOR');
   if(!candidates.length)return {started:0,existing:0};
   const selected={sh,rows:candidates.map(c=>c.row)};
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,x.ownerId]));
@@ -108,7 +123,7 @@ function mtsAutoConvert_(ctx){
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
-    !['completed','failed','canceled','cancelled'].includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check);
+    !['completed','failed','canceled','cancelled'].includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
     try{if(mtsRecRefresh_(c)==='completed')done++;checked++;}
@@ -120,7 +135,7 @@ function mtsAutoUpload_(ctx){
   let uploaded=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации').toLowerCase()==='completed'&&
     !c.get('Яндекс: путь')&&!c.get('Яндекс: операция')&&!c.get('Яндекс: статус')&&
-    !c.get('Яндекс: ссылка'),MTS_AUTO.upload);
+    !c.get('Яндекс: ссылка'),MTS_AUTO.upload,'MTS_AUTO_UPLOAD_CURSOR');
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
     try{mtsYdSubmit_(c,true);uploaded++;}
@@ -130,7 +145,7 @@ function mtsAutoUpload_(ctx){
 function mtsAutoCheckUploads_(ctx){
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
   let checked=0,done=0;
-  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: путь')&&c.get('Яндекс: статус')!=='Загружено',MTS_AUTO.uploadCheck);
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: путь')&&c.get('Яндекс: статус')!=='Загружено',MTS_AUTO.uploadCheck,'MTS_AUTO_UPLOADCHECK_CURSOR');
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
     try{if(mtsYdCheck_(c)==='Загружено')done++;checked++;}
