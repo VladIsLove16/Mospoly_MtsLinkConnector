@@ -152,6 +152,31 @@ function mtsAutoCheckUploads_(ctx){
     catch(e){c.set('Яндекс: ошибка',String(e.message||e).slice(0,300));}
   }return {checked,done};
 }
+/**
+ * Publishing changes file privacy. Deliberately OFF unless a separate explicit
+ * MTS_AUTO_PUBLIC_YANDEX=true flag is enabled after privacy approval.
+ */
+function mtsAutoPublishLinks_(ctx){
+  if(mtsAutoProps_().getProperty('MTS_AUTO_PUBLIC_YANDEX')!=='true')return {disabled:true};
+  const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: статус')==='Загружено'&&
+    !!c.get('Яндекс: путь')&&!c.get('Яндекс: ссылка'),3,'MTS_AUTO_PUBLIC_CURSOR');
+  let published=0;
+  for(const c of cands){
+    if(Date.now()>ctx.deadline)break;
+    try{
+      const path=c.get('Яндекс: путь');
+      const resource=mtsYdGetResource_(path);
+      // Reverify existence and file size before making it public.
+      mtsYdConfirmFile_(c,resource);
+      mtsYdRequest_('put','/resources/publish',{path});
+      const after=mtsYdGetResource_(path);
+      if(!/^https:\/\//.test(String(after&&after.public_url||'')))
+        throw Error('Яндекс не вернул public_url');
+      c.set('Яндекс: ссылка',after.public_url);published++;
+    }catch(e){c.set('Яндекс: ошибка','Публикация: '+String(e.message||e).slice(0,250));}
+  }return {published};
+}
 function mtsAutoPartnerLinks_(ctx){
   if(mtsAutoProps_().getProperty('MTS_AUTO_PARTNER_LINKS')!=='true')return {disabled:true};
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
@@ -206,6 +231,7 @@ function mtsAutoDaily(){
     if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
     if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
     if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
     if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
     Logger.log(JSON.stringify(report));
   }finally{lock.releaseLock();}
