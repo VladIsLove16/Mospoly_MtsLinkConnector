@@ -1,37 +1,130 @@
-name: Deploy Apps Script (manual)
+name: Deploy Apps Script (guarded)
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = read-only backup; publish = replace live code (requires opt-in)'
+        required: true
+        type: choice
+        options:
+          - check
+          - publish
+        default: check
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
 
 permissions:
   contents: read
 
+concurrency:
+  group: production-apps-script
+  cancel-in-progress: false
+
 jobs:
-  deploy:
+  clasp:
+    if: github.event_name == 'workflow_dispatch' || vars.CLASP_AUTO_DEPLOY == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify source and target
+      - name: Checkout reviewed repository source
+        uses: actions/checkout@v4
+
+      - name: Verify target and test local source
+        shell: bash
         env:
           SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
         run: |
-          test -n "$SCRIPT_ID" || { echo "Missing CLASP_SCRIPT_ID"; exit 1; }
-          test "$SCRIPT_ID" = "1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc" || { echo "Unexpected script ID"; exit 1; }
-          test -f src/appsscript.json || { echo "Import the existing Apps Script into src/ first"; exit 1; }
-          find src -maxdepth 1 -name '*.gs' -type f | grep -q . || { echo "No Apps Script code to deploy"; exit 1; }
-      - uses: actions/setup-node@v4
+          set -euo pipefail
+          test -n "$SCRIPT_ID" || { echo "::error::CLASP_SCRIPT_ID secret is missing"; exit 1; }
+          test "$SCRIPT_ID" = "1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc" || {
+            echo "::error::Unexpected Apps Script ID"; exit 1;
+          }
+          test -s src/appsscript.json
+          find src -maxdepth 1 -type f \( -name '*.js' -o -name '*.gs' \) | grep -q . || {
+            echo "::error::No Apps Script source files found"; exit 1;
+          }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Set up clasp credentials
+
+      - name: Syntax and regression checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'const f=require("fs"),p=require("path");for(const x of f.readdirSync("src"))if(/\.(js|gs)$/.test(x))new Function(f.readFileSync(p.join("src",x),"utf8"));JSON.parse(f.readFileSync("src/appsscript.json","utf8"));console.log("Source syntax and manifest: OK")'
+          if test -f tests/safety.test.cjs; then node --test tests/safety.test.cjs; fi
+
+      - name: Prepare clasp authorization
+        shell: bash
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
           SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
         run: |
-          test -n "$CLASPRC_JSON" || { echo "Missing CLASPRC_JSON"; exit 1; }
+          set -euo pipefail
+          test -n "$CLASPRC_JSON" || { echo "::error::Missing CLASPRC_JSON secret"; exit 1; }
+          node -e 'JSON.parse(process.env.CLASPRC_JSON)'
           printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
           chmod 600 "$HOME/.clasprc.json"
-          printf '{"scriptId":"%s","rootDir":"src"}\n' "$SCRIPT_ID" > .clasp.json
-      - name: Publish source to existing Apps Script
+          node -e 'const f=require("fs");f.writeFileSync(".clasp.json",JSON.stringify({scriptId:process.env.SCRIPT_ID,rootDir:"src"}))'
+          chmod 600 .clasp.json
+
+      - name: Install clasp
+        run: npm install -g @google/clasp
+
+      - name: Read-only snapshot of current live Apps Script
+        shell: bash
+        env:
+          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
         run: |
-          npm install -g @google/clasp
-          clasp push --force
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/apps-script-before-deploy"
+          mkdir -p "$backup_dir"
+          (
+            cd "$backup_dir"
+            clasp clone-script "$SCRIPT_ID" --rootDir src
+            test -s src/appsscript.json
+            find src -maxdepth 1 -type f \( -name '*.js' -o -name '*.gs' \) | grep -q . || exit 1
+          )
+          echo "Verified snapshot of existing Apps Script; publication has not started."
+
+      - name: Save live backup artifact before any publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-apps-script-before-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/apps-script-before-deploy/src/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Inspect source files to be uploaded (read only)
+        shell: bash
+        run: clasp show-file-status
+
+      - name: Require explicit permission for live publication
+        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish') || github.event_name == 'push'
+        shell: bash
+        env:
+          DEPLOY_ENABLED: ${{ vars.CLASP_DEPLOY_ENABLED }}
+          AUTO_DEPLOY: ${{ vars.CLASP_AUTO_DEPLOY }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "::error::Only main can publish"; exit 1; }
+          test "$DEPLOY_ENABLED" = "true" || { echo "::error::Set repository variable CLASP_DEPLOY_ENABLED=true only after a successful read-only test and backup"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            test "$AUTO_DEPLOY" = "true" || exit 1
+          fi
+
+      - name: Publish reviewed source to existing Apps Script
+        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish') || github.event_name == 'push'
+        shell: bash
+        run: clasp push --force
+
+      - name: Remove temporary OAuth files
+        if: always()
+        shell: bash
+        run: rm -f "$HOME/.clasprc.json" .clasp.json
