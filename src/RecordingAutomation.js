@@ -212,10 +212,20 @@ function mtsAutoDaily(){
 }
 function mtsAutoInstallDailyTrigger(){
   const ui=SpreadsheetApp.getUi();
-  if(ui.alert('Расписание МТС Линк','Установить ежедневный запуск в 04:00 по времени проекта? Реальная обработка начнётся только если задано свойство MTS_AUTO_ENABLED=true.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  if(ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='mtsAutoDaily')){
-    ui.alert('Ежедневное задание уже установлено.');return;
+  if(ui.alert('Расписание МТС Линк',
+    'Создать ежедневные триггеры: партнёры ~02:00, встречи ~03:00, записи ~04:00? '+
+    'Они ничего не изменяют до явной настройки MTS_AUTO_ENABLED=true и отдельных флагов.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const handlers=[
+    {name:'mtsAutoPartnerDaily',hour:2},
+    {name:'mtsAutoMeetingDaily',hour:3},
+    {name:'mtsAutoDaily',hour:4}
+  ];
+  const existing=new Set(ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction()));
+  let added=0;
+  for(const h of handlers)if(!existing.has(h.name)){
+    ScriptApp.newTrigger(h.name).timeBased().everyDays(1).atHour(h.hour).create();added++;
   }
-  ScriptApp.newTrigger('mtsAutoDaily').timeBased().everyDays(1).atHour(4).create();
-  ui.alert('Ежедневное задание установлено, но включается только через MTS_AUTO_ENABLED=true.');
+  ui.alert('Готово. Установлено новых заданий: '+added+
+    '. Действия выключены до явного разрешения через Script Properties.');
 }
