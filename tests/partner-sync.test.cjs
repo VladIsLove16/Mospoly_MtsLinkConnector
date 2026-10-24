@@ -95,3 +95,12 @@ test('conflicting meeting links are never overwritten',()=>{
   assert.ok(result.conflicts.length>0);
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
 });
+
+test('duplicate composite key stops write operations',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu','']);
+  const snapshot=JSON.stringify([f.main.rows,f.partner.rows]);
+  const r=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.ok(r.conflicts.length>0);
+  assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),snapshot);
+});
