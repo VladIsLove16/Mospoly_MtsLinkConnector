@@ -1,135 +1,207 @@
 /**
- * PartnerSync.js — безопасная синхронизация партнёрских Google Таблиц.
- * Таблица "МТС Партнёры": столбцы "таблица" (ID/URL), "лист" (имя), "активен" (да/нет).
- * Script Property MTS_MASTER_SHEET: название листа основной таблицы.
- * Данные преподавателя/дисциплины/почт: партнёр -> основная таблица.
- * Ссылка: основная таблица -> партнёр. Ни при каких обстоятельствах не стирает заполненные конфликты.
- * Важно: ключ ФИО+дисциплина неустойчив при изменении этих полей.
- * Для неизменных связей после первой синхронизации используйте "ID связи" в обеих таблицах.
+ * PartnerSync.js — partner data -> master, meeting links -> partner.
+ *
+ * Master sheet: Script Property MTS_MASTER_SHEET.
+ * Registry "МТС Партнёры": таблица | лист | активен (optional).
+ * Stable matching: "ID связи" first, then unique (teacher, subject).
+ * Safe by default: preview, protected link conflicts, idempotent batch cursor.
+ * No destructive edits and no removal of a partner's content.
  */
-const MTS_PARTNERS = Object.freeze({
-  registry:'МТС Партнёры',
-  id:'ID связи',
-  fields:['дисциплина','преподаватель','почта преподавателя',
-          'почта менеджеров преподавателя','ссылка'],
-  maxRowsPerRun:250,
-  maxRunMs:210000
+const MTS_PARTNERS=Object.freeze({
+  registry:'МТС Партнёры',id:'ID связи',
+  fields:['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя'],
+  batch:120,maxMs:210000
 });
-function mtsPartnerNorm_(s) {return String(s == null?'':s).replace(/\u00a0/g,' ').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
-function mtsPartnerHead_(sh) {
-  const a=sh.getRange(1,1,1,Math.max(1,sh.getLastColumn())).getDisplayValues()[0];
-  const out={};a.forEach((x,i)=>{const k=mtsPartnerNorm_(x);if(k){if(out[k])throw Error('Дублирован заголовок '+x+' в '+sh.getName());out[k]=i+1;}});return out;
+function mtsPartnerNorm_(v){return String(v==null?'':v).replace(/\u00a0/g,' ').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
+function mtsPartnerHeader_(sh){
+  const h={};
+  sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].forEach((v,i)=>{
+    const k=mtsPartnerNorm_(v);
+    if(k){if(h[k])throw Error('Повтор заголовка '+v+' в '+sh.getName());h[k]=i+1;}
+  });return h;
 }
-function mtsPartnerCol_(sh,head,key,create) {
-  const k=mtsPartnerNorm_(key);
-  if(head[k])return head[k];
-  if(!create)return 0;
-  const next=sh.getLastColumn()+1;
-  if(next>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
-  sh.getRange(1,next).setValue(key);head[k]=next;return next;
+function mtsPartnerGet_(r,h,k){const c=h[mtsPartnerNorm_(k)];return c?String(r.values[c-1]||'').trim():'';}
+function mtsPartnerKey_(r,h){
+  const name=mtsPartnerNorm_(mtsPartnerGet_(r,h,'преподаватель'));
+  const subject=mtsPartnerNorm_(mtsPartnerGet_(r,h,'дисциплина'));
+  return name&&subject?name+'|'+subject:'';
 }
-function mtsPartnerKey_(row,h) {
-  const get=k=>mtsPartnerNorm_(row[(h[mtsPartnerNorm_(k)]||0)-1]||'');
-  return get('преподаватель')+'|'+get('дисциплина');
-}
-function mtsPartnerData_(sh,h) {
+function mtsPartnerRows_(sh,h){
   if(sh.getLastRow()<2)return [];
-  return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues().map((v,i)=>({row:i+2,v,key:mtsPartnerKey_(v,h),id:String(v[(h[mtsPartnerNorm_(MTS_PARTNERS.id)]||0)-1]||'').trim()}));
+  return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
+    .map((values,i)=>({sh,row:i+2,values,key:'',id:''})).map(r=>{
+      r.key=mtsPartnerKey_(r,h);r.id=mtsPartnerGet_(r,h,MTS_PARTNERS.id);return r;
+    });
 }
-function mtsPartnerRegistry_() {
-  const book=SpreadsheetApp.getActiveSpreadsheet();
+function mtsPartnerAddColumn_(sh,h,name){
+  const key=mtsPartnerNorm_(name);
+  if(h[key])return h[key];
+  const col=sh.getLastColumn()+1;
+  if(col>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
+  sh.getRange(1,col).setValue(name);h[key]=col;return col;
+}
+function mtsPartnerEntries_(book) {
   const sh=book.getSheetByName(MTS_PARTNERS.registry);
-  if(!sh)throw Error('Создайте лист «МТС Партнёры»: таблица | лист | активен.');
-  const h=mtsPartnerHead_(sh);
-  if(!h['таблица']||!h['лист'])throw Error('Нужны столбцы «таблица» и «лист» на листе «МТС Партнёры».');
-  return mtsPartnerData_(sh,h).filter(r=>{
-    const active=h['активен']?mtsPartnerNorm_(r.v[h['активен']-1]):'да';
-    return !['нет','false','0','отключен'].includes(active)&&r.v[h['таблица']-1];
-  }).map(r=>({url:r.v[h['таблица']-1],name:r.v[h['лист']-1]}));
+  if(!sh)throw Error('Нет листа «МТС Партнёры»: нужны таблица, лист, активен.');
+  const h=mtsPartnerHeader_(sh);
+  if(!h['таблица']||!h['лист'])throw Error('В реестре нужны заголовки «таблица» и «лист».');
+  const entries=[];
+  for(const r of mtsPartnerRows_(sh,h)){
+    const url=mtsPartnerGet_(r,h,'таблица');
+    const name=mtsPartnerGet_(r,h,'лист');
+    const active=mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да');
+    if(!url||!name||['нет','false','0','отключен'].includes(active))continue;
+    const idMatch=/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/.exec(url);
+    entries.push({id:idMatch?idMatch[1]:url,name});
+  }
+  return entries;
 }
-function mtsPartnerSourceId_(v) {
-  const s=String(v||'').trim();
-  const m=/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/.exec(s);
-  return m?m[1]:s;
-}
-function mtsPartnerRun_(options) {
-  options=options||{};
-  const dryRun=options.dryRun!==false;
-  const scope=options.scope||'all';
+function mtsPartnerPlan_(opts){
+  opts=opts||{};
+  const dryRun=opts.dryRun!==false;
+  const all=opts.scope!=='selected';
   const book=SpreadsheetApp.getActiveSpreadsheet();
   const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
-  if(!mainName)throw Error('Укажи MTS_MASTER_SHEET в свойствах скрипта (основной лист).');
+  if(!mainName)throw Error('Настройте свойство MTS_MASTER_SHEET: имя основного листа.');
   const main=book.getSheetByName(mainName);
-  if(!main)throw Error('Не найден основной лист '+mainName);
-  if(main.getName()===MTS_PARTNERS.registry||main.getName()===MTS_REC.sheetName)throw Error('Выбран служебный лист.');
-  const mh=mtsPartnerHead_(main);
-  for(const f of MTS_PARTNERS.fields.slice(0,4))if(!mh[mtsPartnerNorm_(f)])throw Error('Нет столбца «'+f+'» в основном листе.');
-  if(!mh['ссылка'])throw Error('Нет столбца «ссылка» в основном листе.');
-  const report={dryRun,compared:0,planned:0,applied:0,conflicts:[],errors:[],unmatched:[],processedPartners:0};
-  let mainRows=mtsPartnerData_(main,mh);
-  const started=Date.now();
-  const selected=scope==='selected'?new Set((SpreadsheetApp.getActiveRangeList()?.getRanges()||[]).flatMap(r=>Array.from({length:r.getNumRows()},(_,i)=>r.getRow()+i))):null;
-  const seenMain=new Set();
-  // Block accidental duplicates before any mutations.
-  const idxKey=new Map(),idxId=new Map();
-  for(const r of mainRows) {
-    if(!r.key||r.key==='|')continue;
-    if(idxKey.has(r.key)){report.conflicts.push('Дубли ключа в основной таблице: строки '+idxKey.get(r.key).row+' и '+r.row);seenMain.add(r.key);}
-    else idxKey.set(r.key,r);
-    if(r.id){if(idxId.has(r.id))report.conflicts.push('Дубли ID связи в основном листе: '+r.id);else idxId.set(r.id,r);}
+  if(!main)throw Error('Не найден основной лист: '+mainName);
+  const mh=mtsPartnerHeader_(main);
+  for(const field of [...MTS_PARTNERS.fields,'ссылка'])
+    if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field);
+  const masters=mtsPartnerRows_(main,mh),byKey=new Map(),byId=new Map(),conflicts=[];
+  for(const m of masters){
+    if(!m.key)continue;
+    if(byKey.has(m.key))conflicts.push('Дубли ключа в основном листе: '+m.key);
+    else byKey.set(m.key,m);
+    if(m.id){if(byId.has(m.id))conflicts.push('Дубли ID связи в основном листе: '+m.id);else byId.set(m.id,m);}
   }
-  const changes=[];
-  for(const reg of mtsPartnerRegistry_()) {
-    if(Date.now()-started>MTS_PARTNERS.maxRunMs||report.compared>=MTS_PARTNERS.maxRowsPerRun)break;
+  const selected=new Set();
+  if(!all){
+    if(SpreadsheetApp.getActiveSheet().getSheetId()!==main.getSheetId())throw Error('Выделите строки основного листа.');
+    const ranges=SpreadsheetApp.getActiveRangeList()?.getRanges()||[SpreadsheetApp.getActiveRange()];
+    ranges.forEach(r=>{for(let i=Math.max(2,r.getRow());i<=r.getLastRow();i++)selected.add(i);});
+  }
+  const items=[],partnerKeys=new Map(),partnerIds=new Map();
+  for(const ref of mtsPartnerEntries_(book)){
+    let sh,h,rows;
     try {
-      const pbook=SpreadsheetApp.openById(mtsPartnerSourceId_(reg.url));
-      const sh=pbook.getSheetByName(String(reg.name).trim());
-      if(!sh)throw Error('Не найден лист '+reg.name);
-      const ph=mtsPartnerHead_(sh);
-      if(!ph['дисциплина']||!ph['преподаватель']||!ph['ссылка'])throw Error('Нет базовых столбцов на листе '+reg.name);
-      const partnerRows=mtsPartnerData_(sh,ph);
-      const partnerKeys=new Set();
-      for(const p of partnerRows) {
-        if(report.compared>=MTS_PARTNERS.maxRowsPerRun||Date.now()-started>MTS_PARTNERS.maxRunMs)break;
-        if(!p.key||p.key==='|')continue;
-        if(partnerKeys.has(p.key)){report.conflicts.push('Повтор ключа в '+reg.name+': '+p.key);continue;}
-        partnerKeys.add(p.key);
-        let target=(p.id&&idxId.get(p.id))||idxKey.get(p.key);
-        if(!target){report.unmatched.push(reg.name+' строка '+p.row+': '+p.key);continue;}
-        if(seenMain.has(target.key)){report.conflicts.push('Неоднозначная строка '+p.key);continue;}
-        if(selected&&!selected.has(target.row))continue;
-        if(p.id&&target.id&&p.id!==target.id){report.conflicts.push('Несовпадение ID связи: '+p.key);continue;}
-        report.compared++;
-        // Nonblank differing source values are flagged; never silently overwrite.
-        for(const f of MTS_PARTNERS.fields.slice(0,4)) {
-          const colP=ph[mtsPartnerNorm_(f)],colM=mh[mtsPartnerNorm_(f)];
-          if(!colP||!colM)continue;
-          const pv=String(p.v[colP-1]||'').trim(),mv=String(target.v[colM-1]||'').trim();
-          if(pv&&mv&&mtsPartnerNorm_(pv)!==mtsPartnerNorm_(mv))report.conflicts.push(f+' '+p.key+': партнёр="'+pv+'", основная="'+mv+'"');
-          else if(pv&&!mv)changes.push({sh:main,row:target.row,col:colM,value:pv,what:f});
-        }
-        const pLink=String(p.v[ph['ссылка']-1]||'').trim(),mLink=String(target.v[mh['ссылка']-1]||'').trim();
-        if(mLink&&!pLink)changes.push({sh,row:p.row,col:ph['ссылка'],value:mLink,what:'ссылка'});
-        else if(mLink&&pLink&&mLink!==pLink)report.conflicts.push('Разные ссылки для '+p.key);
-        else if(!mLink&&pLink)report.conflicts.push('У партнёра ссылка есть, у нас нет: '+p.key);
-      }
-      report.processedPartners++;
-    } catch(e) {report.errors.push(reg.name+': '+String(e.message||e));}
+      sh=SpreadsheetApp.openById(ref.id).getSheetByName(ref.name);
+      if(!sh)throw Error('Нет листа '+ref.name);
+      h=mtsPartnerHeader_(sh);
+      for(const field of [...MTS_PARTNERS.fields.slice(0,2),'ссылка'])
+        if(!h[mtsPartnerNorm_(field)])throw Error('Нет столбца '+field);
+      rows=mtsPartnerRows_(sh,h);
+    }catch(e){conflicts.push('Партнёр '+ref.name+': '+String(e.message||e));continue;}
+    for(const r of rows){
+      if(!r.key)continue;
+      const unique=ref.id+'|'+ref.name+'|'+r.row;
+      if(partnerKeys.has(r.key))conflicts.push('Одинаковый ключ в нескольких строках партнёров: '+r.key+' ('+partnerKeys.get(r.key)+' / '+unique+')');
+      else partnerKeys.set(r.key,unique);
+      if(r.id){if(partnerIds.has(r.id))conflicts.push('Повтор ID связи у партнёров: '+r.id);else partnerIds.set(r.id,unique);}
+      const m=r.id?byId.get(r.id)||byKey.get(r.key):byKey.get(r.key);
+      if(m&&r.id&&m.id&&r.id!==m.id)conflicts.push('Несовпадение ID связи: '+r.key);
+      if(m&&m.id&&byId.has(m.id)&&byId.get(m.id)!==m)conflicts.push('Неоднозначный ID: '+r.key);
+      if(!all&&(!m||!selected.has(m.row)))continue;
+      items.push({p:r,ph:h,m,source:unique});
+    }
   }
-  // Allow independent safe fills; never execute if duplicates in the master key index.
-  report.planned=changes.length;
-  if(!dryRun){
-    const lock=LockService.getScriptLock();if(!lock.tryLock(30000))throw Error('Занята синхронизация');
-    try {
-      for(const c of changes){
-        const cell=c.sh.getRange(c.row,c.col);
-        if(!String(cell.getDisplayValue()||'').trim()){cell.setValue(c.value);report.applied++;}
-        else report.conflicts.push('Ячейка заполнена после проверки: '+c.sh.getName()+'!'+c.row+':'+c.col);
+  const prop=PropertiesService.getScriptProperties();
+  const cursorKey=dryRun?'MTS_SYNC_PREVIEW_CURSOR':'MTS_SYNC_APPLY_CURSOR';
+  const from=all?Math.max(0,Number(prop.getProperty(cursorKey)||0)):0;
+  const window=items.slice(from,from+MTS_PARTNERS.batch);
+  const plan=[],assignedMaster=new Set();
+  for(const item of window){
+    const {p,ph,m}=item;
+    if(m){
+      if(assignedMaster.has(m.row)){conflicts.push('Несколько партнёров претендуют на основную строку '+m.row);continue;}
+      assignedMaster.add(m.row);
+    }
+    const ops=[];
+    if(m){
+      for(const field of MTS_PARTNERS.fields){
+        if(!ph[mtsPartnerNorm_(field)])continue;
+        const source=mtsPartnerGet_(p,ph,field);
+        const dest=mtsPartnerGet_(m,mh,field);
+        // Empty partner values cannot erase master data.
+        if(source&&source!==dest)ops.push({side:'master',field,value:source});
       }
-    }finally{lock.releaseLock();}
+      const link=mtsPartnerGet_(m,mh,'ссылка');
+      const partnerLink=mtsPartnerGet_(p,ph,'ссылка');
+      if(link&&!partnerLink)ops.push({side:'partner',field:'ссылка',value:link});
+      else if(link&&partnerLink&&link!==partnerLink)conflicts.push('Разные ссылки на встречу: '+p.key);
+      else if(!link&&partnerLink)conflicts.push('Ссылка только у партнёра: '+p.key+' — сначала привяжите её вручную.');
+      if(p.id&&m.id&&p.id!==m.id)conflicts.push('Конфликт технических ID: '+p.key);
+      if(!p.id||!m.id)ops.push({side:'ids',value:p.id||m.id||''});
+    }else{
+      // Missing match means a new master row, not a silent edit of another meeting.
+      ops.push({side:'append'});
+    }
+    if(ops.length)plan.push({item,ops});
   }
-  return report;
+  return {dryRun,scope:all?'all':'selected',main,mh,items,from,next:all&&from+window.length<items.length?from+window.length:null,
+    scanned:window.length,allCount:items.length,plan,conflicts,cursorKey};
 }
-function mtsPartnersPreviewAll(){const result=mtsPartnerRun_({dryRun:true});Logger.log(JSON.stringify(result));SpreadsheetApp.getUi().alert(JSON.stringify(result,null,2).slice(0,10000));}
-function mtsPartnersApplyAll(){const ui=SpreadsheetApp.getUi();const r=mtsPartnerRun_({dryRun:true});if(r.errors.length||r.conflicts.length){ui.alert('Есть конфликты или ошибки. Исправьте их до применения.\n'+JSON.stringify(r).slice(0,8000));return;}if(ui.alert('Синхронизация', 'Заполнить '+r.planned+' пустых ячеек?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;ui.alert(JSON.stringify(mtsPartnerRun_({dryRun:false}),null,2).slice(0,10000));}
-function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected'});SpreadsheetApp.getUi().alert(JSON.stringify(r,null,2).slice(0,10000));}
+function mtsPartnerRun_(opts){
+  opts=opts||{};
+  const dryRun=opts.dryRun!==false;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(30000))throw Error('Другая синхронизация выполняется.');
+  try{
+    const plan=mtsPartnerPlan_(opts);
+    const report={dryRun,scope:plan.scope,scanned:plan.scanned,total:plan.allCount,planned:plan.plan.length,
+      applied:0,created:0,conflicts:plan.conflicts,next:plan.next};
+    // Any ambiguity stops this entire batch BEFORE changing spreadsheets.
+    if(report.conflicts.length||dryRun)return report;
+    const {main,mh}=plan;
+    const mainId=mtsPartnerAddColumn_(main,mh,MTS_PARTNERS.id);
+    for(const entry of plan.plan){
+      const {p,ph,m}=entry.item,partnerId=mtsPartnerAddColumn_(p.sh,ph,MTS_PARTNERS.id);
+      const id=p.id||(m&&m.id)||Utilities.getUuid();
+      if(!m){
+        const values=new Array(main.getLastColumn()).fill('');
+        for(const field of MTS_PARTNERS.fields){
+          const col=mh[mtsPartnerNorm_(field)];
+          if(col)values[col-1]=mtsPartnerGet_(p,ph,field);
+        }
+        values[mainId-1]=id;
+        main.appendRow(values);report.created++;report.applied++;
+      }else{
+        for(const op of entry.ops.filter(o=>o.side==='master')){
+          const cell=main.getRange(m.row,mh[mtsPartnerNorm_(op.field)]);
+          // Refuse to write if data changed after preview, rather than silently overwriting.
+          if(String(cell.getDisplayValue()||'').trim()!==mtsPartnerGet_(m,mh,op.field))
+            throw Error('Данные изменились в основной таблице, строка '+m.row+'. Повторите синхронизацию.');
+          cell.setValue(op.value);report.applied++;
+        }
+        if(!m.id){main.getRange(m.row,mainId).setValue(id);report.applied++;}
+      }
+      if(!p.id){p.sh.getRange(p.row,partnerId).setValue(id);report.applied++;}
+      for(const op of entry.ops.filter(o=>o.side==='partner')){
+        const cell=p.sh.getRange(p.row,ph[mtsPartnerNorm_(op.field)]);
+        if(String(cell.getDisplayValue()||'').trim())throw Error('Ссылка у партнёра изменилась в строке '+p.row);
+        cell.setValue(op.value);report.applied++;
+      }
+    }
+    if(plan.scope==='all'){
+      const p=PropertiesService.getScriptProperties();
+      if(plan.next!=null)p.setProperty(plan.cursorKey,String(plan.next));
+      else p.deleteProperty(plan.cursorKey);
+    }
+    return report;
+  }finally{lock.releaseLock();}
+}
+function mtsPartnerShow_(r){return [
+  'Проверено: '+r.scanned+' из '+r.total,'Планируемых действий: '+r.planned,
+  'Изменено ячеек/строк: '+r.applied,'Новых строк: '+r.created,
+  'Конфликтов: '+r.conflicts.length,r.next==null?'Конец диапазона':'Продолжение с позиции '+r.next,
+  r.conflicts.slice(0,12).join('\n')
+].filter(Boolean).join('\n');}
+function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersApplyAll(){
+  const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all'});
+  if(pre.conflicts.length){ui.alert(mtsPartnerShow_(pre));return;}
+  if(ui.alert('Синхронизация','Применить изменения порции? '+pre.planned+' объектов.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const result=mtsPartnerRun_({dryRun:false,scope:'all'});
+  Logger.log(JSON.stringify(result));ui.alert(mtsPartnerShow_(result));
+}
