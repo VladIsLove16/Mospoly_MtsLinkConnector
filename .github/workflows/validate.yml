@@ -1,0 +1,45 @@
+name: Validate Apps Script source
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate Apps Script source syntax and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s src/appsscript.json
+          node -e 'const fs=require("fs"),path=require("path");JSON.parse(fs.readFileSync("src/appsscript.json","utf8"));let n=0;for(const name of fs.readdirSync("src"))if(/\.(js|gs)$/.test(name)){new Function(fs.readFileSync(path.join("src",name),"utf8"));n++}if(!n)throw Error("No Apps Script sources");console.log("Validated "+n+" Apps Script files")'
+      - name: Execute local regression tests if provided
+        shell: bash
+        run: |
+          if test -f tests/safety.test.cjs; then
+            node --test tests/safety.test.cjs
+          else
+            echo "No regression test suite in this branch yet"
+          fi
