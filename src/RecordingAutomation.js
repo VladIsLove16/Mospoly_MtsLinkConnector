@@ -1,9 +1,10 @@
 /**
  * RecordingAutomation.js
- * Unattended, bounded pipeline. NEVER deletes MTS records or publishes files.
+ * Unattended, bounded pipeline. NEVER deletes MTS records; public links require separate opt-in.
  * Reads organisation-wide /records, matches only verified session IDs in master.
  * Script properties: MTS_MASTER_SHEET, MTS_AUTO_ENABLED=true, optional
- * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_PARTNER_LINKS=true.
+ * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
+ * MTS_AUTO_PARTNER_LINKS=true.
  */
 const MTS_AUTO=Object.freeze({discover:80,convert:3,check:20,upload:3,uploadCheck:20,minutes:4});
 function mtsAutoProps_(){return PropertiesService.getScriptProperties();}
