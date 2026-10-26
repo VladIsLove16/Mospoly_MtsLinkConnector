@@ -86,3 +86,11 @@ test('legacy room selection stays unchanged before the registry is created',()=>
   };
   assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:'unassigned@example.org'},null).id,'1029');
 });
+
+test('existing meeting must belong to an allowed user ID and matching row email',()=>{
+  const c=context();
+  const allowed=[{id:'1029',email:'room270@example.org'}];
+  assert.doesNotThrow(()=>c.mtsAccountsAssertOwner_(1029,'room270@example.org',allowed));
+  assert.throws(()=>c.mtsAccountsAssertOwner_(1030,'room271@example.org',allowed),/отсутствует/);
+  assert.throws(()=>c.mtsAccountsAssertOwner_(1029,'outsider@example.org',allowed),/не совпадает/);
+});
