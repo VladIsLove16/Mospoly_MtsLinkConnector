@@ -150,12 +150,15 @@ test('menu has four sections and pairs selected with all mode inside each sectio
   vm.runInContext(menuSource,context);
   context.onOpen();
   assert.equal(menus.get('МТС Линк').subMenus.map(x=>x.name).join(','),
-    'Постоянные встречи,Записи,Тестирование,Автоматизация');
+    'Постоянные встречи,Записи,Автоматизация,Проверка и настройки');
   for(const name of ['Bind','Create','Discover','Convert','Check','Upload','CheckYandex']){
-    const menu=['Bind','Create'].includes(name)?menus.get('Постоянные встречи'):menus.get('Записи');
+    const menu=['Bind','Create'].includes(name)?menus.get('Постоянные встречи'):
+      ['Upload','CheckYandex'].includes(name)?menus.get('Яндекс Диск'):menus.get('Записи');
     const entries=menu.items.map(x=>x.callback);
     const selected=entries.indexOf('mtsBulk'+name+'Selected');
     assert.notEqual(selected,-1,name);
     assert.equal(entries[selected+1],'mtsBulk'+name+'All',name);
   }
+  assert.equal(menus.get('Постоянные встречи').items.some(x=>x.callback==='mtsRoomsCreateTen'),false);
+  assert.equal(menus.get('Записи').items.some(x=>x.callback==='mtsRecStartConversion'),false);
 });
