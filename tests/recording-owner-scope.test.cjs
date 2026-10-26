@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
+const crypto=require('node:crypto');
 const source=fs.readFileSync(path.resolve(__dirname,'../src/RecordingAutomation.js'),'utf8');
 function fixture({counts=[50,50],missingOwner=false}={}){
   const props=new Map(),records=[],apiCalls=[];
@@ -21,7 +22,12 @@ function fixture({counts=[50,50],missingOwner=false}={}){
       setProperty:(key,value)=>props.set(key,value),
       deleteProperty:key=>props.delete(key)
     })},
-    Utilities:{formatDate:()=> '2026-10-20'},
+    Utilities:{
+      formatDate:()=> '2026-10-20',
+      DigestAlgorithm:{SHA_256:'SHA_256'},
+      computeDigest:(_alg,s)=>[...crypto.createHash('sha256').update(s).digest()],
+      base64EncodeWebSafe:bytes=>Buffer.from(bytes).toString('base64url')
+    },
     mtsRecSheet_:()=>dest,
     mtsRecExistingIds_:()=>new Set(records.map(x=>x['ID записи'])),
     mtsRecAllRecords_:(_from,ownerId)=>{

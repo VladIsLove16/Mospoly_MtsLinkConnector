@@ -53,7 +53,10 @@ function mtsAutoDiscover_(ctx){
   const owners=[...groups.keys()].sort();
   if(!owners.length)return {owners:0,remote:0,matched:0,added:0,complete:true};
   const prop=mtsAutoProps_(),key='MTS_AUTO_DISCOVER_CURSOR';
-  const signature=owners.join('|');
+  const inventory=owners.map(owner=>owner+':'+
+    [...groups.get(owner).keys()].sort().join(',')).join('|');
+  const signature=Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,inventory));
   let previous=null;
   try{previous=JSON.parse(prop.getProperty(key)||'null');}catch(_){}
   let start=previous&&previous.signature===signature&&

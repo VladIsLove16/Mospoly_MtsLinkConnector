@@ -29,15 +29,16 @@ test('pilot allowlist accepts a test owner outside numbered rooms and hides othe
   assert.equal(snapshot.rooms.length,1);
   assert.equal(snapshot.rooms[0].email,'special@example.org');
   assert.equal(f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'special@example.org'},null).id,3);
+  assert.equal(f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Тестовый организатор'},null).id,3);
   assert.throws(()=>f.mtsRoomsChooseOwner_(snapshot,{row:3,account:'prod@example.org'},null),
-    /не найден среди разрешённых/);
+    /не найден .*среди разрешённых/);
 });
 test('account can be a verified room name, and ambiguous/mismatching names fail closed',()=>{
   const f=fixture(null);
   const snapshot=f.mtsRoomsSnapshot_();
   assert.equal(f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Комната 271'},null).id,2);
   assert.throws(()=>f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Несуществующая комната'},null),
-    /не найден среди разрешённых/);
+    /не найден .*среди разрешённых/);
   assert.throws(()=>f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Комната 270'},
     {ownerId:'2'}),/не совпадает/);
 });

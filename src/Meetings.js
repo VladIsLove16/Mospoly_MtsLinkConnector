@@ -340,6 +340,14 @@ function mtsRoomsEnsureAdmins_(sessionId, emails) {
 function mtsRoomsSnapshot_() {
   const members = mtsRoomsListAll_('organization/members');
   let rooms = mtsRoomsFindMembers_(members);
+  const memberAliases=p=>{
+    const first=String(p.name||'').trim(),last=String(p.secondName||'').trim();
+    return [p.nickname,p.name,p.secondName,first+' '+last,last+' '+first]
+      .map(mtsRoomsNormalize_).filter(Boolean);
+  };
+  const labelsById=new Map(members.filter(p=>p.id!=null)
+    .map(p=>[String(p.id),memberAliases(p)]));
+  rooms=rooms.map(r=>({...r,labels:labelsById.get(String(r.id))||[]}));
   // An explicit allowlist is especially important in an isolated test project.
   // It can also include a verified non-room account for a one-account pilot.
   const raw=PropertiesService.getScriptProperties().getProperty('MTS_ALLOWED_OWNER_EMAILS');
@@ -351,7 +359,7 @@ function mtsRoomsSnapshot_() {
     for(const member of members){
       const email=String(member.email||'').trim().toLowerCase();
       if(allowed.has(email)&&member.id!=null&&!byEmail.has(email))
-        byEmail.set(email,{id:member.id,email,number:null});
+        byEmail.set(email,{id:member.id,email,number:null,labels:memberAliases(member)});
     }
     const missing=[...allowed].filter(email=>!byEmail.has(email));
     if(missing.length)throw Error('Разрешённые аккаунты не найдены в API: '+missing.join(', '));
@@ -376,11 +384,12 @@ function mtsRoomsChooseOwner_(snapshot,d,state){
   const requested=mtsRoomsNormalize_(d.account);
   const matches=requested?snapshot.rooms.filter(r=>
     mtsRoomsNormalize_(r.email)===requested||
+    (Array.isArray(r.labels)&&r.labels.includes(requested))||
     (r.number!=null&&
       (requested==='комната '+r.number||requested==='комната №'+r.number))):snapshot.rooms;
   if(requested&&matches.length!==1)
     throw Error('Строка '+d.row+': аккаунт «'+d.account+
-      '» не найден среди разрешённых. Укажите точный email или «Комната 270».');
+      '» не найден однозначно среди разрешённых. Укажите точный email, название из API или «Комната 270».');
   const room=state&&state.ownerId
     ?matches.find(r=>String(r.id)===String(state.ownerId))
     :matches.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);

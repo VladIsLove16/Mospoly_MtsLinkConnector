@@ -146,8 +146,10 @@ function mtsCycleRun_(opts){
       mtsCycleSave_(state);
       mtsCycleLog_(state,'цикл','начат','Новый проход по основной таблице');
     }
-    // The creator explicitly confirmed the original manual cycle; resume in the same mode.
+    // An explicit manual confirmation can take over a paused scheduled cycle.
+    if(opts.mode==='manual')state.mode='manual';
     state.status='running';
+    delete state.lastError;
     const deadline=Date.now()+MTS_CYCLE.maxMs;
     const steps=[];
     while(state.stage<MTS_CYCLE.stages.length&&Date.now()<deadline-25000){
