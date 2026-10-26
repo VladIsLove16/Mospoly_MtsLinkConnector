@@ -5,9 +5,10 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.resolve(__dirname,'../src/Meetings.js'),'utf8');
-function fixture(allowed){
+function fixture(allowed,master=''){
   const props=new Map();
   if(allowed)props.set('MTS_ALLOWED_OWNER_EMAILS',allowed);
+  if(master)props.set('MTS_MASTER_SHEET',master);
   const ctx=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({getProperty:key=>props.get(key)||null})},
     mtsRoomsNormalize_:v=>String(v||'').toLowerCase().trim().replace(/ё/g,'е'),
@@ -41,4 +42,8 @@ test('account can be a verified room name, and ambiguous/mismatching names fail 
     /не найден .*среди разрешённых/);
   assert.throws(()=>f.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Комната 270'},
     {ownerId:'2'}),/не совпадает/);
+});
+test('test master refuses meeting-owner selection without explicit account allowlist',()=>{
+  const f=fixture(null,'МТС Тест');
+  assert.throws(()=>f.mtsRoomsSnapshot_(),/обязательно задайте MTS_ALLOWED_OWNER_EMAILS/);
 });

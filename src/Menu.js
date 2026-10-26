@@ -35,6 +35,8 @@ function onOpen() {
       .addItem('Проверить загрузку — весь лист', 'mtsBulkCheckYandexAll'));
 
   const testing = ui.createMenu('Проверка и настройки')
+    .addItem('Создать листы тестовой таблицы', 'mtsTestPrepareSheets')
+    .addSeparator()
     .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')
     .addItem('Проверить подключение Яндекс Диска', 'mtsYdTestConnection')

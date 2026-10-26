@@ -338,6 +338,12 @@ function mtsRoomsEnsureAdmins_(sessionId, emails) {
 
 // ===== Сотрудники и места =====
 function mtsRoomsSnapshot_() {
+  const properties=PropertiesService.getScriptProperties();
+  const raw=properties.getProperty('MTS_ALLOWED_OWNER_EMAILS');
+  if(properties.getProperty('MTS_MASTER_SHEET')==='МТС Тест'&&
+      !String(raw||'').trim())
+    throw Error('В тестовой таблице обязательно задайте MTS_ALLOWED_OWNER_EMAILS '+
+      'в свойствах скрипта до создания встреч.');
   const members = mtsRoomsListAll_('organization/members');
   let rooms = mtsRoomsFindMembers_(members);
   const memberAliases=p=>{
@@ -350,7 +356,6 @@ function mtsRoomsSnapshot_() {
   rooms=rooms.map(r=>({...r,labels:labelsById.get(String(r.id))||[]}));
   // An explicit allowlist is especially important in an isolated test project.
   // It can also include a verified non-room account for a one-account pilot.
-  const raw=PropertiesService.getScriptProperties().getProperty('MTS_ALLOWED_OWNER_EMAILS');
   if(raw&&raw.trim()){
     const allowed=new Set(raw.split(/[,;\n]+/).map(s=>s.trim().toLowerCase()).filter(Boolean));
     if([...allowed].some(email=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
