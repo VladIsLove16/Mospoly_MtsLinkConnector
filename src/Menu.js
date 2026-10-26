@@ -1,59 +1,66 @@
-
-
-// МТС Линк | Модуль: Menu.gs
-// Все команды меню Google Таблиц: только onOpen()
-// Версия: 2026-10-23 | Перенесено из рабочего исходника БЕЗ изменения логики.
-
+// Меню МТС Линк: четыре раздела, функции не содержат бизнес-логики.
+// Для пакетных операций варианты "выделенные" и "весь лист" идут подряд.
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('МТС Линк')
-    .addItem('Проверить конфигурацию автоматизации', 'mtsHealthCheckFromMenu')
-    .addItem('Установить ежедневное расписание (без активации)', 'mtsAutoInstallDailyTrigger')
+  const ui = SpreadsheetApp.getUi();
+
+  const meetings = ui.createMenu('Постоянные встречи')
+    .addItem('Создать встречу в текущей строке', 'mtsRoomsCreateOne')
+    .addItem('Создать до 10, начиная с текущей строки', 'mtsRoomsCreateTen')
     .addSeparator()
-    .addItem('1. Показать данные выбранной строки', 'mtsRoomsPreviewSelected')
-    .addItem('2. Проверить API и доступ к сотрудникам', 'mtsRoomsTestApi')
-    .addItem('3. Проверить комнаты и свободные места', 'mtsRoomsCheckCapacity')
+    .addItem('Создать — выделенные строки', 'mtsBulkCreateSelected')
+    .addItem('Создать — весь лист', 'mtsBulkCreateAll')
+    .addItem('Привязать существующие — выделенные', 'mtsBulkBindSelected')
+    .addItem('Привязать существующие — весь лист', 'mtsBulkBindAll')
     .addSeparator()
-    .addItem('4. Создать встречу в текущей строке (Комната 270–350)', 'mtsRoomsCreateOne')
-    .addItem('5. Создать до 10, начиная с текущей строки', 'mtsRoomsCreateTen')
+    .addItem('Проверить — выделенные строки', 'mtsMeetingsPreviewSelected')
+    .addItem('Проверить — весь лист', 'mtsMeetingsPreviewAll')
+    .addItem('Изменить — выделенные строки', 'mtsMeetingsApplySelected')
+    .addItem('Изменить — весь лист', 'mtsMeetingsApplyAll')
     .addSeparator()
-    .addItem('Записи: создать/открыть журнал', 'mtsRecOpenRegister')
-    .addItem('Записи: найти для выбранной встречи', 'mtsRecDiscoverForMeeting')
-    .addItem('Записи: конвертировать выбранную', 'mtsRecStartConversion')
-    .addItem('Записи: проверить одну конвертацию', 'mtsRecCheckConversion')
-    .addItem('Записи: проверить следующие 10', 'mtsRecCheckTen')
+    .addItem('Проверить свободные комнаты', 'mtsRoomsCheckCapacity');
+
+  const recordings = ui.createMenu('Записи')
+    .addItem('Открыть журнал записей', 'mtsRecOpenRegister')
+    .addItem('Найти для текущей встречи', 'mtsRecDiscoverForMeeting')
+    .addItem('Найти — выделенные строки', 'mtsBulkDiscoverSelected')
+    .addItem('Найти — весь лист', 'mtsBulkDiscoverAll')
     .addSeparator()
-    .addItem('Записи: скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
-    .addItem('Записи: загрузить небольшой MP4 в Drive', 'mtsRecUploadSmallToDrive')
+    .addItem('Конвертировать одну запись', 'mtsRecStartConversion')
+    .addItem('Конвертировать — выделенные строки', 'mtsBulkConvertSelected')
+    .addItem('Конвертировать — весь лист', 'mtsBulkConvertAll')
+    .addItem('Проверить конвертации — выделенные', 'mtsBulkCheckSelected')
+    .addItem('Проверить конвертации — весь лист', 'mtsBulkCheckAll')
+    .addItem('Проверить следующие 10 конвертаций', 'mtsRecCheckTen')
     .addSeparator()
-    .addItem('Встречи: сверить выделенные строки', 'mtsMeetingsPreviewSelected')
-    .addItem('Встречи: сверить весь лист (порциями)', 'mtsMeetingsPreviewAll')
-    .addItem('Встречи: обновить выделенные', 'mtsMeetingsApplySelected')
-    .addItem('Встречи: обновить весь лист (порциями)', 'mtsMeetingsApplyAll')
+    .addItem('Отправить MP4 в Яндекс — выделенные', 'mtsBulkUploadSelected')
+    .addItem('Отправить MP4 в Яндекс — весь лист', 'mtsBulkUploadAll')
+    .addItem('Проверить Яндекс — выделенные', 'mtsBulkCheckYandexSelected')
+    .addItem('Проверить Яндекс — весь лист', 'mtsBulkCheckYandexAll')
     .addSeparator()
-    .addItem('Партнёры: проверить выделенные строки', 'mtsPartnersPreviewSelected')
-    .addItem('Партнёры: проверить все строки', 'mtsPartnersPreviewAll')
-    .addItem('Партнёры: применить выделенные строки', 'mtsPartnersApplySelected')
-    .addItem('Партнёры: заполнить пустые поля', 'mtsPartnersApplyAll')
+    .addItem('Скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
+    .addItem('Загрузить небольшой MP4 в Drive', 'mtsRecUploadSmallToDrive')
+    .addItem('Яндекс: загрузить одну запись', 'mtsYdStartSelected')
+    .addItem('Яндекс: проверить одну загрузку', 'mtsYdCheckSelected');
+
+  const testing = ui.createMenu('Тестирование')
+    .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
+    .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')
+    .addItem('Проверить подключение Яндекс Диска', 'mtsYdTestConnection')
+    .addItem('Показать данные текущей строки', 'mtsRoomsPreviewSelected')
     .addSeparator()
-    .addItem('Пакет: привязать ссылки — выделенные', 'mtsBulkBindSelected')
-    .addItem('Пакет: привязать ссылки — весь лист', 'mtsBulkBindAll')
-    .addItem('Пакет: создать встречи — выделенные', 'mtsBulkCreateSelected')
-    .addItem('Пакет: создать встречи — весь лист', 'mtsBulkCreateAll')
-    .addItem('Пакет: найти записи — выделенные', 'mtsBulkDiscoverSelected')
-    .addItem('Пакет: найти записи — весь лист', 'mtsBulkDiscoverAll')
-    .addItem('Пакет: запустить конвертации — выделенные', 'mtsBulkConvertSelected')
-    .addItem('Пакет: запустить конвертации — весь лист', 'mtsBulkConvertAll')
-    .addItem('Пакет: проверить конвертации — выделенные', 'mtsBulkCheckSelected')
-    .addItem('Пакет: проверить конвертации — весь лист', 'mtsBulkCheckAll')
-    .addItem('Пакет: отправить MP4 в Яндекс Диск — выделенные', 'mtsBulkUploadSelected')
-    .addItem('Пакет: отправить MP4 в Яндекс Диск — весь лист', 'mtsBulkUploadAll')
-    .addItem('Пакет: проверить Яндекс Диск — выделенные', 'mtsBulkCheckYandexSelected')
-    .addItem('Пакет: проверить Яндекс Диск — весь лист', 'mtsBulkCheckYandexAll')
+    .addItem('Сверить партнёров — выделенные', 'mtsPartnersPreviewSelected')
+    .addItem('Сверить партнёров — все строки', 'mtsPartnersPreviewAll');
+
+  const automation = ui.createMenu('Автоматизация')
+    .addItem('Синхронизировать партнёров — выделенные', 'mtsPartnersApplySelected')
+    .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll')
     .addSeparator()
-    .addItem('Яндекс: проверить подключение', 'mtsYdTestConnection')
-    .addItem('Яндекс: загрузить выбранную MP4', 'mtsYdStartSelected')
-    .addItem('Яндекс: проверить загрузку', 'mtsYdCheckSelected')
+    .addItem('Подготовить ежедневное расписание (без включения)', 'mtsAutoInstallDailyTrigger');
+
+  ui.createMenu('МТС Линк')
+    .addSubMenu(meetings)
+    .addSubMenu(recordings)
+    .addSubMenu(testing)
+    .addSubMenu(automation)
     .addToUi();
 }
-
-
