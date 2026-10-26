@@ -30,6 +30,7 @@ function mtsMeetingBulk_(opts){
   const start=all?Math.max(2,Number(prop.getProperty(key)||2)):-1;
   const rows=all?Array.from({length:Math.max(0,sh.getLastRow()-start+1)},(_,i)=>start+i):mtsBulkRows_(sh);
   const limit=Math.min(Math.max(1,Number(opts.limit||MTS_UPD.limit)),50);
+  const allowed = typeof mtsAccountsAllowed_ === 'function' ? mtsAccountsAllowed_() : null;
   const report={dryRun,scope:all?'all':'selected',scanned:0,changed:0,skipped:0,details:[],errors:[],nextRow:null};
   const begun=Date.now();
   try{
@@ -46,6 +47,7 @@ function mtsMeetingBulk_(opts){
           report.errors.push('Строка '+row+': нет подтверждённого ID или ссылка не совпадает с сохранённой.');
           continue;
         }
+        if (allowed !== null) mtsAccountsAssertOwner_(state.ownerId, d.account, allowed);
         if(!d.teacherEmails.length){
           report.errors.push('Строка '+row+': отсутствует email преподавателя. Участников не меняли.');
           continue;
