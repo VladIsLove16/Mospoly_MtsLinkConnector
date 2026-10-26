@@ -1,10 +1,9 @@
 release: MTS_LINK_2026_10_24
 approved-base: 53472307c35a2e278440d3564c57863255965466
-purpose: explicit user request on 2026-10-26 to publish updated README.gs to the existing bound Apps Script project
+purpose: explicit user request to update Google Apps Script for legacy permanent meeting link binding
 deployment-requested-at: 2026-10-26
-deploy-source-head: d356a5191417e34a19317e31700ca25622849fdc
-since-last-successful-live-publication: a247bf8698e59418796fdab73a694e5561e52d14
-scope: add src/README.gs; remove src/Правки, ограничения, информация.js
-other-changes: ops/backup-requests/request.md was updated after prior publication; no executable Apps Script code changed
-safety: keep existing guarded workflow, production target verification, source tests, read-only live backup before push, and opt-in deployment only
-note: historical release marker retained solely because existing guarded workflow requires its exact value for an explicitly requested push-triggered release
+deploy-source-head: 1c341f90ef00badddb0e23a0c2f1d8b9ea29ad26
+last-confirmed-live-deploy-source: 1b879e16bb6e2b17b34ef4288bffd205ab2b43da
+changes: src/BulkOperations.js parser and owner verification; src/README.gs binding guide; tests/meeting-binding.test.cjs
+safety: keep the guarded workflow; validate source and regression suite; back up current live source before clasp push; do not enable automation properties
+note: historical release marker retained for compatibility with existing gated one-time user-authorized deployment workflow
