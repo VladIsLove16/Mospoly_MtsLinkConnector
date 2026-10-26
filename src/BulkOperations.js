@@ -44,7 +44,7 @@ function mtsBulkConfirm_(caption, text) {
     SpreadsheetApp.getUi().ButtonSet.YES_NO) === SpreadsheetApp.getUi().Button.YES;
 }
 function mtsBulkLock_(fn) {
-  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('Другая массовая операция выполняется.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
@@ -306,7 +306,7 @@ function mtsBulkCreate_(scope) {
       for (const col of MTS_ROOMS.outputColumns) {
         if (!map[col].length) throw new Error('Отсутствует столбец «' + col + '».');
       }
-      const snapshot = mtsRoomsSnapshot_();
+      const snapshot = mtsRoomsSnapshot_({allowNew:true});
       for (const row of needed) {
         if (stats['Создано'] >= MTS_BULK.maxCreate || Date.now()-started > MTS_BULK.maxRunMs) break;
         const d = mtsRoomsRow_(sh,row,map);

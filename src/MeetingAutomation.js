@@ -31,7 +31,7 @@ function mtsAutoCreateMeetingsBatch_(){
     const props=PropertiesService.getScriptProperties();
     const key='MTS_AUTO_CREATE_CURSOR';
     const start=Math.max(2,Math.min(sh.getLastRow(),Number(props.getProperty(key)||2)));
-    const snapshot=mtsRoomsSnapshot_();
+    const snapshot=mtsRoomsSnapshot_({allowNew:true});
     let visited=0,created=0,skipped=0;
     const issues=[],began=Date.now();
     while(visited<count&&created<4&&Date.now()-began<180000){

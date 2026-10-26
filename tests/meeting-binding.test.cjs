@@ -95,7 +95,7 @@ function runBind({
     },
     MTS_REC:{sheetName:'МТС Записи'},
     MTS_BULK:null,
-    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     PropertiesService:{getScriptProperties:()=>({
       getProperty:key=>properties.get(key)||null,
       setProperty:(key,value)=>properties.set(key,value),

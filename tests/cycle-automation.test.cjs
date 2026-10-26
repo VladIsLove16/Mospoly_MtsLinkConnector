@@ -42,6 +42,10 @@ function fixture({failUpdate=false}={}){
     ScriptApp:scriptApp,
     Logger:{log:()=>{}},
     mtsAutoMaster_:()=>({getName:()=>'Дисциплины',getLastRow:()=>81}),
+    mtsRoomsListAll_:route=>route==='organization/members'?[{id:101,email:'test@example.org'}]:[],
+    mtsAccountsSelected_:members=>{
+      calls.push('accounts-preflight');return [{id:members[0].id,email:members[0].email}];
+    },
     mtsRoomsHeaderMap_:()=>Object.fromEntries(
       ['дисциплина','преподаватель','почта преподавателя',
         'почта менеджеров преподавателя','ссылка','дата создания','аккаунт']

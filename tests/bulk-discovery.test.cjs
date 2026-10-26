@@ -72,7 +72,7 @@ function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=cou
       }));
     },
     mtsRoomsError_:e=>{throw e;},
-    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     PropertiesService:{getScriptProperties:()=>props},
     Utilities:{
       DigestAlgorithm:{SHA_256:'SHA_256'},
@@ -161,4 +161,6 @@ test('menu has four sections and pairs selected with all mode inside each sectio
   }
   assert.equal(menus.get('Постоянные встречи').items.some(x=>x.callback==='mtsRoomsCreateTen'),false);
   assert.equal(menus.get('Записи').items.some(x=>x.callback==='mtsRecStartConversion'),false);
+  assert.equal(menus.get('Проверка и настройки').items
+    .some(x=>x.callback==='mtsAccountsRefreshFromMenu'),true);
 });

@@ -36,6 +36,8 @@ function onOpen() {
 
   const testing = ui.createMenu('Проверка и настройки')
     .addItem('Создать листы тестовой таблицы', 'mtsTestPrepareSheets')
+    .addItem('Обновить аккаунты из МТС Линк', 'mtsAccountsRefreshFromMenu')
+    .addItem('Добавить первую свободную комнату', 'mtsAccountsAddFirstFreeFromMenu')
     .addSeparator()
     .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')

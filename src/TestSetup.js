@@ -4,6 +4,7 @@
  */
 const MTS_TEST_SETUP=Object.freeze({
   master:'МТС Тест',
+  accounts:'МТС Аккаунты',
   registry:'МТС Партнёры',
   records:'МТС Записи',
   journal:'МТС Журнал'
@@ -11,6 +12,7 @@ const MTS_TEST_SETUP=Object.freeze({
 function mtsTestTemplates_(){
   return [
     {name:MTS_TEST_SETUP.master,headers:MTS_ROOMS.columns.concat(['ID связи'])},
+    {name:MTS_TEST_SETUP.accounts,headers:MTS_ACCOUNTS.headers},
     {name:MTS_TEST_SETUP.registry,headers:['таблица','лист','активен']},
     {name:MTS_TEST_SETUP.records,headers:MTS_REC.headers},
     {name:MTS_TEST_SETUP.journal,headers:['Время','ID запуска','Этап','Результат','Сообщение']}
@@ -51,13 +53,12 @@ function mtsTestPrepareSheets_(){
     }else existing.push(template.name);
   }
   if(!configured)props.setProperty('MTS_MASTER_SHEET',MTS_TEST_SETUP.master);
-  return {created,existing,master:MTS_TEST_SETUP.master,
-    ownerConfigured:!!String(props.getProperty('MTS_ALLOWED_OWNER_EMAILS')||'').trim()};
+  return {created,existing,master:MTS_TEST_SETUP.master};
 }
 function mtsTestPrepareSheets(){
   const ui=SpreadsheetApp.getUi();
   if(ui.alert('Подготовка тестовой таблицы',
-    'Создать пустые листы «МТС Тест», «МТС Партнёры», «МТС Записи», «МТС Журнал»?\n'+
+    'Создать пустые листы «МТС Тест», «МТС Аккаунты», «МТС Партнёры», «МТС Записи», «МТС Журнал»?\n'+
     'Существующие данные не удаляются и не заменяются.\n'+
     'Запускайте команду только в НОВОЙ тестовой таблице.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
@@ -67,9 +68,9 @@ function mtsTestPrepareSheets(){
       (result.created.join(', ')||'нет')+'\nРанее созданные: '+
       (result.existing.join(', ')||'нет')+
       '\nОсновной лист: '+result.master+
-      '\nСледующий шаг: заполните тестовую строку и настройте '+
-      'MTS_ALLOWED_OWNER_EMAILS и MTS_TOKEN в свойствах тестового скрипта.'+
-      (result.ownerConfigured?'':'\nВНИМАНИЕ: белый список аккаунтов ещё не задан.'));
+      '\nСледующий шаг: на листе «МТС Аккаунты» укажите имя аккаунта, '+
+      'поставьте «Да», затем выполните «Обновить аккаунты из МТС Линк». '+
+      'MTS_TOKEN храните в свойствах тестового скрипта.');
     return result;
   }catch(e){
     ui.alert('Листы не подготовлены: '+String(e.message||e));

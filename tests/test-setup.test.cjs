@@ -37,23 +37,24 @@ function fixture({existing={},master=''}={}){
     mtsRoomsNormalize_:x=>String(x||'').trim().toLowerCase(),
     MTS_ROOMS:{columns:['дисциплина','преподаватель','почта преподавателя',
       'почта менеджеров преподавателя','ссылка','дата создания','аккаунт']},
+    MTS_ACCOUNTS:{headers:['Имя в МТС Линк','Email','ID аккаунта','Использовать','Постоянных встреч']},
     MTS_REC:{headers:['Дисциплина','Аккаунт','ID сессии','ID записи']}
   });
   vm.runInContext(source,ctx);
   return {ctx,sheets,props};
 }
 
-test('test-sheet setup creates four empty tabs and safely repeats without changes',()=>{
+test('test-sheet setup creates five empty tabs and safely repeats without changes',()=>{
   const f=fixture();
   const first=f.ctx.mtsTestPrepareSheets_();
-  assert.equal(first.created.length,4);
-  assert.deepEqual([...f.sheets.keys()],['МТС Тест','МТС Партнёры','МТС Записи','МТС Журнал']);
+  assert.equal(first.created.length,5);
+  assert.deepEqual([...f.sheets.keys()],['МТС Тест','МТС Аккаунты','МТС Партнёры','МТС Записи','МТС Журнал']);
   assert.equal(f.props.get('MTS_MASTER_SHEET'),'МТС Тест');
   assert.equal(f.sheets.get('МТС Тест').getHeaders().at(-1),'ID связи');
   const snapshot=[...f.sheets.values()].map(s=>s.getHeaders());
   const second=f.ctx.mtsTestPrepareSheets_();
   assert.equal(second.created.length,0);
-  assert.equal(second.existing.length,4);
+  assert.equal(second.existing.length,5);
   assert.deepEqual([...f.sheets.values()].map(s=>s.getHeaders()),snapshot);
 });
 test('wrong header aborts before creating any other tab',()=>{

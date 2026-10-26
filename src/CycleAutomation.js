@@ -87,10 +87,16 @@ function mtsCyclePreflight_(){
     'почта менеджеров преподавателя','ссылка','дата создания','аккаунт'];
   for(const col of required)if(!map[col]||!map[col].length)
     throw Error('Основной лист: отсутствует столбец «'+col+'».');
+  // Do not modify partner sheets until the allowed meeting owners are verified.
+  const configured=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const autoAdd=!!configured&&configured!=='МТС Тест';
+  if(autoAdd)mtsAccountsEnsureSheet_();
+  const accounts=mtsAccountsSelected_(mtsRoomsListAll_('organization/members'),autoAdd);
   const preview=mtsPartnerRun_({dryRun:true,scope:'all'});
   if(preview.conflicts.length)
     throw Error('Сначала устраните конфликты партнёров: '+preview.conflicts.slice(0,3).join('; '));
-  return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),partners:preview.total};
+  return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),
+    partners:preview.total,accounts:accounts.length};
 }
 function mtsCycleStage_(stage,deadline){
   if(stage==='partners'){

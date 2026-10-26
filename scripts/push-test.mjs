@@ -25,7 +25,7 @@ if(testId===productionId){
 }
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const source=path.join(repo,'src');
-const required=['appsscript.json','Menu.js','TestSetup.js','CycleAutomation.js',
+const required=['appsscript.json','Menu.js','TestSetup.js','Accounts.js','CycleAutomation.js',
   'Meetings.js','RecordingAutomation.js'];
 for(const name of required)if(!fs.existsSync(path.join(source,name)))
   throw Error('В распакованной ветке отсутствует src/'+name+'. Скачайте актуальную ветку PR №4.');
