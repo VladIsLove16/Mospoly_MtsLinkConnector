@@ -40,14 +40,14 @@ test('matches two different hosts and aliases by verified sessionId and eventId'
   assert.equal(result.reason,'');
 });
 
-test('never uses sessionId alone when eventId disagrees',()=>{
+test('URL landing-page number may differ from authoritative API eventId',()=>{
   const c=basicContext();
   const index=c.mtsBulkMeetingIndex_([
     meeting(67890,12345,'https://my.mts-link.ru/j/room270/12345/session/67890')
   ]);
   const result=c.mtsBulkMatchMeeting_('https://events.webinar.ru/room270/99999/session/67890',index);
-  assert.equal(result.meeting,null);
-  assert.match(result.reason,/eventId из ссылки/);
+  assert.equal(result.meeting.id,67890);
+  assert.equal(result.meeting.eventId,12345);
 });
 
 test('links without IDs only match an exact canonical API URL',()=>{
@@ -162,4 +162,24 @@ test('conflicting stored ID is never overwritten',()=>{
   const s=JSON.parse(f.rows.get(2).note);
   assert.equal(s.eventId,'99999');
   assert.match(f.reports.at(-1).message,/примечание конфликтует с API/);
+});
+
+test('rejects unrecognized domains for ID fallback',()=>{
+  const c=basicContext();
+  const index=c.mtsBulkMeetingIndex_([
+    meeting(67890,12345,'https://my.mts-link.ru/j/room270/12345/session/67890')
+  ]);
+  assert.equal(c.mtsBulkMatchMeeting_('https://fake.example.com/room/12345/session/67890',index).meeting,null);
+  assert.equal(c.mtsBulkMatchMeeting_('https://my.mts-link.ru.evil.org/j/room/12345/session/67890',index).meeting,null);
+});
+test('missing account email prevents unverifiable legacy binding',()=>{
+  const f=runBind({account:'',memberEmail:'room270@university.edu'});
+  assert.equal(f.rows.get(2).note,'');
+  assert.match(f.reports.at(-1).message,/полный email владельца/);
+});
+test('duplicated session in selected rows is not bound twice',()=>{
+  const f=runBind({count:2,linkForRow:()=>'https://events.webinar.ru/room270/50000/session/60000'});
+  assert.ok(f.rows.get(2).note);
+  assert.equal(f.rows.get(3).note,'');
+  assert.match(f.reports.at(-1).message,/дубликат пропущен/);
 });
