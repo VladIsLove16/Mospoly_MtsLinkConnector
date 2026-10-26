@@ -199,3 +199,14 @@ function mtsAccountsChooseOwner_(snapshot, data, state) {
   return snapshot.rooms.find(r =>
     (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit) || null;
 }
+
+/** Guard before editing existing meetings: stored owner and row email must be approved. */
+function mtsAccountsAssertOwner_(ownerId, rowEmail, allowed) {
+  if (allowed === null) return; // migration: legacy behavior until registry exists
+  const owner = allowed.find(x => String(x.id) === String(ownerId));
+  if (!owner) throw new Error('Владелец встречи ID ' + ownerId + ' отсутствует в разрешённых аккаунтах.');
+  const email = mtsAccountsEmail_(rowEmail);
+  if (!email || email !== owner.email) {
+    throw new Error('Email аккаунта в строке не совпадает с разрешённым владельцем ID ' + ownerId + '.');
+  }
+}
