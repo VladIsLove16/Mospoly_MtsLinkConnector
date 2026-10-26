@@ -141,11 +141,16 @@ function mtsBulkBindSelected() {
       'Сами ссылки и созданные встречи НЕ изменяются.')) return;
     const meetings = mtsRoomsListAll_('eventsessions/endless');
     const index = mtsBulkMeetingIndex_(meetings);
+    const allowed = typeof mtsAccountsAllowed_ === 'function' ? mtsAccountsAllowed_() : null;
     let members = [], memberError = '';
-    try { members = mtsRoomsListAll_('organization/members'); }
-    catch (e) {
-      memberError = String(e.message || e).slice(0,160);
-      console.warn('Нельзя проверить почту владельца через organization/members: '+memberError);
+    if (allowed !== null) {
+      members = allowed; // Сохранённый список: повторно искать ID по API не нужно.
+    } else {
+      try { members = mtsRoomsListAll_('organization/members'); }
+      catch (e) {
+        memberError = String(e.message || e).slice(0,160);
+        console.warn('Нельзя проверить почту владельца через organization/members: '+memberError);
+      }
     }
     const byMemberId = new Map(members.filter(x => x.id != null && x.email)
       .map(x => [String(x.id), String(x.email).trim().toLowerCase()]));
@@ -167,6 +172,10 @@ function mtsBulkBindSelected() {
           continue;
         }
         const ownerId = found.createdByUser && found.createdByUser.id;
+        if (allowed !== null && !byMemberId.has(String(ownerId))) {
+          issues.push('Строка '+row+': создатель встречи ID '+ownerId+' отсутствует в разрешённых аккаунтах.');
+          continue;
+        }
         if (ownerId == null || found.eventId == null) {
           issues.push('Строка '+row+': API не сообщил ownerId или eventId.');
           continue;
@@ -272,9 +281,7 @@ function mtsBulkCreateSelected() {
         if (d.link || !d.title) continue;
         const linkCell = sh.getRange(row,map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r => (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
+        const room = mtsAccountsChooseOwner_(snapshot, d, state);
         if (!room) { errors.push('Строка ' + row + ': нет свободной комнаты или владельца.'); break; }
         try {
           const isNew = mtsRoomsCreateRow_(sh, d, map, room, state);
