@@ -36,12 +36,13 @@ function mtsRoomsTestApi() {
     mtsRoomsToken_();
     const employees = mtsRoomsListAll_('organization/members');
     const endless = mtsRoomsListAll_('eventsessions/endless');
-    const indexed = mtsRoomsFindMembers_(employees);
+    const saved = typeof mtsAccountsAllowed_ === 'function' ? mtsAccountsAllowed_() : null;
+    const indexed = saved === null ? mtsRoomsFindMembers_(employees) : saved;
     SpreadsheetApp.getUi().alert(
       'Проверка МТС Линк',
       'API работает.\n' +
       'Сотрудников в доступном списке: ' + employees.length + '\n' +
-      'Найдено комнат 270–350: ' + indexed.length + '\n' +
+      'Разрешённых аккаунтов (или комнат без реестра): ' + indexed.length + '\n' +
       'Постоянных встреч во всём доступном списке: ' + endless.length + '\n\n' +
       'Это ещё НЕ подтверждает разрешение создавать встречи с ownerId. ' +
       'Проверьте командой создания одной встречи.',
@@ -56,19 +57,21 @@ function mtsRoomsCheckCapacity() {
     const lines = snapshot.rooms.map(r => {
       const count = snapshot.counts.get(String(r.id)) || 0;
       const free = Math.max(0, MTS_ROOMS.standardLimit - count);
-      return 'Комната ' + r.number + ': ' + count + '/' +
+      return (r.number == null ? 'Аккаунт ' + r.email : 'Комната ' + r.number) + ': ' + count + '/' +
         MTS_ROOMS.standardLimit + ', свободно ' + free + ' — ' + r.email;
     });
     const missing = [];
     const present = new Set(snapshot.rooms.map(r => r.number));
-    for (let n = MTS_ROOMS.firstRoom; n <= MTS_ROOMS.lastRoom; n++) {
-      if (!present.has(n)) missing.push(n);
+    if (!snapshot.registry) {
+      for (let n = MTS_ROOMS.firstRoom; n <= MTS_ROOMS.lastRoom; n++) {
+        if (!present.has(n)) missing.push(n);
+      }
     }
     const capacity = snapshot.rooms.reduce((sum, r) => sum +
       Math.max(0, MTS_ROOMS.standardLimit - (snapshot.counts.get(String(r.id)) || 0)), 0);
     const text = 'Найдено комнат: ' + snapshot.rooms.length +
       '\nСвободных мест по стандартному лимиту: ' + capacity +
-      '\nНе найдено комнат: ' + (missing.length ? missing.join(', ') : 'нет') +
+      '\nНе найдено комнат (старый режим): ' + (missing.length ? missing.join(', ') : 'нет') +
       '\n\n' + (lines.join('\n') || 'Нет подходящих комнат');
     // alert имеет ограниченную удобочитаемость; всё выведено также в журнал.
     console.log(text);
@@ -135,7 +138,7 @@ function mtsRoomsRun_(maxCount) {
     const reply = ui.alert('Подтвердите создание',
       'Будет обработано до ' + selected.length + ' строк, начиная с ' + startRow + '.\n' +
       'Кандидаты: ' + selected.map(d => d.row + ': ' + d.title).join('\n').slice(0, 2500) +
-      '\n\nВладельцы: Комната 270–350, сначала комнаты с меньшим номером.\n' +
+      '\n\nВладельцы: разрешённые аккаунты из листа «МТС Аккаунты» (если он создан).\n' +
       'При ошибке пакет остановится. Продолжить?',
       ui.ButtonSet.YES_NO);
     if (reply !== ui.Button.YES) return;
@@ -144,7 +147,7 @@ function mtsRoomsRun_(maxCount) {
     if (!lock.tryLock(30000)) throw new Error('Другой запуск ещё работает с этой таблицей.');
 
     const snapshot = mtsRoomsSnapshot_(); // если здесь 403 — не создаём ничего
-    if (!snapshot.rooms.length) throw new Error('Не найдено ни одной комнаты 270–350.');
+    if (!snapshot.rooms.length) throw new Error('Нет доступных аккаунтов МТС Линк. Проверьте справочник.');
 
     const startedAt = Date.now();
     let completed = 0;
@@ -159,10 +162,7 @@ function mtsRoomsRun_(maxCount) {
         if (mtsRoomsCell_(sh, d.row, map['ссылка'][0])) continue;
         const linkCell = sh.getRange(d.row, map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r =>
-              (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
+        const room = mtsAccountsChooseOwner_(snapshot, d, state);
         if (!room) {
           failure = state
             ? 'Владелец незавершённой встречи в строке ' + d.row +
@@ -344,8 +344,10 @@ function mtsRoomsEnsureAdmins_(sessionId, emails) {
 
 // ===== Сотрудники и места =====
 function mtsRoomsSnapshot_() {
-  const members = mtsRoomsListAll_('organization/members');
-  const rooms = mtsRoomsFindMembers_(members);
+  const saved = typeof mtsAccountsAllowed_ === 'function' ? mtsAccountsAllowed_() : null;
+  const rooms = saved === null
+    ? mtsRoomsFindMembers_(mtsRoomsListAll_('organization/members')) : saved;
+  if (saved !== null && !rooms.length) throw new Error('Лист «МТС Аккаунты» не содержит активных ID.');
   const meetings = mtsRoomsListAll_('eventsessions/endless');
   const counts = new Map();
   for (const m of meetings) {
@@ -357,7 +359,7 @@ function mtsRoomsSnapshot_() {
     const key = String(owner);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  return { rooms, counts, total: meetings.length };
+  return { rooms, counts, total: meetings.length, registry: saved !== null };
 }
 
 function mtsRoomsFindMembers_(members) {
