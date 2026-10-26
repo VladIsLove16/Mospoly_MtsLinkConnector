@@ -62,7 +62,7 @@ test('chooses exactly the account specified in the row',()=>{
   const c=context();
   const snapshot={
     rooms:[{id:'1029',email:'room270@example.org'},{id:'1030',email:'room271@example.org'}],
-    counts:new Map([['1029',9],['1030',0]])
+    counts:new Map([['1029',9],['1030',0]]), registry:true
   };
   assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:'ROOM270@example.org'},null).id,'1029');
   assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:''},null).id,'1029');
@@ -70,9 +70,19 @@ test('chooses exactly the account specified in the row',()=>{
   snapshot.counts.set('1029',10);
   assert.throws(()=>c.mtsAccountsChooseOwner_(snapshot,{account:'room270@example.org'},null),/достиг лимита/);
   assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:''},null).id,'1030');
-  assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:'room270@example.org'},{ownerId:'1030'}).id,'1030');
+  assert.throws(()=>c.mtsAccountsChooseOwner_(snapshot,{account:'room270@example.org'},{ownerId:'1030'}),/отличается/);
+  assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:''},{ownerId:'1030'}).id,'1030');
 });
 test('absent registry returns null and retains legacy room discovery',()=>{
   const c=context({SpreadsheetApp:{getActiveSpreadsheet:()=>({getSheetByName:()=>null})}});
   assert.equal(c.mtsAccountsAllowed_(),null);
+});
+
+test('legacy room selection stays unchanged before the registry is created',()=>{
+  const c=context();
+  const snapshot={
+    rooms:[{id:'1029',email:'room270@example.org'},{id:'1030',email:'room271@example.org'}],
+    counts:new Map([['1029',0],['1030',0]]),registry:false
+  };
+  assert.equal(c.mtsAccountsChooseOwner_(snapshot,{account:'unassigned@example.org'},null).id,'1029');
 });
