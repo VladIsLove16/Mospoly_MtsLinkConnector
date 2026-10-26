@@ -131,18 +131,29 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
   assert.equal(f.properties.size,0);
 });
-test('manual batch menu presents selected scope immediately before whole-sheet scope',()=>{
+test('menu has four sections and pairs selected with all mode inside each section',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
-  const entries=[], menu={
-    addItem:(title,callback)=>{entries.push(callback);return menu;},
-    addSeparator:()=>menu,addToUi:()=>menu
+  const menus=new Map();
+  const createMenu=name=>{
+    const menu={name,items:[],subMenus:[],
+      addItem(title,callback){this.items.push({title,callback});return this;},
+      addSeparator(){return this;},
+      addSubMenu(next){this.subMenus.push(next);return this;},
+      addToUi(){return this;}
+    };
+    menus.set(name,menu);
+    return menu;
   };
   const context=vm.createContext({SpreadsheetApp:{getUi:()=>({
-    createMenu:()=>menu
+    createMenu
   })}});
   vm.runInContext(menuSource,context);
   context.onOpen();
+  assert.equal(menus.get('МТС Линк').subMenus.map(x=>x.name).join(','),
+    'Постоянные встречи,Записи,Тестирование,Автоматизация');
   for(const name of ['Bind','Create','Discover','Convert','Check','Upload','CheckYandex']){
+    const menu=['Bind','Create'].includes(name)?menus.get('Постоянные встречи'):menus.get('Записи');
+    const entries=menu.items.map(x=>x.callback);
     const selected=entries.indexOf('mtsBulk'+name+'Selected');
     assert.notEqual(selected,-1,name);
     assert.equal(entries[selected+1],'mtsBulk'+name+'All',name);
