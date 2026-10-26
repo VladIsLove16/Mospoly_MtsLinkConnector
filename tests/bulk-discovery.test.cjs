@@ -8,7 +8,7 @@ const crypto=require('node:crypto');
 
 const source=fs.readFileSync(path.resolve(__dirname,'../src/BulkOperations.js'),'utf8');
 
-function fixture({count=80,owners=4,apiTime=0}={}) {
+function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=count+1}={}) {
   const notes=new Map(), records=[], reports=[], apiCalls=[], properties=new Map();
   let tick=0;
   for(let row=2;row<count+2;row++) {
@@ -18,8 +18,8 @@ function fixture({count=80,owners=4,apiTime=0}={}) {
     notes.set(row,{ownerId:String(owner),sessionId:String(session),link,ownerEmail:'room@example.org'});
   }
   const sh={
-    getName:()=> 'Дисциплины',getSheetId:()=>7,
-    getRange:(row,col)=>({row,col})
+    getName:()=> 'Дисциплины',getSheetId:()=>7,getLastRow:()=>count+1,
+    getRange:(row,col)=>({row,col,getDisplayValue:()=>notes.get(row)?.link||''})
   };
   const ui={
     ButtonSet:{YES_NO:'YES_NO',OK:'OK'},Button:{YES:'YES'},
@@ -38,7 +38,10 @@ function fixture({count=80,owners=4,apiTime=0}={}) {
     SpreadsheetApp:{
       getActiveSheet:()=>sh,
       getActiveSpreadsheet:()=>({getId:()=> 'spreadsheet-1'}),
-      getActiveRangeList:()=>({getRanges:()=>[{getRow:()=>2,getLastRow:()=>count+1}]}),
+      getActiveRangeList:()=>{
+        if(noSelection)throw Error('No selection allowed in all mode');
+        return {getRanges:()=>[{getRow:()=>2,getLastRow:()=>selectionEnd}]};
+      },
       getUi:()=>ui
     },
     MTS_REC:{sheetName:'МТС Записи'},
@@ -47,6 +50,17 @@ function fixture({count=80,owners=4,apiTime=0}={}) {
       row,title:'Дисциплина '+row,link:notes.get(row).link,account:'room@example.org'
     }),
     mtsRoomsReadState_:cell=>notes.get(cell.row),
+    mtsRoomsSaveState_:(cell,state)=>notes.set(cell.row,state),
+    mtsRoomsListAll_:route=>{
+      if(route==='organization/members')return Array.from({length:owners},(_,i)=>({
+        id:100+i,email:'room@example.org'
+      }));
+      if(route==='eventsessions/endless')return [...notes.values()].map((x,i)=>({
+        id:Number(x.sessionId),eventId:5000+i,link:x.link,
+        createdByUser:{id:Number(x.ownerId),email:'room@example.org'}
+      }));
+      throw Error('Unexpected API: '+route);
+    },
     mtsRecFromDate_:()=> '2026-01-01 00:00:00',
     mtsRecSheet_:()=>({name:'МТС Записи'}),
     mtsRecExistingIds_:()=>new Set(records.map(r=>r['ID записи'])),
@@ -67,7 +81,7 @@ function fixture({count=80,owners=4,apiTime=0}={}) {
     }
   });
   vm.runInContext(source,ctx,{filename:'src/BulkOperations.js'});
-  return {ctx,records,reports,apiCalls,properties};
+  return {ctx,records,reports,apiCalls,properties,notes};
 }
 
 test('80 selected rows are all processed, not silently truncated at 50',()=>{
@@ -93,4 +107,44 @@ test('time limit stores progress and the next invocation resumes with remaining 
   // New full pass must be idempotent: records are not appended twice.
   f.ctx.mtsBulkDiscoverSelected();
   assert.equal(f.records.length,80);
+});
+test('all mode scans the active sheet without consulting selection',()=>{
+  const f=fixture({count:80,owners:4,noSelection:true});
+  f.ctx.mtsBulkDiscoverAll();
+  assert.equal(f.records.length,80);
+  assert.equal(f.apiCalls.length,4);
+  assert.match(f.reports.at(-1).message,/Всего строк в листе: 80/);
+});
+test('selected mode does not process unselected rows',()=>{
+  const f=fixture({count:80,owners:4,selectionEnd:11});
+  f.ctx.mtsBulkDiscoverSelected();
+  assert.equal(f.records.length,10);
+  assert.equal(f.apiCalls.length,1);
+});
+test('binding more than 150 rows resumes rather than perpetually revisiting the first 150',()=>{
+  const f=fixture({count:160,owners:4,noSelection:true});
+  f.ctx.mtsBulkBindAll();
+  assert.equal([...f.notes.values()].filter(x=>x.eventId).length,150);
+  assert.equal(f.properties.size,1);
+  assert.match(f.reports.at(-1).message,/150 из 160/);
+  f.ctx.mtsBulkBindAll();
+  assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
+  assert.equal(f.properties.size,0);
+});
+test('manual batch menu presents selected scope immediately before whole-sheet scope',()=>{
+  const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
+  const entries=[], menu={
+    addItem:(title,callback)=>{entries.push(callback);return menu;},
+    addSeparator:()=>menu,addToUi:()=>menu
+  };
+  const context=vm.createContext({SpreadsheetApp:{getUi:()=>({
+    createMenu:()=>menu
+  })}});
+  vm.runInContext(menuSource,context);
+  context.onOpen();
+  for(const name of ['Bind','Create','Discover','Convert','Check','Upload','CheckYandex']){
+    const selected=entries.indexOf('mtsBulk'+name+'Selected');
+    assert.notEqual(selected,-1,name);
+    assert.equal(entries[selected+1],'mtsBulk'+name+'All',name);
+  }
 });
