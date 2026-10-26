@@ -4,9 +4,6 @@ function onOpen() {
   const ui = SpreadsheetApp.getUi();
 
   const meetings = ui.createMenu('Постоянные встречи')
-    .addItem('Создать встречу в текущей строке', 'mtsRoomsCreateOne')
-    .addItem('Создать до 10, начиная с текущей строки', 'mtsRoomsCreateTen')
-    .addSeparator()
     .addItem('Создать — выделенные строки', 'mtsBulkCreateSelected')
     .addItem('Создать — весь лист', 'mtsBulkCreateAll')
     .addItem('Привязать существующие — выделенные', 'mtsBulkBindSelected')
@@ -21,28 +18,23 @@ function onOpen() {
 
   const recordings = ui.createMenu('Записи')
     .addItem('Открыть журнал записей', 'mtsRecOpenRegister')
-    .addItem('Найти для текущей встречи', 'mtsRecDiscoverForMeeting')
     .addItem('Найти — выделенные строки', 'mtsBulkDiscoverSelected')
     .addItem('Найти — весь лист', 'mtsBulkDiscoverAll')
     .addSeparator()
-    .addItem('Конвертировать одну запись', 'mtsRecStartConversion')
     .addItem('Конвертировать — выделенные строки', 'mtsBulkConvertSelected')
     .addItem('Конвертировать — весь лист', 'mtsBulkConvertAll')
     .addItem('Проверить конвертации — выделенные', 'mtsBulkCheckSelected')
     .addItem('Проверить конвертации — весь лист', 'mtsBulkCheckAll')
-    .addItem('Проверить следующие 10 конвертаций', 'mtsRecCheckTen')
-    .addSeparator()
-    .addItem('Отправить MP4 в Яндекс — выделенные', 'mtsBulkUploadSelected')
-    .addItem('Отправить MP4 в Яндекс — весь лист', 'mtsBulkUploadAll')
-    .addItem('Проверить Яндекс — выделенные', 'mtsBulkCheckYandexSelected')
-    .addItem('Проверить Яндекс — весь лист', 'mtsBulkCheckYandexAll')
     .addSeparator()
     .addItem('Скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
-    .addItem('Загрузить небольшой MP4 в Drive', 'mtsRecUploadSmallToDrive')
-    .addItem('Яндекс: загрузить одну запись', 'mtsYdStartSelected')
-    .addItem('Яндекс: проверить одну загрузку', 'mtsYdCheckSelected');
+    .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsRecUploadSmallToDrive')
+    .addSubMenu(ui.createMenu('Яндекс Диск')
+      .addItem('Загрузить — выделенные строки', 'mtsBulkUploadSelected')
+      .addItem('Загрузить — весь лист', 'mtsBulkUploadAll')
+      .addItem('Проверить загрузку — выделенные', 'mtsBulkCheckYandexSelected')
+      .addItem('Проверить загрузку — весь лист', 'mtsBulkCheckYandexAll'));
 
-  const testing = ui.createMenu('Тестирование')
+  const testing = ui.createMenu('Проверка и настройки')
     .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')
     .addItem('Проверить подключение Яндекс Диска', 'mtsYdTestConnection')
@@ -53,14 +45,12 @@ function onOpen() {
 
   const automation = ui.createMenu('Автоматизация')
     .addItem('Синхронизировать партнёров — выделенные', 'mtsPartnersApplySelected')
-    .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll')
-    .addSeparator()
-    .addItem('Подготовить ежедневное расписание (без включения)', 'mtsAutoInstallDailyTrigger');
+    .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll');
 
   ui.createMenu('МТС Линк')
     .addSubMenu(meetings)
     .addSubMenu(recordings)
-    .addSubMenu(testing)
     .addSubMenu(automation)
+    .addSubMenu(testing)
     .addToUi();
 }
