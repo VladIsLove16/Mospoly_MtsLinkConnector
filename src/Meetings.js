@@ -260,11 +260,8 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   // Этап 3: добавить/обновить роль администратора и проверить результат.
   mtsRoomsEnsureAdmins_(s.sessionId, d.emails);
 
-  // Настройки просмотра онлайн-записи по общей ссылке.
-  // Расшифровки регулируются отдельно; этот API-параметр их не открывает.
-  mtsRoomsApi_('put', 'eventsessions/' + encodeURIComponent(s.sessionId) + '/records',
-    {isViewable:'true', viewAccess:'all'});
-  s.recordAccessApplied = true;
+  // Записи настраиваются отдельно ПОСЛЕ их появления.
+  // Создание постоянной встречи не обращается к API /records.
   s.teacherEmails = d.teacherEmails.slice();
   s.managerEmails = d.managerEmails.slice();
   s.description = d.description;
