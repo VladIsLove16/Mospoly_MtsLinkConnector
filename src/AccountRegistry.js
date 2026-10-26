@@ -30,7 +30,7 @@ function mtsAccountsHeader_(sh) {
   }
   return map;
 }
-function mtsAccountsRows_(sh) {
+function mtsAccountsRows_(sh, strict = true) {
   const h = mtsAccountsHeader_(sh);
   if (sh.getLastRow() < 2) return [];
   const values = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getDisplayValues();
@@ -43,7 +43,7 @@ function mtsAccountsRows_(sh) {
     seenEmails.add(email);
     const id = String(r[h.userid - 1] || '').trim();
     const active = mtsAccountsActive_(r[h['активен'] - 1]);
-    if (active && !/^[0-9]+$/.test(id)) {
+    if (strict && active && !/^[0-9]+$/.test(id)) {
       throw new Error('Активный аккаунт «' + email + '» не имеет корректного userId.');
     }
     if (id && seenIds.has(id) && seenIds.get(id) !== email) {
@@ -114,7 +114,7 @@ function mtsAccountsRefresh() {
     const members = mtsAccountsMembersByEmail_(mtsRoomsListAll_('organization/members'));
     const book = SpreadsheetApp.getActiveSpreadsheet();
     let sh = book.getSheetByName(MTS_ACCOUNTS.sheet);
-    const old = sh ? mtsAccountsRows_(sh) : [];
+    const old = sh ? mtsAccountsRows_(sh, false) : [];
     const byEmail = new Map(old.map(x => [x.email, x]));
     const proposed = [];
     let unresolved = 0, added = 0;
@@ -179,13 +179,16 @@ function mtsAccountsPreview() {
 }
 /** Единственная логика выбора владельца для создания одной или пакетной встречи. */
 function mtsAccountsChooseOwner_(snapshot, data, state) {
+  const expectedEmail = mtsAccountsEmail_(data.account);
   if (state && state.ownerId) {
     const owner = snapshot.rooms.find(r => String(r.id) === String(state.ownerId));
     if (!owner) throw new Error('Владелец незавершённой встречи отсутствует в разрешённых аккаунтах.');
+    if (snapshot.registry && expectedEmail && expectedEmail !== owner.email) {
+      throw new Error('Аккаунт в строке отличается от владельца незавершённой встречи.');
+    }
     return owner;
   }
-  const expectedEmail = mtsAccountsEmail_(data.account);
-  if (expectedEmail) {
+  if (snapshot.registry && expectedEmail) {
     const owner = snapshot.rooms.find(r => r.email === expectedEmail);
     if (!owner) throw new Error('Аккаунт «' + expectedEmail + '» отсутствует в разрешённом справочнике.');
     if ((snapshot.counts.get(String(owner.id)) || 0) >= MTS_ROOMS.standardLimit) {
