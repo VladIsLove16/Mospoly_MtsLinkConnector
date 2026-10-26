@@ -112,8 +112,9 @@ test('creating a permanent meeting never changes recording access',()=>{
         return {eventSessionId:200,link:'https://my.mts-link.ru/j/room/100/session/200'};
       throw Error('Unexpected API call '+method+' '+route);
     },
-    mtsRoomsVerifyOwner_:()=>{},
-    mtsRoomsEnsureAdmins_:()=>{}
+    mtsRoomsListAll_:route=>route==='eventsessions/endless'
+      ?[{id:200,createdByUser:{id:1029}}]:[],
+    mtsRoomsParticipants_:()=>[]
   });
   const data={row:72,title:'Математика',description:'Иванов',emails:[],
     teacherEmails:[],managerEmails:[]};
