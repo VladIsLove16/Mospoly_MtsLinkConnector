@@ -39,24 +39,27 @@ function mtsAutoCreateMeetingsBatch_(){
       const d=mtsRoomsRow_(sh,row,map);
       if(!d.title||d.link){skipped++;continue;}
       const k=mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
-      if(duplicated.has(k)){issues.push('Строка '+row+': неоднозначное имя преподавателя и дисциплина.');continue;}
+      if(duplicated.has(k)){
+        issues.push('Строка '+row+': неоднозначное имя преподавателя и дисциплина.');
+        visited--;break;
+      }
       if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
-        issues.push('Строка '+row+': неполные обязательные данные.');continue;
+        issues.push('Строка '+row+': неполные обязательные данные.');
+        visited--;break;
       }
       const cell=sh.getRange(row,map['ссылка'][0]);
       const existing=mtsRoomsReadState_(cell);
-      const room=existing&&existing.ownerId?
-        snapshot.rooms.find(r=>String(r.id)===String(existing.ownerId)):
-        snapshot.rooms.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
-      if(!room){issues.push('Комнаты закончились либо недоступен сохранённый владелец.');break;}
+      let room;
+      try{room=mtsRoomsChooseOwner_(snapshot,d,existing);}
+      catch(e){issues.push(String(e.message||e));visited--;break;}
       try{
         const added=mtsRoomsCreateRow_(sh,d,map,room,existing);
         if(added)snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id))||0)+1);
         created++;
       }catch(e){
         issues.push('Строка '+row+': '+String(e.message||e));
-        // Stop after ambiguous API result. The saved cell note protects against duplicates.
-        break;
+        // Retry the SAME row: its saved note protects against duplicate API posts.
+        visited--;break;
       }
     }
     const next=2+((start-2+visited)%count);

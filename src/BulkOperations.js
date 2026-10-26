@@ -313,10 +313,9 @@ function mtsBulkCreate_(scope) {
         if (d.link || !d.title) continue;
         const linkCell = sh.getRange(row,map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r => (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
-        if (!room) { errors.push('Строка ' + row + ': нет свободной комнаты или владельца.'); break; }
+        let room;
+        try{room=mtsRoomsChooseOwner_(snapshot,d,state);}
+        catch(e){errors.push(String(e.message||e));break;}
         try {
           const isNew = mtsRoomsCreateRow_(sh, d, map, room, state);
           if (isNew) snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id)) || 0)+1);

@@ -1,0 +1,259 @@
+/**
+ * One-button, resumable full cycle.
+ *
+ * Independent operations retain their own locks/cursors. This coordinator
+ * never holds the Apps Script lock while calling them (no nested deadlocks).
+ * Scheduled runs are OFF unless explicitly enabled after the pilot.
+ */
+const MTS_CYCLE=Object.freeze({
+  sheet:'МТС Журнал',
+  stateKey:'MTS_CYCLE_STATE_V1',
+  leaseKey:'MTS_CYCLE_LEASE_V1',
+  pauseKey:'MTS_CYCLE_PAUSED',
+  scheduleKey:'MTS_CYCLE_SCHEDULE_ENABLED',
+  stages:['partners','create','update','recordings'],
+  maxMs:210000,
+  delayMs:120000
+});
+
+function mtsCycleProps_(){return PropertiesService.getScriptProperties();}
+function mtsCycleReadState_(){
+  const saved=mtsCycleProps_().getProperty(MTS_CYCLE.stateKey);
+  if(!saved)return null;
+  let state;
+  try{state=JSON.parse(saved);}catch(_){throw Error('Повреждён курсор цикла. Сначала проверьте MTS_CYCLE_STATE_V1.');}
+  if(!state||!Number.isInteger(state.stage)||state.stage<0||state.stage>MTS_CYCLE.stages.length||
+    !state.id||!['manual','scheduled'].includes(state.mode))
+    throw Error('Некорректный курсор цикла. Автоматический сброс запрещён.');
+  return state;
+}
+function mtsCycleSave_(state){mtsCycleProps_().setProperty(MTS_CYCLE.stateKey,JSON.stringify(state));}
+
+/** A short-lived lease guards two simultaneous one-click runs. */
+function mtsCycleAcquire_(){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))throw Error('Другой запуск МТС Линк уже выполняется.');
+  try{
+    const p=mtsCycleProps_();
+    let previous=null;
+    try{previous=JSON.parse(p.getProperty(MTS_CYCLE.leaseKey)||'null');}catch(_){}
+    if(previous&&Number(previous.until)>Date.now())
+      throw Error('Полный цикл уже выполняется. Проверьте журнал.');
+    const lease={id:Utilities.getUuid(),until:Date.now()+6*60000};
+    p.setProperty(MTS_CYCLE.leaseKey,JSON.stringify(lease));
+    return lease;
+  }finally{lock.releaseLock();}
+}
+function mtsCycleRelease_(lease){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))return;
+  try{
+    const p=mtsCycleProps_();
+    let current=null;
+    try{current=JSON.parse(p.getProperty(MTS_CYCLE.leaseKey)||'null');}catch(_){}
+    if(current&&current.id===lease.id)p.deleteProperty(MTS_CYCLE.leaseKey);
+  }finally{lock.releaseLock();}
+}
+
+/** Private spreadsheet log: stage transitions and errors, never tokens. */
+function mtsCycleLog_(state,stage,status,note){
+  const message=String(note||'').slice(0,700);
+  Logger.log(JSON.stringify({run:state.id,stage,status,message}));
+  try{
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    let sh=book.getSheetByName(MTS_CYCLE.sheet);
+    const headings=['Время','ID запуска','Этап','Результат','Сообщение'];
+    if(!sh){
+      sh=book.insertSheet(MTS_CYCLE.sheet);
+      sh.getRange(1,1,1,headings.length).setValues([headings]);
+      sh.setFrozenRows(1);
+    }else{
+      const actual=sh.getRange(1,1,1,headings.length).getDisplayValues()[0];
+      if(headings.some((h,i)=>actual[i]!==h))
+        throw Error('Неподходящие заголовки на листе «'+MTS_CYCLE.sheet+'».');
+    }
+    sh.appendRow([new Date(),state.id,stage,status,message]);
+    return true;
+  }catch(e){
+    // Failure of the audit sheet must not redo an already committed API write.
+    Logger.log('Ошибка записи централизованного журнала: '+String(e.message||e));
+    return false;
+  }
+}
+function mtsCyclePreflight_(){
+  const sh=mtsAutoMaster_();
+  const map=mtsRoomsHeaderMap_(sh);
+  const required=['дисциплина','преподаватель','почта преподавателя',
+    'почта менеджеров преподавателя','ссылка','дата создания','аккаунт'];
+  for(const col of required)if(!map[col]||!map[col].length)
+    throw Error('Основной лист: отсутствует столбец «'+col+'».');
+  const preview=mtsPartnerRun_({dryRun:true,scope:'all'});
+  if(preview.conflicts.length)
+    throw Error('Сначала устраните конфликты партнёров: '+preview.conflicts.slice(0,3).join('; '));
+  return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),partners:preview.total};
+}
+function mtsCycleStage_(stage,deadline){
+  if(stage==='partners'){
+    const report=mtsPartnerRun_({scope:'all',dryRun:false});
+    if(report.conflicts.length)throw Error(report.conflicts.slice(0,5).join('; '));
+    return {complete:report.next==null,detail:'Изменено: '+report.applied+
+      ', добавлено: '+report.created+', просмотрено: '+report.scanned+'/'+report.total};
+  }
+  if(stage==='create'){
+    const report=mtsAutoCreateMeetingsBatch_();
+    if(report.issues&&report.issues.length)throw Error(report.issues.slice(0,5).join('; '));
+    const count=Math.max(0,mtsAutoMaster_().getLastRow()-1);
+    return {complete:report.scanned>=count,detail:'Создано: '+report.created+
+      ', просмотрено: '+report.scanned+' из '+count};
+  }
+  if(stage==='update'){
+    const report=mtsMeetingBulk_({scope:'all',dryRun:false,limit:8});
+    if(report.errors&&report.errors.length)throw Error(report.errors.slice(0,5).join('; '));
+    return {complete:!report.nextRow,detail:'Сверено: '+report.scanned+
+      ', изменено: '+report.changed+', далее: '+(report.nextRow||'конец')};
+  }
+  if(stage==='recordings'){
+    const report=mtsAutoRecordingsRun_({deadline});
+    return {complete:!report.pending,detail:'Новых записей: '+report.discover.added+
+      ', конвертаций: '+(report.conversions?.started||0)+
+      ', отправлено на Диск: '+(report.uploads?.uploaded||0)};
+  }
+  throw Error('Неизвестный этап: '+stage);
+}
+function mtsCycleEnsureContinuation_(){
+  const handler='mtsCycleContinue';
+  if(ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()===handler))return;
+  ScriptApp.newTrigger(handler).timeBased().after(MTS_CYCLE.delayMs).create();
+}
+function mtsCycleClearContinuations_(){
+  for(const t of ScriptApp.getProjectTriggers())
+    if(t.getHandlerFunction()==='mtsCycleContinue')ScriptApp.deleteTrigger(t);
+}
+function mtsCycleRun_(opts){
+  opts=opts||{};
+  const p=mtsCycleProps_();
+  if(p.getProperty(MTS_CYCLE.pauseKey)==='true')return {skipped:true,reason:'Цикл приостановлен'};
+  if(opts.mode==='scheduled'&&!mtsCycleScheduleAllowed_())
+    return {skipped:true,reason:'Расписание выключено'};
+  const lease=mtsCycleAcquire_();
+  let state=null;
+  try{
+    state=mtsCycleReadState_();
+    if(!state||state.stage===MTS_CYCLE.stages.length){
+      mtsCyclePreflight_();
+      state={id:Utilities.getUuid(),mode:opts.mode||'manual',stage:0,
+        startedAt:new Date().toISOString(),status:'running'};
+      mtsCycleSave_(state);
+      mtsCycleLog_(state,'цикл','начат','Новый проход по основной таблице');
+    }
+    // The creator explicitly confirmed the original manual cycle; resume in the same mode.
+    state.status='running';
+    const deadline=Date.now()+MTS_CYCLE.maxMs;
+    const steps=[];
+    while(state.stage<MTS_CYCLE.stages.length&&Date.now()<deadline-25000){
+      const stage=MTS_CYCLE.stages[state.stage];
+      const result=mtsCycleStage_(stage,deadline);
+      steps.push({stage,...result});
+      if(result.complete)state.stage++;
+      state.status=state.stage===MTS_CYCLE.stages.length?'complete':'pending';
+      state.updatedAt=new Date().toISOString();
+      mtsCycleSave_(state); // Store checkpoint BEFORE writing a potentially failing audit entry.
+      mtsCycleLog_(state,stage,result.complete?'готово':'продолжение',result.detail);
+      if(!result.complete)break;
+    }
+    if(state.stage<MTS_CYCLE.stages.length){
+      state.status='pending';mtsCycleSave_(state);
+      try{mtsCycleEnsureContinuation_();}
+      catch(e){
+        mtsCycleLog_(state,'планировщик','ошибка','Не удалось запланировать продолжение: '+String(e.message||e));
+        return {id:state.id,status:state.status,stage:MTS_CYCLE.stages[state.stage],
+          steps,warning:'Автопродолжение не создано. Повторите запуск вручную.'};
+      }
+    }else{
+      mtsCycleLog_(state,'цикл','завершён','Все этапы текущего прохода обработаны.');
+    }
+    return {id:state.id,status:state.status,stage:MTS_CYCLE.stages[state.stage]||'завершён',steps};
+  }catch(e){
+    if(state){
+      state.status='error';state.lastError=String(e.message||e).slice(0,400);
+      mtsCycleSave_(state);
+      mtsCycleLog_(state,MTS_CYCLE.stages[state.stage]||'цикл','ошибка',state.lastError);
+    }
+    throw e;
+  }finally{mtsCycleRelease_(lease);}
+}
+function mtsCycleScheduleAllowed_(){
+  const p=mtsCycleProps_();
+  return ['MTS_AUTO_ENABLED',MTS_CYCLE.scheduleKey,'MTS_AUTO_PARTNERS',
+    'MTS_AUTO_CREATE_MEETINGS','MTS_AUTO_UPDATE_MEETINGS','MTS_AUTO_RECORDINGS']
+    .every(key=>p.getProperty(key)==='true');
+}
+function mtsCycleScheduled(){return mtsCycleRun_({mode:'scheduled'});}
+function mtsCycleContinue(){
+  mtsCycleClearContinuations_();
+  const state=mtsCycleReadState_();
+  if(!state||state.stage===MTS_CYCLE.stages.length)return {skipped:true};
+  if(state.mode==='scheduled'&&!mtsCycleScheduleAllowed_())return {skipped:true};
+  return mtsCycleRun_({mode:state.mode});
+}
+function mtsCycleRunFromMenu(){
+  const ui=SpreadsheetApp.getUi();
+  try{
+    const state=mtsCycleReadState_();
+    const pre=mtsCyclePreflight_();
+    const remaining=state&&state.stage<MTS_CYCLE.stages.length?
+      'Продолжить запуск '+state.id+' с этапа «'+MTS_CYCLE.stages[state.stage]+'»?':
+      'Запустить новый цикл для '+pre.rows+' строк основного листа?';
+    if(ui.alert('Полный цикл МТС Линк',remaining+'\n'+
+      'Будут синхронизированы партнёры, созданы/обновлены встречи, '+ 
+      'запущены конвертации и загрузка записей. Возможны письма участникам. '+ 
+      'Обработка продолжится в фоне, пока не закончатся порции.\n'+
+      'Публичный доступ к MP4 отдельно выключен по умолчанию.',
+      ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+    const result=mtsCycleRun_({mode:'manual'});
+    ui.alert('МТС Линк: '+result.status+'\n'+
+      (result.stage||'')+(result.warning?'\n'+result.warning:'')+
+      '\nПодробности: лист «'+MTS_CYCLE.sheet+'».');
+  }catch(e){ui.alert('Полный цикл: '+String(e.message||e));throw e;}
+}
+function mtsCycleShowStatus(){
+  const state=mtsCycleReadState_();
+  const paused=mtsCycleProps_().getProperty(MTS_CYCLE.pauseKey)==='true';
+  SpreadsheetApp.getUi().alert(state?
+    'Запуск: '+state.id+'\nСтатус: '+state.status+
+    '\nЭтап: '+(MTS_CYCLE.stages[state.stage]||'завершён')+
+    '\nПауза: '+(paused?'да':'нет')+
+    (state.lastError?'\nОшибка: '+state.lastError:''):
+    'Полный цикл ещё не запускался.');
+}
+function mtsCycleOpenJournal(){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  const sh=book.getSheetByName(MTS_CYCLE.sheet);
+  if(!sh){SpreadsheetApp.getUi().alert('Журнал пока пуст.');return;}
+  book.setActiveSheet(sh);
+}
+function mtsCyclePause(){
+  mtsCycleProps_().setProperty(MTS_CYCLE.pauseKey,'true');
+  mtsCycleClearContinuations_();
+  SpreadsheetApp.getUi().alert('Продолжения приостановлены. Выполняющийся сейчас шаг не прерывается.');
+}
+function mtsCycleResume(){
+  mtsCycleProps_().deleteProperty(MTS_CYCLE.pauseKey);
+  SpreadsheetApp.getUi().alert('Пауза снята. Нажмите «Запустить / продолжить полный цикл».');
+}
+/** Installs an inert daily trigger; flags still need explicit pilot approval. */
+function mtsCyclePrepareSchedule(){
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('Ежедневный запуск',
+    'Установить ежедневный триггер полного цикла (~04:00 Москва)? '+
+    'Он НЕ будет выполнять действия, пока не заданы все разрешающие флаги.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const legacy=['mtsAutoPartnerDaily','mtsAutoMeetingDaily','mtsAutoDaily'];
+  const triggers=ScriptApp.getProjectTriggers();
+  if(triggers.some(t=>legacy.includes(t.getHandlerFunction())))
+    throw Error('Найдены прежние ежедневные триггеры. Сначала отключите их, чтобы не было дублей.');
+  if(!triggers.some(t=>t.getHandlerFunction()==='mtsCycleScheduled'))
+    ScriptApp.newTrigger('mtsCycleScheduled').timeBased().everyDays(1).atHour(4)
+      .inTimezone('Europe/Moscow').create();
+  ui.alert('Триггер подготовлен, но выполнение выключено. Инструкция: docs/TEST_ENVIRONMENT.md.');
+}

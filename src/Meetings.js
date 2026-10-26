@@ -159,10 +159,7 @@ function mtsRoomsRun_(maxCount) {
         if (mtsRoomsCell_(sh, d.row, map['ссылка'][0])) continue;
         const linkCell = sh.getRange(d.row, map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r =>
-              (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
+        const room = mtsRoomsChooseOwner_(snapshot, d, state);
         if (!room) {
           failure = state
             ? 'Владелец незавершённой встречи в строке ' + d.row +
@@ -342,7 +339,24 @@ function mtsRoomsEnsureAdmins_(sessionId, emails) {
 // ===== Сотрудники и места =====
 function mtsRoomsSnapshot_() {
   const members = mtsRoomsListAll_('organization/members');
-  const rooms = mtsRoomsFindMembers_(members);
+  let rooms = mtsRoomsFindMembers_(members);
+  // An explicit allowlist is especially important in an isolated test project.
+  // It can also include a verified non-room account for a one-account pilot.
+  const raw=PropertiesService.getScriptProperties().getProperty('MTS_ALLOWED_OWNER_EMAILS');
+  if(raw&&raw.trim()){
+    const allowed=new Set(raw.split(/[,;\n]+/).map(s=>s.trim().toLowerCase()).filter(Boolean));
+    if([...allowed].some(email=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+      throw Error('MTS_ALLOWED_OWNER_EMAILS: укажите email через запятую.');
+    const byEmail=new Map(rooms.map(r=>[r.email,r]));
+    for(const member of members){
+      const email=String(member.email||'').trim().toLowerCase();
+      if(allowed.has(email)&&member.id!=null&&!byEmail.has(email))
+        byEmail.set(email,{id:member.id,email,number:null});
+    }
+    const missing=[...allowed].filter(email=>!byEmail.has(email));
+    if(missing.length)throw Error('Разрешённые аккаунты не найдены в API: '+missing.join(', '));
+    rooms=[...byEmail.values()].filter(r=>allowed.has(r.email));
+  }
   const meetings = mtsRoomsListAll_('eventsessions/endless');
   const counts = new Map();
   for (const m of meetings) {
@@ -355,6 +369,24 @@ function mtsRoomsSnapshot_() {
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   return { rooms, counts, total: meetings.length };
+}
+
+/** Account is optional. When filled, it is a required owner, not just a note. */
+function mtsRoomsChooseOwner_(snapshot,d,state){
+  const requested=mtsRoomsNormalize_(d.account);
+  const matches=requested?snapshot.rooms.filter(r=>
+    mtsRoomsNormalize_(r.email)===requested||
+    (r.number!=null&&
+      (requested==='комната '+r.number||requested==='комната №'+r.number))):snapshot.rooms;
+  if(requested&&matches.length!==1)
+    throw Error('Строка '+d.row+': аккаунт «'+d.account+
+      '» не найден среди разрешённых. Укажите точный email или «Комната 270».');
+  const room=state&&state.ownerId
+    ?matches.find(r=>String(r.id)===String(state.ownerId))
+    :matches.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
+  if(!room)throw Error('Строка '+d.row+': нет свободного разрешённого аккаунта'+
+    (state?' либо сохранённый владелец не совпадает с указанным.':'.'));
+  return room;
 }
 
 function mtsRoomsFindMembers_(members) {

@@ -44,8 +44,16 @@ function onOpen() {
     .addItem('Сверить партнёров — все строки', 'mtsPartnersPreviewAll');
 
   const automation = ui.createMenu('Автоматизация')
+    .addItem('Запустить / продолжить полный цикл', 'mtsCycleRunFromMenu')
+    .addItem('Статус полного цикла', 'mtsCycleShowStatus')
+    .addItem('Открыть журнал обработки', 'mtsCycleOpenJournal')
+    .addItem('Приостановить продолжения', 'mtsCyclePause')
+    .addItem('Возобновить после паузы', 'mtsCycleResume')
+    .addSeparator()
     .addItem('Синхронизировать партнёров — выделенные', 'mtsPartnersApplySelected')
-    .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll');
+    .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll')
+    .addSeparator()
+    .addItem('Подготовить ежедневное расписание (выключено)', 'mtsCyclePrepareSchedule');
 
   ui.createMenu('МТС Линк')
     .addSubMenu(meetings)

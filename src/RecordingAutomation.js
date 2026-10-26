@@ -1,7 +1,7 @@
 /**
  * RecordingAutomation.js
  * Unattended, bounded pipeline. NEVER deletes MTS records; public links require separate opt-in.
- * Reads organisation-wide /records, matches only verified session IDs in master.
+ * Reads /records only for verified owner IDs in master; never scans the whole organisation.
  * Script properties: MTS_MASTER_SHEET, MTS_AUTO_ENABLED=true, optional
  * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
  * MTS_AUTO_PARTNER_LINKS=true.
@@ -43,27 +43,54 @@ function mtsAutoDiscover_(ctx){
   const defaultFrom=Utilities.formatDate(new Date(now.getTime()-8*86400000),'Europe/Moscow','yyyy-MM-dd');
   const date=mtsAutoProps_().getProperty('MTS_AUTO_FROM')||defaultFrom;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('MTS_AUTO_FROM: нужен формат yyyy-MM-dd.');
-  const index=ctx.index;
-  // Organisation-wide query: no userId. Never infer recordings by folder absence.
-  const remote=mtsRecAllRecords_(date+' 00:00:00',null);
-  const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
-  let matched=0,added=0;
-  for(const item of remote){
-    if(Date.now()>ctx.deadline||added>=MTS_AUTO.discover)break;
-    const sessionId=String(item.eventSession&&item.eventSession.id||'');
-    const row=index.get(sessionId),id=String(item.id||'');
-    if(!row||!id)continue;
-    matched++;
-    if(seen.has(id))continue;
-    mtsRecAppend_(sh,{
-      'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
-      'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
-      'Название записи':String(item.name||row.title),
-      'Статус конвертации':'Найдена, не конвертирована'
-    });
-    seen.add(id);added++;
+  const index=ctx.index, groups=new Map();
+  for(const meeting of index.values()){
+    if(!meeting.ownerId)throw Error('Для сессии '+meeting.sessionId+' не сохранён ID аккаунта. Сначала привяжите встречу.');
+    const owner=String(meeting.ownerId);
+    if(!groups.has(owner))groups.set(owner,new Map());
+    groups.get(owner).set(meeting.sessionId,meeting);
   }
-  return {remote:remote.length,matched,added};
+  const owners=[...groups.keys()].sort();
+  if(!owners.length)return {owners:0,remote:0,matched:0,added:0,complete:true};
+  const prop=mtsAutoProps_(),key='MTS_AUTO_DISCOVER_CURSOR';
+  const signature=owners.join('|');
+  let previous=null;
+  try{previous=JSON.parse(prop.getProperty(key)||'null');}catch(_){}
+  let start=previous&&previous.signature===signature&&
+    Number.isInteger(previous.next)&&previous.next>=0&&previous.next<owners.length?
+    previous.next:0;
+  const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
+  let matched=0,added=0,remote=0,checked=0,next=start;
+  for(let i=start;i<owners.length;i++){
+    if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover)break;
+    const owner=owners[i],sessions=groups.get(owner);
+    // Always apply userId; record ownership is checked again by session ID.
+    const records=mtsRecAllRecords_(date+' 00:00:00',owner);
+    remote+=records.length;
+    let exhausted=true;
+    for(const item of records){
+      if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover){exhausted=false;break;}
+      const sessionId=String(item.eventSession&&item.eventSession.id||'');
+      const row=sessions.get(sessionId),id=String(item.id||'');
+      if(!row||!id)continue;
+      matched++;
+      if(seen.has(id))continue;
+      mtsRecAppend_(sh,{
+        'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
+        'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
+        'Название записи':String(item.name||row.title),
+        'Статус конвертации':'Найдена, не конвертирована'
+      });
+      seen.add(id);added++;
+    }
+    if(!exhausted){next=i;prop.setProperty(key,JSON.stringify({signature,next:i}));break;}
+    checked++;
+    next=i+1;
+    if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
+    else prop.deleteProperty(key);
+  }
+  if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
+  return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
 }
 function mtsAutoRecordRows_(sh,filter,max,cursorKey){
   const result=[],n=sh.getLastRow()-1;
@@ -219,43 +246,36 @@ function mtsAutoPartnerLinks_(ctx){
   }
   return {copied};
 }
+function mtsAutoRecordingsRun_(options){
+  options=options||{};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))throw Error('Записи: другой процесс уже работает.');
+  try{
+    const ctx={index:mtsAutoIndex_(),deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
+    const report={at:new Date().toISOString(),meetings:ctx.index.size};
+    report.discover=mtsAutoDiscover_(ctx);
+    if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
+    if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
+    if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
+    if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
+    if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
+    report.pending=!report.discover.complete||Date.now()>=ctx.deadline||
+      !!(report.conversions&&report.conversions.started>=MTS_AUTO.convert)||
+      !!(report.uploads&&report.uploads.uploaded>=MTS_AUTO.upload);
+    Logger.log(JSON.stringify(report));
+    return report;
+  }finally{lock.releaseLock();}
+}
 function mtsAutoDaily(){
   const p=mtsAutoProps_();
   if(p.getProperty('MTS_AUTO_ENABLED')!=='true'||p.getProperty('MTS_AUTO_RECORDINGS')!=='true') {
     Logger.log('Записи: пропуск, отсутствуют разрешения MTS_AUTO_ENABLED=true и MTS_AUTO_RECORDINGS=true.');
     return {skipped:true};
   }
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(10000))return;
-  try{
-    const ctx={index:mtsAutoIndex_(),deadline:Date.now()+MTS_AUTO.minutes*60000};
-    const report={at:new Date().toISOString(),meetings:ctx.index.size};
-    report.discover=mtsAutoDiscover_(ctx);
-    if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
-    if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
-    if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
-    if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
-    if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
-    if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
-    Logger.log(JSON.stringify(report));
-  }finally{lock.releaseLock();}
+  return mtsAutoRecordingsRun_();
 }
 function mtsAutoInstallDailyTrigger(){
-  const ui=SpreadsheetApp.getUi();
-  if(ui.alert('Расписание МТС Линк',
-    'Создать ежедневные триггеры: партнёры ~02:00, встречи ~03:00, записи ~04:00? '+
-    'Они ничего не изменяют до явной настройки MTS_AUTO_ENABLED=true и отдельных флагов.',
-    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const handlers=[
-    {name:'mtsAutoPartnerDaily',hour:2},
-    {name:'mtsAutoMeetingDaily',hour:3},
-    {name:'mtsAutoDaily',hour:4}
-  ];
-  const existing=new Set(ScriptApp.getProjectTriggers().map(t=>t.getHandlerFunction()));
-  let added=0;
-  for(const h of handlers)if(!existing.has(h.name)){
-    ScriptApp.newTrigger(h.name).timeBased().everyDays(1).atHour(h.hour).create();added++;
-  }
-  ui.alert('Готово. Установлено новых заданий: '+added+
-    '. Действия выключены до явного разрешения через Script Properties.');
+  // Compatibility alias: never install three competing daily pipelines.
+  return mtsCyclePrepareSchedule();
 }
