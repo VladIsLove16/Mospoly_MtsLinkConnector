@@ -79,9 +79,13 @@ function mtsBulkCanonicalLink_(link) {
   if (!m) return '';
   return m[1].toLowerCase() + (m[2] || '/').replace(/\/+$/, '').toLowerCase();
 }
+/** Both known MTS Link formats contain /{eventId}/session/{sessionId}.
+ * The optional /j/ prefix, organiser alias and host are NOT identifiers.
+ * The complete numeric ID pair must later match the organisation API.
+ */
 function mtsBulkLinkIds_(link) {
   const canonical = mtsBulkCanonicalLink_(link);
-  const m = /\/j\/[^/]+\/(\d+)\/session\/(\d+)$/.exec(canonical);
+  const m = /\/(\d+)\/session\/(\d+)$/.exec(canonical);
   return m ? {eventId: m[1], sessionId: m[2]} : null;
 }
 function mtsBulkMeetingIndex_(meetings) {
@@ -100,15 +104,32 @@ function mtsBulkMeetingIndex_(meetings) {
   });
   return {byLink, byId};
 }
-function mtsBulkFindMeeting_(link, index) {
+/**
+ * Verify IDs first: session links can move between events.webinar.ru and
+ * my.mts-link.ru or have different aliases. For links without numeric IDs,
+ * retain strict URL matching. Never guess using title or account alias.
+ */
+function mtsBulkMatchMeeting_(link, index) {
   const url = mtsBulkCanonicalLink_(link);
-  if (!url) return null;
-  if (index.byLink.has(url)) return index.byLink.get(url);
+  if (!url) return {meeting:null,reason:'в ячейке нет корректной HTTPS-ссылки'};
   const ids = mtsBulkLinkIds_(link);
-  if (!ids) return null;
-  const result = index.byId.get(ids.sessionId);
-  if (!result || String(result.eventId) !== String(ids.eventId)) return null;
-  return result;
+  if (ids) {
+    const meeting = index.byId.get(ids.sessionId);
+    if (!meeting) return {meeting:null,reason:'sessionId '+ids.sessionId+' отсутствует в списке постоянных встреч API'};
+    if (String(meeting.eventId) !== ids.eventId)
+      return {meeting:null,reason:'eventId из ссылки ('+ids.eventId+
+        ') отличается от eventId API ('+String(meeting.eventId)+') для sessionId '+ids.sessionId};
+    const byLink = index.byLink.get(url);
+    if (byLink && String(byLink.id) !== ids.sessionId)
+      return {meeting:null,reason:'точная ссылка в API относится к другому sessionId'};
+    return {meeting,reason:''};
+  }
+  const meeting = index.byLink.get(url);
+  return meeting ? {meeting,reason:''} :
+    {meeting:null,reason:'в ссылке нет числовых eventId/sessionId, точная ссылка не найдена в API'};
+}
+function mtsBulkFindMeeting_(link, index) {
+  return mtsBulkMatchMeeting_(link, index).meeting;
 }
 
 /** Привязка ручных встреч: точная ссылка ИЛИ пара eventId + eventSessionId. */
@@ -120,12 +141,15 @@ function mtsBulkBindSelected() {
       'Сами ссылки и созданные встречи НЕ изменяются.')) return;
     const meetings = mtsRoomsListAll_('eventsessions/endless');
     const index = mtsBulkMeetingIndex_(meetings);
-    let members = [];
+    let members = [], memberError = '';
     try { members = mtsRoomsListAll_('organization/members'); }
-    catch (e) { console.warn('Почты владельцев недоступны; привязка продолжится.'); }
-    const byMemberId = new Map(members.filter(x => x.id != null)
-      .map(x => [String(x.id), String(x.email || '').trim()]));
-    const stats = {'Привязано':0,'Уже привязано':0,'Не найдено':0,'Пропущено':0};
+    catch (e) {
+      memberError = String(e.message || e).slice(0,160);
+      console.warn('Нельзя проверить почту владельца через organization/members: '+memberError);
+    }
+    const byMemberId = new Map(members.filter(x => x.id != null && x.email)
+      .map(x => [String(x.id), String(x.email).trim().toLowerCase()]));
+    const stats = {'Привязано':0,'Обновлено':0,'Уже привязано':0,'Не найдено':0,'Пропущено':0};
     const issues = [];
     const started = Date.now();
     mtsBulkLock_(() => {
@@ -134,36 +158,63 @@ function mtsBulkBindSelected() {
         const cell = sh.getRange(row, map['ссылка'][0]);
         const link = cell.getDisplayValue().trim();
         if (!link) { stats['Пропущено']++; continue; }
-        const found = mtsBulkFindMeeting_(link, index);
+        const match = mtsBulkMatchMeeting_(link, index);
+        const found = match.meeting;
         if (!found) {
           stats['Не найдено']++;
-          issues.push('Строка ' + row + ': нет точного соответствия ссылки в API.');
+          issues.push('Строка '+row+': '+match.reason+'.');
           continue;
         }
         const ownerId = found.createdByUser && found.createdByUser.id;
         if (ownerId == null || found.eventId == null) {
-          issues.push('Строка ' + row + ': API не сообщил ownerId или eventId.');
+          issues.push('Строка '+row+': API не сообщил ownerId или eventId.');
+          continue;
+        }
+        const d = mtsRoomsRow_(sh, row, map);
+        const expectedEmail = String(d.account || '').trim().toLowerCase();
+        const apiEmail = byMemberId.get(String(ownerId)) ||
+          String(found.createdByUser.email || '').trim().toLowerCase();
+        // An alias or title cannot prove ownership. Fail safely if an account
+        // is supplied but the owner email cannot be verified via the API.
+        if (expectedEmail && !apiEmail) {
+          issues.push('Строка '+row+': владелец ID '+ownerId+
+            ' найден, но его email не подтверждён API'+
+            (memberError?' (organization/members: '+memberError+')':'')+'.');
+          continue;
+        }
+        if (expectedEmail && expectedEmail !== apiEmail) {
+          issues.push('Строка '+row+': аккаунт в таблице ('+expectedEmail+
+            ') не совпадает с email владельца API ('+apiEmail+'); ID '+ownerId+'.');
           continue;
         }
         const old = mtsRoomsReadState_(cell);
         if (old && old.sessionId) {
           if (String(old.sessionId) !== String(found.id) ||
-              String(old.ownerId) !== String(ownerId)) {
-            issues.push('Строка ' + row + ': примечание конфликтует с API — ничего не изменено.');
+              String(old.ownerId) !== String(ownerId) ||
+              (old.eventId && String(old.eventId) !== String(found.eventId))) {
+            issues.push('Строка '+row+': примечание конфликтует с API — ничего не изменено.');
             continue;
           }
-          stats['Уже привязано']++;
+          // A verified link may have changed its host/alias after creation.
+          // Bring ONLY the stored link into sync, retaining the history of teachers.
+          if (mtsBulkCanonicalLink_(old.link) !== mtsBulkCanonicalLink_(link) ||
+              !old.eventId) {
+            old.link = link;
+            old.eventId = String(found.eventId);
+            if (apiEmail) old.ownerEmail = apiEmail;
+            mtsRoomsSaveState_(cell, old);
+            stats['Обновлено']++;
+          } else stats['Уже привязано']++;
           continue;
         }
         if (old && (old.eventPostStarted || old.sessionPostStarted)) {
-          issues.push('Строка ' + row + ': незавершённое создание — проверьте вручную.');
+          issues.push('Строка '+row+': незавершённое создание — проверьте вручную.');
           continue;
         }
-        const d = mtsRoomsRow_(sh, row, map);
         const state = {
           title: d.title || String(found.name || ''),
           ownerId: String(ownerId),
-          ownerEmail: byMemberId.get(String(ownerId)) || d.account || '',
+          ownerEmail: apiEmail || '',
           eventId: String(found.eventId), sessionId: String(found.id),
           link, eventPostStarted: false, sessionPostStarted: false,
           imported: true
