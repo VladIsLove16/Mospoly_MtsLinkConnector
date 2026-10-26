@@ -3,7 +3,7 @@
  *
  * Options: sessionId, eventId, title, description, teachers[], managers[],
  * previousTeachers[] (explicit permission to remove only these addresses),
- * dryRun=true, removeFormerTeachers=false, allowRecordAccess=false, sendInvitation=true.
+ * dryRun=true, removeFormerTeachers=false, sendInvitation=true.
  * api(method,path,data) and participants(sessionId) can be injected in tests.
  *
  * IMPORTANT: editing idle EventSessions is unsupported by MTS API. We update Event,
@@ -47,7 +47,7 @@ function mtsUpdateMeeting(input) {
   const remove=(o.removeFormerTeachers===true)?old.filter(email=>byEmail.has(email)):[];
   const report={sessionId,eventId,dryRun:!isRun,sessionStatus,title,description,
     updateDetails:shouldChange,addAdmins:add,promoteAdmins:promote,removeFormerTeachers:remove,
-    recordAccessRequested:o.allowRecordAccess===true,steps:[],warnings:[]};
+    steps:[],warnings:[]};
   if(old.length&&!o.removeFormerTeachers)report.warnings.push('Старые преподаватели не удаляются без явного разрешения.');
   if(shouldChange&&!['ACTIVE','START'].includes(sessionStatus))
     report.warnings.push('Сессия '+sessionStatus+': API не гарантирует обновление названия и описания. Изменения могут потребовать ручной проверки.');
@@ -92,11 +92,7 @@ function mtsUpdateMeeting(input) {
     if(missing.length)throw Error('Не подтверждены новые администраторы: '+missing.join(', ')+'. Старые участники сохранены.');
     report.steps.push('admins-verified');
   }
-  if(o.allowRecordAccess===true){
-    api('put','eventsessions/'+sessionId+'/records',{isViewable:'true',viewAccess:'all'});
-    report.steps.push('record-access-requested');
-    report.warnings.push('Доступность расшифровок требует отдельной проверки настроек МТС Линк.');
-  }
+  // Изменение доступа к записям выполняется только в модуле записей.
   if(remove.length){
     const now=list(sessionId);
     const nowMap=new Map(now.filter(p=>p.email&&p.id!=null).map(p=>[normEmail(p.email),p]));
