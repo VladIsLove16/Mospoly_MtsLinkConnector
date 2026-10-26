@@ -59,7 +59,7 @@ test('links without IDs only match an exact canonical API URL',()=>{
 
 function runBind({
   count=1, account='room270@university.edu', memberEmail=account, membersError=false,
-  oldState=null, linkForRow=null
+  oldState=null, linkForRow=null, allowed=null
 }={}) {
   const rows=new Map(), calls=[], reports=[], errors=[];
   for(let i=0;i<count;i++) {
@@ -110,6 +110,7 @@ function runBind({
       throw Error('Unexpected route: '+route);
     },
     mtsRoomsError_:e=>errors.push(String(e.message || e)),
+    ...(allowed ? {mtsAccountsAllowed_:()=>allowed} : {}),
     console:{warn:()=>{}}
   });
   ctx.mtsBulkBindSelected();
@@ -182,4 +183,16 @@ test('duplicated session in selected rows is not bound twice',()=>{
   assert.ok(f.rows.get(2).note);
   assert.equal(f.rows.get(3).note,'');
   assert.match(f.reports.at(-1).message,/дубликат пропущен/);
+});
+
+test('saved account registry avoids another members request during binding',()=>{
+  const f=runBind({allowed:[{id:'270',email:'room270@university.edu'}]});
+  assert.deepEqual(f.calls,['eventsessions/endless']);
+  assert.equal(JSON.parse(f.rows.get(2).note).ownerId,'270');
+});
+test('saved registry rejects meetings created by accounts outside the whitelist',()=>{
+  const f=runBind({allowed:[{id:'999',email:'room999@university.edu'}]});
+  assert.equal(f.rows.get(2).note,'');
+  assert.match(f.reports.at(-1).message,/отсутствует в разрешённых аккаунтах/);
+  assert.deepEqual(f.calls,['eventsessions/endless']);
 });
