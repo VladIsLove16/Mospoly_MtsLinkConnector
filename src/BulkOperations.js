@@ -8,7 +8,6 @@ const MTS_BULK = Object.freeze({
   maxRunMs: 3 * 60 * 1000,
   maxCreate: 10,
   maxMatch: 150,
-  maxDiscover: 50,
   maxConvert: 8,
   maxCheck: 25,
   maxUpload: 5
@@ -288,13 +287,26 @@ function mtsBulkCreateSelected() {
   } catch(e) { mtsBulkError_(e); }
 }
 
-/** Получаем записи только нужных ID, группируя по владельцу для экономии API. */
+/** Stable selection identity: resuming a different set of rows must never skip data. */
+function mtsBulkDiscoverFingerprint_(sh, candidates) {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const data = book.getId() + '/' + sh.getSheetId() + '/' +
+    candidates.map(item => item.d.row + ':' + item.state.sessionId + ':' + item.state.ownerId).join('|');
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, data);
+  return Utilities.base64EncodeWebSafe(digest);
+}
+
+/**
+ * Manual discovery for ALL selected rows. There is no row-count ceiling.
+ * MTS API is queried once per owner; a time-bounded run resumes from the
+ * next owner on the same selection. recordId deduplication makes retries safe.
+ */
 function mtsBulkDiscoverSelected() {
   try {
     const {sh,map,rows} = mtsBulkSource_();
     const candidates = [];
     const errors = [];
-    for (const row of rows.slice(0,MTS_BULK.maxDiscover)) {
+    for (const row of rows) {
       const d = mtsRoomsRow_(sh,row,map);
       if (!d.link) continue;
       const state = mtsRoomsReadState_(sh.getRange(row,map['ссылка'][0]));
@@ -304,7 +316,10 @@ function mtsBulkDiscoverSelected() {
       }
       candidates.push({d, state, from:mtsRecFromDate_(sh,row,map)});
     }
-    if (!candidates.length) { mtsBulkReport_('Поиск записей',{'Добавлено':0},errors); return; }
+    if (!candidates.length) {
+      mtsBulkReport_('Поиск записей',{'Выделено строк':rows.length,'Встреч с проверенным ID':0},errors);
+      return;
+    }
     const groups = new Map();
     candidates.forEach(item => {
       const key=String(item.state.ownerId);
@@ -313,46 +328,85 @@ function mtsBulkDiscoverSelected() {
       if (item.from < group.from) group.from=item.from;
       group.items.push(item);
     });
-    if (!mtsBulkConfirm_('Массовый поиск записей',
-      'Проверить '+candidates.length+' встреч ('+groups.size+' владельцев) и добавить новые записи в журнал?\n' +
+    const owners=[...groups.entries()];
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    const cursorKey='MTS_BULK_DISCOVER_CURSOR_'+book.getId()+'_'+sh.getSheetId();
+    const fingerprint=mtsBulkDiscoverFingerprint_(sh,candidates);
+    const props=PropertiesService.getScriptProperties();
+    let progress={fingerprint,next:0,done:0};
+    try {
+      const saved=JSON.parse(props.getProperty(cursorKey)||'null');
+      if (saved && saved.fingerprint===fingerprint &&
+          Number.isInteger(saved.next) && saved.next>=0 && saved.next<owners.length &&
+          Number.isInteger(saved.done) && saved.done>=0) progress=saved;
+    } catch (_) { /* Stale/invalid progress starts from the first owner. */ }
+    if (!mtsBulkConfirm_('Поиск записей',
+      'Выделено строк: '+rows.length+'. Подтверждено встреч: '+candidates.length+
+      ' ('+owners.length+' владельцев).\n' +
+      (progress.next ? 'Продолжить с владельца '+(progress.next+1)+' из '+owners.length+
+        ', уже просмотрено встреч: '+progress.done+'.\n' : '')+
+      'Поиск будет продолжаться порциями до конца выделения. Новые записи попадут в «МТС Записи».\n' +
       'Записи не конвертируются и не удаляются.')) return;
     const dest=mtsRecSheet_();
-    const existing=mtsRecExistingIds_(dest);
-    const stats={'Проверено встреч':0,'Найдено записей':0,'Добавлено в журнал':0};
+    const stats={'Выделено строк':rows.length,'Встреч с проверенным ID':candidates.length,
+      'Проверено встреч за запуск':0,'Найдено записей':0,'Добавлено в журнал':0};
     const began=Date.now();
     mtsBulkLock_(() => {
-      for (const [ownerId,group] of groups) {
-        if (Date.now()-began > MTS_BULK.maxRunMs) {errors.push('Лимит времени; повторите поиск.');break;}
-        let records;
-        try { records=mtsRecAllRecords_(group.from,ownerId); }
-        catch(e) {errors.push('Владелец '+ownerId+': '+String(e.message||e));continue;}
-        const bySession=new Map();
-        group.items.forEach(item => {
-          const id=String(item.state.sessionId);
-          if (!bySession.has(id)) bySession.set(id,[]);
-          bySession.get(id).push(item);
-        });
-        stats['Проверено встреч']+=group.items.length;
-        for (const record of records) {
-          if (record.id == null || !record.eventSession || record.eventSession.id == null) continue;
-          const matching=bySession.get(String(record.eventSession.id));
-          if (!matching) continue;
-          stats['Найдено записей']++;
-          if (existing.has(String(record.id))) continue;
-          const {d,state}=matching[0];
-          mtsRecAppend_(dest,{
-            'Дисциплина':d.title, 'Аккаунт':state.ownerEmail||d.account,
-            'ID сессии':String(state.sessionId),'ID записи':String(record.id),
-            'Дата записи':String(record.createAt||record.createdAt||''),
-            'Название записи':String(record.name||d.title),
-            'Статус конвертации':'Найдена, не конвертирована',
-            'Комментарий':record.link?'Онлайн-запись: '+record.link:''
+      // Re-read progress and existing record IDs under the lock to avoid duplicate
+      // appends when two people launch the same batch at nearly the same time.
+      progress={fingerprint,next:0,done:0};
+      try {
+        const latest=JSON.parse(props.getProperty(cursorKey)||'null');
+        if (latest && latest.fingerprint===fingerprint &&
+            Number.isInteger(latest.next) && latest.next>=0 && latest.next<owners.length &&
+            Number.isInteger(latest.done) && latest.done>=0) progress=latest;
+      } catch (_) { /* Begin a new pass. */ }
+      const existing=mtsRecExistingIds_(dest);
+      for (let i=progress.next;i<owners.length;i++) {
+        // Leave time to persist the cursor and show a result before Apps Script times out.
+        if (Date.now()-began > MTS_BULK.maxRunMs-20000) break;
+        const [ownerId,group]=owners[i];
+        try {
+          const records=mtsRecAllRecords_(group.from,ownerId);
+          const bySession=new Map();
+          group.items.forEach(item => {
+            const id=String(item.state.sessionId);
+            if (!bySession.has(id)) bySession.set(id,[]);
+            bySession.get(id).push(item);
           });
-          existing.add(String(record.id)); stats['Добавлено в журнал']++;
+          stats['Проверено встреч за запуск']+=group.items.length;
+          for (const record of records) {
+            if (record.id == null || !record.eventSession || record.eventSession.id == null) continue;
+            const matching=bySession.get(String(record.eventSession.id));
+            if (!matching) continue;
+            stats['Найдено записей']++;
+            if (existing.has(String(record.id))) continue;
+            const {d,state}=matching[0];
+            mtsRecAppend_(dest,{
+              'Дисциплина':d.title, 'Аккаунт':state.ownerEmail||d.account,
+              'ID сессии':String(state.sessionId),'ID записи':String(record.id),
+              'Дата записи':String(record.createAt||record.createdAt||''),
+              'Название записи':String(record.name||d.title),
+              'Статус конвертации':'Найдена, не конвертирована',
+              'Комментарий':record.link?'Онлайн-запись: '+record.link:''
+            });
+            existing.add(String(record.id)); stats['Добавлено в журнал']++;
+          }
+        } catch(e) {
+          errors.push('Владелец '+ownerId+': '+String(e.message||e));
         }
+        // Advance only after the entire owner group has been attempted.
+        progress.next=i+1;
+        progress.done+=group.items.length;
+        props.setProperty(cursorKey,JSON.stringify(progress));
       }
+      if (progress.next>=owners.length) props.deleteProperty(cursorKey);
     });
-    if (rows.length > MTS_BULK.maxDiscover) errors.push('Обработаны первые '+MTS_BULK.maxDiscover+' выбранных строк, выделите остальные.');
+    stats['Обработано встреч всего']=progress.done+' из '+candidates.length;
+    if (progress.next<owners.length) {
+      errors.push('Лимит времени: осталось владельцев '+(owners.length-progress.next)+
+        '. Повторите эту команду с тем же выделением — поиск продолжится с сохранённой позиции.');
+    }
     mtsBulkReport_('Поиск записей',stats,errors);
   } catch(e) { mtsBulkError_(e); }
 }
