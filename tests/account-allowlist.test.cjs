@@ -75,6 +75,41 @@ test('user enters MTS Link display name; refresh resolves email and ID automatic
   assert.equal(f.ctx.mtsAccountsRefresh_().updated,1);
   assert.equal(f.rows()[0][3],'Да');
 });
+test('email-only account is resolved and the display name is filled by refresh',()=>{
+  const f=fixture({rows:[['','room270@example.org','','Да','']]});
+  assert.equal(f.ctx.mtsAccountsRefresh_().updated,1);
+  assert.deepEqual(f.rows()[0],['Комната 270','room270@example.org','1','Да','0']);
+  assert.equal(f.ctx.mtsRoomsSnapshot_().rooms[0].id,'1');
+});
+test('same or missing display names do not prevent distinct email accounts',()=>{
+  const members=[
+    {id:7,email:'first@example.org',nickname:'Совпадающее имя'},
+    {id:8,email:'second@example.org',nickname:'Совпадающее имя'},
+    {id:9,email:'third@example.org',nickname:''}
+  ];
+  const f=fixture({members,rows:[
+    ['Совпадающее имя','first@example.org','','Да',''],
+    ['Совпадающее имя','second@example.org','','Да',''],
+    ['','third@example.org','','Нет','']
+  ],meetings:[]});
+  assert.equal(f.ctx.mtsAccountsRefresh_().updated,3);
+  assert.deepEqual(f.rows().map(r=>r[2]),['7','8','9']);
+  assert.deepEqual(f.rows().map(r=>r[0]),
+    ['Совпадающее имя','Совпадающее имя','third@example.org']);
+  assert.equal(f.ctx.mtsRoomsSnapshot_().rooms.length,2);
+});
+test('empty rows and stray flags without email/name are skipped safely',()=>{
+  const f=fixture({rows:[
+    ['','','','',''],
+    ['','room270@example.org','','Да',''],
+    ['','','','Нет','0'],
+    ['','','','','']
+  ],meetings:[]});
+  assert.equal(f.ctx.mtsAccountsRefresh_().updated,1);
+  assert.equal(f.ctx.mtsRoomsSnapshot_().rooms.length,1);
+  assert.equal(f.rows()[0][0],'');
+  assert.equal(f.rows()[2][3],'Нет');
+});
 test('account selection is disabled without a checked row, irrespective of old script property',()=>{
   const f=fixture({rows:[['Комната 270','room270@example.org','1','Нет','0']]});
   assert.throws(()=>f.ctx.mtsRoomsSnapshot_(),/нет строк с «Использовать» = Да/);
@@ -96,12 +131,12 @@ test('stale account ID is rejected, never silently replaced',()=>{
   assert.throws(()=>f.ctx.mtsAccountsRefresh_(),/не совпадает с сохранённым ID/);
   assert.equal(f.updates.length,0);
 });
-test('duplicate owner aliases or missing verified ID cannot authorize creation',()=>{
+test('duplicate email or missing verified ID cannot authorize creation',()=>{
   const f=fixture({rows:[
     ['Тестовый организатор','special@example.org','3','Да','1'],
-    ['Тестовый организатор','','','Нет','']
+    ['Другое имя','special@example.org','','Нет','']
   ]});
-  assert.throws(()=>f.ctx.mtsRoomsSnapshot_(),/Повторяющееся имя/);
+  assert.throws(()=>f.ctx.mtsRoomsSnapshot_(),/Повторяющийся email/);
   const noId=fixture({rows:[['Тестовый организатор','','','Да','']]});
   assert.throws(()=>noId.ctx.mtsRoomsSnapshot_(),/не подтверждён/);
 });
