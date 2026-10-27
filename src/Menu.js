@@ -46,6 +46,8 @@ function onOpen() {
     .addItem('Создать листы тестовой таблицы', 'mtsTestPrepareSheets')
     .addItem('Обновить аккаунты из МТС Линк', 'mtsAccountsRefreshFromMenu')
     .addItem('Добавить первую свободную комнату', 'mtsAccountsAddFirstFreeFromMenu')
+    .addItem('Настроить список партнёров', 'mtsPartnerSetupFromMenu')
+    .addItem('Проверить записи партнёров без ссылок', 'mtsPartnerCheckUnlinkedFromMenu')
     .addSeparator()
     .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')

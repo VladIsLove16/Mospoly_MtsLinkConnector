@@ -2,18 +2,27 @@
  * PartnerSync.js — partner data -> master, meeting links -> partner.
  *
  * Master sheet: Script Property MTS_MASTER_SHEET.
- * Registry "МТС Партнёры": таблица | лист | активен (optional).
- * Stable matching: "ID связи" first, then unique (teacher, subject).
+ * Registry "МТС Партнёры": partner ID and name live ONLY in our workbook.
+ * Stable matching: verified permanent meeting link; before a link exists,
+ * unique (partner, teacher, subject) is a provisional match.
  * Safe by default: preview, protected link conflicts, idempotent batch cursor.
- * No destructive edits and no removal of a partner's content.
+ * No meeting creation, foreign technical IDs, or removal of partner content.
  */
 const MTS_PARTNERS=Object.freeze({
-  registry:'МТС Партнёры',id:'ID связи',
+  registry:'МТС Партнёры',partnerId:'ID партнёра',partnerName:'Партнёр',
   fields:['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя'],
   optional:['менеджеры','менеджер'],
   batch:120,maxMs:210000
 });
 function mtsPartnerNorm_(v){return String(v==null?'':v).replace(/\u00a0/g,' ').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
+/** Compare the whole HTTPS meeting link without optional query/fragment/trailing slash. */
+function mtsPartnerLink_(value){
+  const raw=String(value||'').trim();
+  if(!raw)return '';
+  const m=/^https:\/\/([^\/?#]+)(\/[^?#]*)?(?:[?#].*)?$/i.exec(raw);
+  if(!m)throw Error('Некорректная HTTPS-ссылка на постоянную встречу: '+raw);
+  return m[1].toLowerCase()+(m[2]||'/').replace(/\/+$/,'').toLowerCase();
+}
 function mtsPartnerHeader_(sh){
   const h={};
   sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].forEach((v,i)=>{
@@ -30,8 +39,8 @@ function mtsPartnerKey_(r,h){
 function mtsPartnerRows_(sh,h){
   if(sh.getLastRow()<2)return [];
   return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
-    .map((values,i)=>({sh,row:i+2,values,key:'',id:''})).map(r=>{
-      r.key=mtsPartnerKey_(r,h);r.id=mtsPartnerGet_(r,h,MTS_PARTNERS.id);return r;
+    .map((values,i)=>({sh,row:i+2,values,key:'',link:''})).map(r=>{
+      r.key=mtsPartnerKey_(r,h);return r;
     });
 }
 function mtsPartnerAddColumn_(sh,h,name){
@@ -45,17 +54,165 @@ function mtsPartnerEntries_(book) {
   const sh=book.getSheetByName(MTS_PARTNERS.registry);
   if(!sh)throw Error('Нет листа «МТС Партнёры»: нужны таблица, лист, активен.');
   const h=mtsPartnerHeader_(sh);
-  if(!h['таблица']||!h['лист'])throw Error('В реестре нужны заголовки «таблица» и «лист».');
-  const entries=[];
+  if(!h['таблица']||!h['лист']||!h[mtsPartnerNorm_(MTS_PARTNERS.partnerId)]||
+     !h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
+    throw Error('На листе «МТС Партнёры» нужны «таблица», «лист», «ID партнёра», «Партнёр». '+
+      'Сначала выполните «Настроить список партнёров».');
+  const entries=[],usedIds=new Set(),usedNames=new Set();
   for(const r of mtsPartnerRows_(sh,h)){
     const url=mtsPartnerGet_(r,h,'таблица');
-    const name=mtsPartnerGet_(r,h,'лист');
+    const sheetName=mtsPartnerGet_(r,h,'лист');
+    const partnerName=mtsPartnerGet_(r,h,MTS_PARTNERS.partnerName);
+    const partnerId=mtsPartnerGet_(r,h,MTS_PARTNERS.partnerId);
     const active=mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да');
-    if(!url||!name||['нет','false','0','отключен'].includes(active))continue;
+    if(!url&&!sheetName&&!partnerName&&!partnerId)continue;
+    if(['нет','false','0','отключен'].includes(active))continue;
+    if(!url||!sheetName||!partnerId||!partnerName)
+      throw Error('Строка '+r.row+' «МТС Партнёры»: нужны ссылка на таблицу, лист, ID и имя партнёра.');
+    const normalized=mtsPartnerNorm_(partnerName);
+    if(usedIds.has(partnerId)||usedNames.has(normalized))
+      throw Error('Повтор ID или названия партнёра в «МТС Партнёры»: '+partnerName);
+    usedIds.add(partnerId);usedNames.add(normalized);
     const idMatch=/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/.exec(url);
-    entries.push({id:idMatch?idMatch[1]:url,name});
+    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName});
   }
   return entries;
+}
+/** Optional, explicit setup: no partner workbooks are modified. */
+function mtsPartnerSetup_(){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  const registry=book.getSheetByName(MTS_PARTNERS.registry);
+  if(!registry)throw Error('Нет листа «МТС Партнёры».');
+  const rh=mtsPartnerHeader_(registry);
+  if(!rh['таблица']||!rh['лист'])throw Error('В реестре нужны столбцы «таблица» и «лист».');
+  const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const main=book.getSheetByName(mainName);
+  if(!main)throw Error('Не найден основной лист: '+mainName);
+  const mh=mtsPartnerHeader_(main);
+  const ids=new Set(),names=new Set();
+  for(const r of mtsPartnerRows_(registry,rh)){
+    const id=mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerId);
+    const name=mtsPartnerNorm_(mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName));
+    if(id&&ids.has(id))throw Error('Повтор ID партнёра: '+id);
+    if(name&&names.has(name))throw Error('Повтор названия партнёра: '+name);
+    if(id)ids.add(id);if(name)names.add(name);
+  }
+  const idCol=mtsPartnerAddColumn_(registry,rh,MTS_PARTNERS.partnerId);
+  const nameCol=mtsPartnerAddColumn_(registry,rh,MTS_PARTNERS.partnerName);
+  registry.getRange(2,idCol,Math.max(1,registry.getMaxRows()-1),1).setNumberFormat('@');
+  let assigned=0,missingNames=0;
+  for(const r of mtsPartnerRows_(registry,rh)){
+    if(!mtsPartnerGet_(r,rh,'таблица')&&!mtsPartnerGet_(r,rh,'лист'))continue;
+    if(!mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerId)){
+      let id='';
+      for(let i=0;i<3;i++){
+        id=Utilities.getUuid();
+        if(!ids.has(id))break;
+      }
+      if(ids.has(id))throw Error('Не удалось получить уникальный ID партнёра.');
+      registry.getRange(r.row,idCol).setValue(id);ids.add(id);assigned++;
+    }
+    if(!mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName))missingNames++;
+  }
+  const mainCol=mtsPartnerAddColumn_(main,mh,MTS_PARTNERS.partnerName);
+  const choices=registry.getRange(2,nameCol,Math.max(1,registry.getMaxRows()-1),1);
+  const rule=SpreadsheetApp.newDataValidation().requireValueInRange(choices,true)
+    .setAllowInvalid(false).build();
+  main.getRange(2,mainCol,Math.max(1,main.getMaxRows()-1),1).setDataValidation(rule);
+  return {assigned,missingNames};
+}
+function mtsPartnerSetupFromMenu(){
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('Настроить список партнёров',
+    'Добавить недостающие столбцы и ID в НАШ реестр, а в основной лист — '+
+    'столбец «Партнёр» с выпадающим списком? Чужие таблицы не изменяются.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const r=mtsPartnerSetup_();
+  ui.alert('Выдано новых ID: '+r.assigned+'. Партнёров без названия: '+r.missingNames+
+    '. Впишите названия в «МТС Партнёры» и проверьте список в основном листе.');
+}
+/** Read-only inventory. Unlinked partner rows are NOT synchronized or used to create meetings. */
+function mtsPartnerCheckUnlinked_(){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const main=book.getSheetByName(mainName);
+  if(!main)throw Error('Не найден основной лист: '+mainName);
+  const mh=mtsPartnerHeader_(main);
+  if(!mh[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
+    throw Error('Сначала выполните «Настроить список партнёров».');
+  const master=mtsPartnerRows_(main,mh),missing=[],present=[],ready=[],issues=[];
+  for(const ref of mtsPartnerEntries_(book)){
+    try{
+      const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
+      if(!sh)throw Error('Нет листа '+ref.sheetName);
+      const h=mtsPartnerHeader_(sh);
+      if(!h['ссылка']||!h['преподаватель']||!h['дисциплина'])
+        throw Error('Нужны «ссылка», «преподаватель», «дисциплина».');
+      for(const p of mtsPartnerRows_(sh,h)){
+        if(!p.key||mtsPartnerGet_(p,h,'ссылка'))continue;
+        const matches=master.filter(m=>m.key===p.key&&
+          (!mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName)||
+           mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName))===
+             mtsPartnerNorm_(ref.partnerName)));
+        const label=ref.partnerName+', строка '+p.row+': '+p.key;
+        if(matches.length>1)issues.push('Неоднозначно: '+label);
+        else if(!matches.length)missing.push(label);
+        else if(mtsPartnerGet_(matches[0],mh,'ссылка'))ready.push(label);
+        else present.push(label);
+      }
+    }catch(e){issues.push(ref.partnerName+': '+String(e.message||e));}
+  }
+  return {missing,present,ready,issues};
+}
+function mtsPartnerCheckUnlinkedFromMenu(){
+  const r=mtsPartnerCheckUnlinked_();
+  const lines=[
+    'Нет записи в основном листе: '+r.missing.length,
+    'Есть запись без встречи: '+r.present.length,
+    'Встреча создана, ссылка партнёру не передана: '+r.ready.length,
+    'Проблемы: '+r.issues.length,
+    '', 'Отсутствуют у нас:',...r.missing.slice(0,15),
+    '', 'Нужно передать ссылку:',...r.ready.slice(0,15),
+    '', 'Проблемы:',...r.issues.slice(0,10)
+  ];
+  Logger.log(JSON.stringify(r));
+  SpreadsheetApp.getUi().alert(lines.join('\n').slice(0,12000));
+  return r;
+}
+/** Best-effort, precise link delivery just after a meeting is created. */
+function mtsPartnerPushLinkForRow_(sh,row){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  const masterName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  if(sh.getName()!==masterName)return false;
+  const h=mtsPartnerHeader_(sh);
+  if(!h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])return false;
+  const main=mtsPartnerRows_(sh,h).find(r=>r.row===row);
+  if(!main||!main.key)return false;
+  const name=mtsPartnerGet_(main,h,MTS_PARTNERS.partnerName);
+  const link=mtsPartnerGet_(main,h,'ссылка');
+  if(!name||!link)return false;
+  const canonical=mtsPartnerLink_(link);
+  const ref=mtsPartnerEntries_(book).find(r=>
+    mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(name));
+  if(!ref)throw Error('Партнёр '+name+' не найден или отключён в реестре.');
+  const partner=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
+  if(!partner)throw Error('Не найден лист партнёра '+ref.sheetName);
+  const ph=mtsPartnerHeader_(partner);
+  if(!ph['ссылка'])throw Error('У партнёра нет столбца «ссылка».');
+  const candidates=mtsPartnerRows_(partner,ph).filter(p=>p.key===main.key);
+  if(candidates.length!==1)
+    throw Error('Нельзя однозначно сопоставить преподавателя и дисциплину у '+name+
+      ': найдено '+candidates.length+' строк.');
+  const p=candidates[0],cell=partner.getRange(p.row,ph['ссылка']);
+  const old=cell.getDisplayValue().trim();
+  if(old){
+    if(mtsPartnerLink_(old)!==canonical)throw Error('У партнёра другая ссылка на встречу.');
+    return true;
+  }
+  if(mtsPartnerLink_(sh.getRange(row,h['ссылка']).getDisplayValue())!==canonical)
+    throw Error('Ссылка в основной таблице изменилась перед передачей партнёру.');
+  cell.setValue(link);
+  return true;
 }
 function mtsPartnerPlan_(opts){
   opts=opts||{};
@@ -67,14 +224,21 @@ function mtsPartnerPlan_(opts){
   const main=book.getSheetByName(mainName);
   if(!main)throw Error('Не найден основной лист: '+mainName);
   const mh=mtsPartnerHeader_(main);
-  for(const field of [...MTS_PARTNERS.fields,'ссылка'])
-    if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field);
-  const masters=mtsPartnerRows_(main,mh),byKey=new Map(),byId=new Map(),conflicts=[];
+  for(const field of [...MTS_PARTNERS.fields,'ссылка',MTS_PARTNERS.partnerName])
+    if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field+
+      '. При необходимости выполните «Настроить список партнёров».');
+  const masters=mtsPartnerRows_(main,mh),byKey=new Map(),byLink=new Map(),conflicts=[];
   for(const m of masters){
-    if(!m.key)continue;
-    if(byKey.has(m.key))conflicts.push('Дубли ключа в основном листе: '+m.key);
-    else byKey.set(m.key,m);
-    if(m.id){if(byId.has(m.id))conflicts.push('Дубли ID связи в основном листе: '+m.id);else byId.set(m.id,m);}
+    if(m.key){
+      if(!byKey.has(m.key))byKey.set(m.key,[]);
+      byKey.get(m.key).push(m);
+    }
+    try{m.link=mtsPartnerLink_(mtsPartnerGet_(m,mh,'ссылка'));}
+    catch(e){conflicts.push('Основная строка '+m.row+': '+String(e.message||e));continue;}
+    if(m.link){
+      if(byLink.has(m.link))conflicts.push('Одинаковая ссылка в основном листе: '+m.link);
+      else byLink.set(m.link,m);
+    }
   }
   const selected=new Set();
   if(!all){
@@ -82,29 +246,65 @@ function mtsPartnerPlan_(opts){
     const ranges=SpreadsheetApp.getActiveRangeList()?.getRanges()||[SpreadsheetApp.getActiveRange()];
     ranges.forEach(r=>{for(let i=Math.max(2,r.getRow());i<=r.getLastRow();i++)selected.add(i);});
   }
-  const items=[],partnerKeys=new Map(),partnerIds=new Map();
+  const items=[],partnerKeys=new Map(),partnerLinks=new Map(),claimed=new Map();
   for(const ref of mtsPartnerEntries_(book)){
     let sh,h,rows;
     try {
-      sh=SpreadsheetApp.openById(ref.id).getSheetByName(ref.name);
-      if(!sh)throw Error('Нет листа '+ref.name);
+      sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
+      if(!sh)throw Error('Нет листа '+ref.sheetName);
       h=mtsPartnerHeader_(sh);
       for(const field of [...MTS_PARTNERS.fields.slice(0,2),'ссылка'])
         if(!h[mtsPartnerNorm_(field)])throw Error('Нет столбца '+field);
       rows=mtsPartnerRows_(sh,h);
-    }catch(e){conflicts.push('Партнёр '+ref.name+': '+String(e.message||e));continue;}
+    }catch(e){conflicts.push('Партнёр '+ref.partnerName+': '+String(e.message||e));continue;}
     for(const r of rows){
-      if(!r.key)continue;
-      const unique=ref.id+'|'+ref.name+'|'+r.row;
-      if(partnerKeys.has(r.key))conflicts.push('Одинаковый ключ в нескольких строках партнёров: '+r.key+' ('+partnerKeys.get(r.key)+' / '+unique+')');
-      else partnerKeys.set(r.key,unique);
-      if(r.id){if(partnerIds.has(r.id))conflicts.push('Повтор ID связи у партнёров: '+r.id);else partnerIds.set(r.id,unique);}
-      const m=r.id?byId.get(r.id)||byKey.get(r.key):byKey.get(r.key);
-      if(r.id&&!m){conflicts.push('Потеряна основная строка для ID связи '+r.id+' — не создавать дубликат.');continue;}
-      if(m&&r.id&&m.id&&r.id!==m.id)conflicts.push('Несовпадение ID связи: '+r.key);
-      if(m&&m.id&&byId.has(m.id)&&byId.get(m.id)!==m)conflicts.push('Неоднозначный ID: '+r.key);
-      if(!all&&(!m||!selected.has(m.row)))continue;
-      items.push({p:r,ph:h,m,source:unique});
+      let link;
+      try{link=mtsPartnerLink_(mtsPartnerGet_(r,h,'ссылка'));}
+      catch(e){conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+': '+String(e.message||e));continue;}
+      if(!r.key&&!link)continue;
+      const unique=ref.partnerId+'|'+r.row;
+      // Composite fields are only a provisional identity while the link is absent.
+      if(!link&&r.key){
+        const key=ref.partnerId+'|'+r.key;
+        if(partnerKeys.has(key))conflicts.push('Повтор пары преподаватель + дисциплина у партнёра '+ref.partnerName+': '+r.key);
+        else partnerKeys.set(key,unique);
+      }
+      if(link){
+        if(partnerLinks.has(link))conflicts.push('Одна ссылка в нескольких партнёрских строках: '+link);
+        else partnerLinks.set(link,unique);
+      }
+      let m=link?byLink.get(link)||null:null;
+      if(link&&!m){
+        conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+
+          ': ссылка не найдена в основной таблице — проверьте привязку вручную.');
+        continue;
+      }
+      if(!link&&r.key){
+        const candidates=(byKey.get(r.key)||[]).filter(candidate=>{
+          const name=mtsPartnerNorm_(mtsPartnerGet_(candidate,mh,MTS_PARTNERS.partnerName));
+          return !name||name===mtsPartnerNorm_(ref.partnerName);
+        });
+        if(candidates.length>1){
+          conflicts.push('Неоднозначное первичное сопоставление у '+ref.partnerName+
+            ': '+r.key+'. Нужна ссылка на встречу.');continue;
+        }
+        m=candidates[0]||null;
+      }
+      if(m){
+        const existing=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
+        if(existing&&existing!==mtsPartnerNorm_(ref.partnerName)){
+          conflicts.push('Ссылка или строка '+m.row+' привязана к другому партнёру.');continue;
+        }
+        if(claimed.has(m.row)){
+          conflicts.push('Несколько партнёрских строк претендуют на основную строку '+m.row);continue;
+        }
+        claimed.set(m.row,unique);
+      }
+      // Ordinary synchronization only processes already-created meetings.
+      // Missing links and absent teacher+subject pairs have a separate check.
+      if(!m||!m.link)continue;
+      if(!all&&!selected.has(m.row))continue;
+      items.push({p:r,ph:h,m,ref,source:unique,link});
     }
   }
   const prop=PropertiesService.getScriptProperties();
@@ -113,13 +313,15 @@ function mtsPartnerPlan_(opts){
   const window=items.slice(from,from+MTS_PARTNERS.batch);
   const plan=[],assignedMaster=new Set();
   for(const item of window){
-    const {p,ph,m}=item;
+    const {p,ph,m,ref,link}=item;
     if(m){
       if(assignedMaster.has(m.row)){conflicts.push('Несколько партнёров претендуют на основную строку '+m.row);continue;}
       assignedMaster.add(m.row);
     }
     const ops=[];
     if(m){
+      if(!mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName))
+        ops.push({side:'master',field:MTS_PARTNERS.partnerName,value:ref.partnerName});
       for(const field of MTS_PARTNERS.fields.concat(MTS_PARTNERS.optional)){
         if(!ph[mtsPartnerNorm_(field)])continue;
         const source=mtsPartnerGet_(p,ph,field);
@@ -127,16 +329,10 @@ function mtsPartnerPlan_(opts){
         // Empty partner values cannot erase master data.
         if(source&&source!==dest)ops.push({side:'master',field,value:source});
       }
-      const link=mtsPartnerGet_(m,mh,'ссылка');
-      const partnerLink=mtsPartnerGet_(p,ph,'ссылка');
-      if(link&&!partnerLink)ops.push({side:'partner',field:'ссылка',value:link});
-      else if(link&&partnerLink&&link!==partnerLink)conflicts.push('Разные ссылки на встречу: '+p.key);
-      else if(!link&&partnerLink)conflicts.push('Ссылка только у партнёра: '+p.key+' — сначала привяжите её вручную.');
-      if(p.id&&m.id&&p.id!==m.id)conflicts.push('Конфликт технических ID: '+p.key);
-      if(!p.id||!m.id)ops.push({side:'ids',value:p.id||m.id||''});
-    }else{
-      // Missing match means a new master row, not a silent edit of another meeting.
-      ops.push({side:'append'});
+      const masterLink=mtsPartnerGet_(m,mh,'ссылка');
+      if(masterLink&&!link)ops.push({side:'partner',field:'ссылка',value:masterLink});
+      else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link)
+        conflicts.push('Разные ссылки на встречу: '+p.key);
     }
     if(ops.length)plan.push({item,ops});
   }
@@ -155,33 +351,19 @@ function mtsPartnerRun_(opts){
     // Any ambiguity stops this entire batch BEFORE changing spreadsheets.
     if(report.conflicts.length||dryRun)return report;
     const {main,mh}=plan;
-    const mainId=mtsPartnerAddColumn_(main,mh,MTS_PARTNERS.id);
     for(const e of plan.plan)for(const field of MTS_PARTNERS.optional){
       if(e.item.ph[mtsPartnerNorm_(field)]&&mtsPartnerGet_(e.item.p,e.item.ph,field))
         mtsPartnerAddColumn_(main,mh,field);
     }
     for(const entry of plan.plan){
-      const {p,ph,m}=entry.item,partnerId=mtsPartnerAddColumn_(p.sh,ph,MTS_PARTNERS.id);
-      const id=p.id||(m&&m.id)||Utilities.getUuid();
-      if(!m){
-        const values=new Array(main.getLastColumn()).fill('');
-        for(const field of MTS_PARTNERS.fields.concat(MTS_PARTNERS.optional)){
-          const col=mh[mtsPartnerNorm_(field)];
-          if(col)values[col-1]=mtsPartnerGet_(p,ph,field);
-        }
-        values[mainId-1]=id;
-        main.appendRow(values);report.created++;report.applied++;
-      }else{
-        for(const op of entry.ops.filter(o=>o.side==='master')){
-          const cell=main.getRange(m.row,mh[mtsPartnerNorm_(op.field)]);
-          // Refuse to write if data changed after preview, rather than silently overwriting.
-          if(String(cell.getDisplayValue()||'').trim()!==mtsPartnerGet_(m,mh,op.field))
-            throw Error('Данные изменились в основной таблице, строка '+m.row+'. Повторите синхронизацию.');
-          cell.setValue(op.value);report.applied++;
-        }
-        if(!m.id){main.getRange(m.row,mainId).setValue(id);report.applied++;}
+      const {p,ph,m}=entry.item;
+      for(const op of entry.ops.filter(o=>o.side==='master')){
+        const cell=main.getRange(m.row,mh[mtsPartnerNorm_(op.field)]);
+        // Refuse to write if data changed after preview, rather than silently overwriting.
+        if(String(cell.getDisplayValue()||'').trim()!==mtsPartnerGet_(m,mh,op.field))
+          throw Error('Данные изменились в основной таблице, строка '+m.row+'. Повторите синхронизацию.');
+        cell.setValue(op.value);report.applied++;
       }
-      if(!p.id){p.sh.getRange(p.row,partnerId).setValue(id);report.applied++;}
       for(const op of entry.ops.filter(o=>o.side==='partner')){
         const cell=p.sh.getRange(p.row,ph[mtsPartnerNorm_(op.field)]);
         if(String(cell.getDisplayValue()||'').trim())throw Error('Ссылка у партнёра изменилась в строке '+p.row);
