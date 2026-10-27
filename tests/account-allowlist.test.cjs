@@ -114,17 +114,28 @@ test('account selection is disabled without a checked row, irrespective of old s
   const f=fixture({rows:[['Комната 270','room270@example.org','1','Нет','0']]});
   assert.throws(()=>f.ctx.mtsRoomsSnapshot_(),/нет строк с «Использовать» = Да/);
 });
-test('unknown or ambiguous display names fail before any registry update',()=>{
+test('unknown or ambiguous name-only rows are reported but valid email rows update',()=>{
   const ambiguous=[
     {id:1,email:'first@example.org',nickname:'Совпадающий аккаунт'},
-    {id:2,email:'second@example.org',nickname:'Совпадающий аккаунт'}
+    {id:2,email:'second@example.org',nickname:'Совпадающий аккаунт'},
+    {id:3,email:'third@example.org',nickname:'Уникальный аккаунт'}
   ];
-  const f=fixture({rows:[['Совпадающий аккаунт','','','Да','']],members:ambiguous});
-  assert.throws(()=>f.ctx.mtsAccountsRefresh_(),/неоднозначно/);
-  assert.equal(f.updates.length,0);
-  assert.deepEqual(f.rows(),[['Совпадающий аккаунт','','','Да','']]);
-  const missing=fixture({rows:[['Не существует','','','Да','']]});
-  assert.throws(()=>missing.ctx.mtsAccountsRefresh_(),/не найден по имени/);
+  const f=fixture({rows:[
+    ['Совпадающий аккаунт','','','Да',''],
+    ['Не существует','','','Да',''],
+    ['','third@example.org','','Да','']
+  ],members:ambiguous,meetings:[]});
+  const result=f.ctx.mtsAccountsRefresh_();
+  assert.equal(result.updated,1);
+  assert.equal(result.eligible,1);
+  assert.equal(result.warnings.length,2);
+  assert.match(result.warnings[0],/неоднозначно/);
+  assert.match(result.warnings[1],/не найден по имени/);
+  assert.deepEqual(f.rows()[0],['Совпадающий аккаунт','','','Да','']);
+  assert.deepEqual(f.rows()[1],['Не существует','','','Да','']);
+  assert.deepEqual(f.rows()[2],['Уникальный аккаунт','third@example.org','3','Да','0']);
+  // An ambiguous, unverified owner still cannot create a meeting.
+  assert.throws(()=>f.ctx.mtsRoomsSnapshot_(),/неоднозначно/);
 });
 test('stale account ID is rejected, never silently replaced',()=>{
   const f=fixture({rows:[['Тестовый организатор','special@example.org','999','Да','0']]});

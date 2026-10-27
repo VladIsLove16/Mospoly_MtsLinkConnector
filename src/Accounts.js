@@ -45,7 +45,7 @@ function mtsAccountsResolve_(name,members){
     }
   if(matches.size===0)throw Error('Аккаунт «'+name+'» не найден по имени в API МТС Линк.');
   if(matches.size>1)throw Error('Имя «'+name+'» неоднозначно: '+matches.size+
-    ' аккаунта. Уточните имя или используйте email в первом столбце.');
+    ' аккаунта. Укажите email в столбце «Email» (B).');
   return [...matches.values()][0];
 }
 /** Email is the identity when available; display names are optional and non-unique. */
@@ -125,23 +125,28 @@ function mtsAccountsRefresh_(){
     mtsAccountsMembers_(members);
     const meetings=mtsRoomsListAll_('eventsessions/endless');
     const counts=mtsAccountsCount_(meetings);
-    const errors=[],changes=new Map(),resolvedIds=new Set();
+    const warnings=[],errors=[],changes=new Map(),resolvedIds=new Set();
     for(const r of rows){
       let member;
       try{member=mtsAccountsResolveRow_(r,members);}
-      catch(e){errors.push('Строка '+r.row+': '+String(e.message||e));continue;}
+      catch(e){
+        // Unknown/ambiguous display names are not a reason to abandon valid rows.
+        // An unresolved row is left intact and cannot authorize meeting creation.
+        warnings.push('Строка '+r.row+': '+String(e.message||e));
+        continue;
+      }
       const id=String(member.id);
       const email=mtsAccountsEmail_(member.email);
       if(resolvedIds.has(id)){
-        errors.push('Строка '+r.row+': один аккаунт указан в нескольких строках.');
+        warnings.push('Строка '+r.row+': аккаунт уже указан в другой строке; повтор пропущен.');
         continue;
       }
-      resolvedIds.add(id);
       if((r.id&&r.id!==id)||(r.email&&r.email!==email)){
-        errors.push('Строка '+r.row+': имя не совпадает с сохранённым ID/email. '+
+        errors.push('Строка '+r.row+': email не совпадает с сохранённым ID/email. '+
           'Проверьте изменение аккаунта и очистите старые ID/email вручную.');
         continue;
       }
+      resolvedIds.add(id);
       changes.set(r.row,{name:mtsAccountsName_(member),email,id,
         count:counts.get(id)||0});
     }
@@ -165,7 +170,8 @@ function mtsAccountsRefresh_(){
       sh.getRange(2,2,n,2).setValues(emailsAndIds);
       sh.getRange(2,5,n,1).setValues(usage);
     }
-    return {updated:changes.size,eligible:rows.filter(r=>r.use).length};
+    return {updated:changes.size,
+      eligible:rows.filter(r=>r.use&&changes.has(r.row)).length,warnings};
   }finally{lock.releaseLock();}
 }
 function mtsAccountsRefreshFromMenu(){
@@ -173,8 +179,11 @@ function mtsAccountsRefreshFromMenu(){
   try{
     const r=mtsAccountsRefresh_();
     ui.alert('Реестр аккаунтов обновлён.\nПроверено существующих: '+r.updated+
-      '\nРанее разрешённых: '+r.eligible+
-      '\nЧтобы дополнить реестр, выполните «Добавить первую свободную комнату».');
+      '\nПодтверждено разрешённых: '+r.eligible+
+      '\nПропущено неоднозначных/ненайденных: '+r.warnings.length+
+      (r.warnings.length?'\n'+r.warnings.slice(0,10).join('\n'):'')+
+      '\nДля пропущенных укажите email в столбце B. '+
+      'Чтобы дополнить реестр, выполните «Добавить первую свободную комнату».');
   }catch(e){ui.alert('Аккаунты: '+String(e.message||e));throw e;}
 }
 /** Source of truth for all meeting creation; fails closed on incomplete IDs. */
