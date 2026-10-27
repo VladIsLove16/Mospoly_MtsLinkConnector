@@ -7,19 +7,25 @@ const path=require('node:path');
 
 const source=fs.readFileSync(path.resolve(__dirname,'../src/MeetingOwnerTransfer.js'),'utf8');
 const personal='personal@example.org';
+const legacy='old-room@example.org';
 const link=(eventId,sessionId)=>
   `https://my.mts-link.ru/j/example/${eventId}/session/${sessionId}`;
 
 function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
-  staleBinding=false,missingSource=false,multipleSessions=false}={}){
+  staleBinding=false,missingSource=false,multipleSessions=false,
+  otherDisabledCount=0,sourceFlag='Нет',unconfirmedSource=false}={}){
   const accounts=[
     {id:1,email:personal,nickname:'Личный'},
+    {id:2,email:legacy,nickname:'Старая комната'},
     {id:270,email:'room270@example.org',nickname:'Комната 270'},
     {id:271,email:'room271@example.org',nickname:'Комната 271'}
   ];
+  const ownerFor=i=>i<personalCount?{id:1,email:personal}:
+    i<personalCount+otherDisabledCount?{id:2,email:legacy}:
+    {id:270,email:'room270@example.org'};
   const data=Array.from({length:count},(_,i)=>({
     id:100+i,eventId:200+i,link:link(200+i,100+i),
-    createdByUser:{id:i<personalCount?1:270}
+    createdByUser:{id:ownerFor(i).id}
   }));
   if(missingSource)accounts.shift();
   if(fullFirst)for(let i=0;i<10;i++)data.push({id:1000+i,eventId:2000+i,
@@ -27,14 +33,29 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
   if(multipleSessions)data.push({id:999,eventId:200,
     link:link(200,999),createdByUser:{id:1}});
   const rows=Array.from({length:count},(_,i)=>({
-    account:i<personalCount?personal:'room270@example.org',
+    account:ownerFor(i).email,
     link:link(200+i,100+i),
-    state:{title:'Дисциплина '+i,ownerId:String(i<personalCount?1:270),
-      ownerEmail:i<personalCount?personal:'room270@example.org',
+    state:{title:'Дисциплина '+i,ownerId:String(ownerFor(i).id),
+      ownerEmail:ownerFor(i).email,
       sessionId:String(100+i),eventId:String(staleBinding&&i===0?999:200+i),
       link:link(200+i,100+i),teacherEmails:['teacher@example.org']}
   }));
-  const calls=[];
+  const registry=[
+    {row:2,email:personal,id:unconfirmedSource?'999':'1',
+      use:sourceFlag==='Да',raw:['',personal,'1',sourceFlag]},
+    ...(otherDisabledCount?[{row:3,email:legacy,id:'2',use:false,
+      raw:['',legacy,'2','Нет']}]:[]),
+    {row:4,email:'room270@example.org',id:'270',use:true,
+      raw:['','room270@example.org','270','Да']},
+    {row:5,email:'room271@example.org',id:'271',use:true,
+      raw:['','room271@example.org','271','Да']}
+  ];
+  const calls=[],dialogs=[];
+  const ui={
+    ButtonSet:{YES_NO:'YES_NO'},Button:{YES:'YES',NO:'NO'},
+    prompt:()=>{throw Error('Transfer must not ask for an owner email');},
+    alert:(...args)=>{dialogs.push(args);return 'NO';}
+  };
   const sheet={
     getSheetId:()=>5,getLastRow:()=>count+1,
     getRange:(r,c)=>{
@@ -52,7 +73,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
   };
   const normalize=v=>String(v||'').toLowerCase().replace(/\/+$/,'');
   const ctx=vm.createContext({
-    SpreadsheetApp:{getActiveSheet:()=>sheet},
+    SpreadsheetApp:{getActiveSheet:()=>sheet,getUi:()=>ui},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     Utilities:{sleep:()=>{}},
     MTS_ROOMS:{standardLimit:10,firstRoom:270,lastRoom:350},
@@ -79,6 +100,8 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
     mtsAccountsMembers_:members=>({
       byEmail:new Map(members.map(m=>[m.email,m]))
     }),
+    mtsRoomsNormalize_:v=>String(v||'').trim().toLowerCase(),
+    mtsAccountsRead_:()=>({rows:registry}),
     mtsAccountsSelected_:()=>[
       {id:'271',email:'room271@example.org',number:271},
       {id:'270',email:'room270@example.org',number:270}
@@ -100,12 +123,12 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
     mtsBulkCanonicalLink_:normalize
   });
   vm.runInContext(source,ctx);
-  return {ctx,calls,rows,data};
+  return {ctx,calls,rows,data,registry,dialogs};
 }
 
 test('planning is read-only and chooses lowest numbered free room',()=>{
   const f=fixture();
-  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected',sourceEmail:personal});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
   assert.equal(plan.candidates.length,2);
   assert.deepEqual(Array.from(plan.candidates,x=>x.target.number),[270,270]);
   assert.equal(f.calls.some(x=>x.type==='api'),false);
@@ -114,7 +137,7 @@ test('planning is read-only and chooses lowest numbered free room',()=>{
 
 test('transfer verifies ownership and unchanged link before updating local owner',()=>{
   const f=fixture();
-  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected',sourceEmail:personal});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
   const result=f.ctx.mtsTransferOwnerApply_(plan);
   assert.equal(result.moved,2);
   assert.equal(result.error,'');
@@ -128,20 +151,72 @@ test('transfer verifies ownership and unchanged link before updating local owner
 
 test('a full 270 room is skipped and next free 271 chosen',()=>{
   const f=fixture({count:1,fullFirst:true});
-  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all',sourceEmail:personal});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
   assert.equal(plan.candidates[0].target.number,271);
 });
 
-test('only meetings of the explicitly named original owner are planned',()=>{
-  const f=fixture({count:4,personalCount:2});
-  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all',sourceEmail:personal});
-  assert.equal(plan.eligible,2);
-  assert.equal(plan.skipped,2);
+test('automatically finds all disabled owners but skips allowed accounts',()=>{
+  const f=fixture({count:4,personalCount:2,otherDisabledCount:1});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
+  assert.equal(plan.eligible,3);
+  assert.equal(plan.skipped,1);
+  assert.equal(plan.disabledOwners,2);
+  assert.deepEqual(Array.from(plan.candidates,x=>x.sourceEmail),
+    [personal,personal,legacy]);
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,3);
+  assert.equal(f.rows[3].account,'room270@example.org');
+});
+
+test('a blank or enabled Use flag never authorizes moving its meetings',()=>{
+  for(const sourceFlag of ['','Да']){
+    const f=fixture({count:1,sourceFlag});
+    assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'all'}),
+      /нет аккаунтов с «Использовать» = Нет/);
+    assert.equal(f.calls.some(x=>x.type==='api'),false);
+  }
+});
+
+test('menu previews all disabled accounts without an email prompt or API mutation',()=>{
+  const f=fixture({count:3,personalCount:1,otherDisabledCount:1});
+  f.ctx.mtsTransferOwnerPrompt_('all');
+  assert.equal(f.dialogs.length,1);
+  assert.match(f.dialogs[0][1],/personal@example\.org/);
+  assert.match(f.dialogs[0][1],/old-room@example\.org/);
+  assert.equal(f.calls.some(x=>x.type==='api'),false);
+});
+
+test('changing account permission after preview cancels before any API request',()=>{
+  const f=fixture();
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
+  f.registry[0].raw[3]='Да';
+  f.registry[0].use=true;
+  assert.throws(()=>f.ctx.mtsTransferOwnerApply_(plan),/нет аккаунтов/);
+  assert.equal(f.calls.some(x=>x.type==='api'),false);
+});
+
+test('unconfirmed disabled owner ID fails before any write',()=>{
+  const f=fixture({unconfirmedSource:true});
+  assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'selected'}),
+    /не подтверждён/);
+  assert.equal(f.calls.some(x=>x.type==='api'),false);
+});
+
+test('only ten meetings are planned per run and already transferred rows are skipped',()=>{
+  const f=fixture({count:12});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
+  assert.equal(plan.eligible,12);
+  assert.equal(plan.candidates.length,10);
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,10);
+  assert.equal(result.remaining,2);
+  const next=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
+  assert.equal(next.candidates.length,2);
 });
 
 test('changed link after API move stops batch; local state is preserved',()=>{
   const f=fixture({brokenLink:true});
-  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected',sourceEmail:personal});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
   const result=f.ctx.mtsTransferOwnerApply_(plan);
   assert.equal(result.moved,0);
   assert.equal(result.attempted,1);
@@ -153,7 +228,7 @@ test('changed link after API move stops batch; local state is preserved',()=>{
 test('unknown former owner or conflicting binding never triggers a move',()=>{
   for(const scenario of [{missingSource:true},{staleBinding:true},{multipleSessions:true}]){
     const f=fixture(scenario);
-    assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'selected',sourceEmail:personal}));
+    assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
     assert.equal(f.calls.some(x=>x.type==='api'),false);
   }
 });

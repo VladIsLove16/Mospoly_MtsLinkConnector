@@ -264,6 +264,13 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   linkCell.setValue(s.link);
   mtsRoomsSaveState_(linkCell, s);
   SpreadsheetApp.flush();
+  // Link delivery is independent of the completed MTS API creation.
+  // A partner-sheet error must never cause a second meeting to be created.
+  if(typeof mtsPartnerPushLinkForRow_==='function'){
+    try{mtsPartnerPushLinkForRow_(sh,d.row);}
+    catch(e){console.warn('Встреча создана, но ссылка не передана партнёру (строка '+
+      d.row+'): '+String(e.message||e)+'. Выполните проверку записей без ссылок.');}
+  }
   return newSession;
 }
 

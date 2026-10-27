@@ -23,7 +23,7 @@ function mtsAutoIndex_(){
   if(n<1)return bySession;
   const notes=sh.getRange(2,linkCol,n,1).getNotes();
   const rows=sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues();
-  const idCol=mtsPartnerHeader_(sh)[mtsPartnerNorm_('ID связи')];
+  const partnerCol=mtsPartnerHeader_(sh)[mtsPartnerNorm_('Партнёр')];
   for(let i=0;i<n;i++){
     const note=notes[i][0];
     if(!note||!note.startsWith(MTS_ROOMS.statePrefix))continue;
@@ -31,7 +31,8 @@ function mtsAutoIndex_(){
     if(!state.sessionId||!state.eventId)continue;
     const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
       ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),title:rows[i][(h['дисциплина']||[])[0]-1]||'',
-      link:rows[i][linkCol-1]||'',linkId:idCol?rows[i][idCol-1]||'':''};
+      link:rows[i][linkCol-1]||'',
+      partnerName:partnerCol?rows[i][partnerCol-1]||'':''};
     if(!d.link||!d.title)continue;
     if(bySession.has(d.sessionId))throw Error('ID сессии '+d.sessionId+' сопоставлен нескольким строкам.');
     bySession.set(d.sessionId,d);
@@ -211,24 +212,36 @@ function mtsAutoPublishLinks_(ctx){
 function mtsAutoPartnerLinks_(ctx){
   if(mtsAutoProps_().getProperty('MTS_AUTO_PARTNER_LINKS')!=='true')return {disabled:true};
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
-  const headers=['ID связи','Дисциплина','Дата занятия','ID записи','ID сессии','Ссылка на запись'];
-  const targets=new Map();
+  const headers=['Ссылка на встречу','Дисциплина','Дата занятия','ID записи','ID сессии','Ссылка на запись'];
+  const targets=new Map(),seenLinks=new Map(),sources=[];
+  // Validate ALL partner link mappings before writing even a journal header.
   for(const r of mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet())){
-    const book=SpreadsheetApp.openById(r.id),source=book.getSheetByName(r.name);
+    const book=SpreadsheetApp.openById(r.tableId),source=book.getSheetByName(r.sheetName);
     if(!source)continue;
-    const h=mtsPartnerHeader_(source),col=h[mtsPartnerNorm_('ID связи')];
-    if(!col)continue;
-    const ids=new Set(mtsPartnerRows_(source,h).map(x=>x.id).filter(Boolean));
+    const h=mtsPartnerHeader_(source);
+    if(!h['ссылка'])throw Error('У партнёра '+r.partnerName+' нет столбца «ссылка».');
+    const links=mtsPartnerRows_(source,h)
+      .map(x=>mtsPartnerGet_(x,h,'ссылка')).filter(Boolean).map(mtsPartnerLink_);
+    for(const link of links){
+      if(seenLinks.has(link))throw Error('Ссылка постоянной встречи присутствует у нескольких партнёров: '+link);
+      seenLinks.set(link,r.partnerName);
+    }
+    sources.push({book,r,links});
+  }
+  for(const {book,r,links} of sources){
     const journal=book.getSheetByName('МТС Записи')||book.insertSheet('МТС Записи');
     if(journal.getLastRow()===0)journal.getRange(1,1,1,headers.length).setValues([headers]);
     const jh=mtsPartnerHeader_(journal);
-    if(headers.some(x=>!jh[mtsPartnerNorm_(x)]))throw Error('Неожиданные столбцы листа записей партнёра '+r.name);
+    // Old journals may contain "ID связи". Leave their data in place and add
+    // the meeting link column without rewriting any existing record.
+    for(const field of headers)if(!jh[mtsPartnerNorm_(field)])
+      mtsPartnerAddColumn_(journal,jh,field);
     const recordCol=jh[mtsPartnerNorm_('ID записи')];
     const stored=new Set(journal.getLastRow()>1?
       journal.getRange(2,recordCol,journal.getLastRow()-1).getDisplayValues().map(v=>String(v[0])):[]);
-    for(const id of ids) {
-      if(targets.has(id))throw Error('ID связи '+id+' обнаружен у нескольких партнёров.');
-      targets.set(id,{journal,jh,stored});
+    for(const link of links) {
+      const key=mtsPartnerNorm_(r.partnerName)+'|'+link;
+      targets.set(key,{journal,jh,stored});
     }
   }
   let copied=0;
@@ -236,11 +249,13 @@ function mtsAutoPartnerLinks_(ctx){
      /^https:\/\//.test(c.get('Яндекс: ссылка')),200)){
     if(Date.now()>ctx.deadline||copied>=40)break;
     const master=ctx.index.get(c.get('ID сессии'));
-    if(!master||!master.linkId)continue;
-    const t=targets.get(master.linkId),id=c.get('ID записи');
+    if(!master||!master.partnerName||!master.link)continue;
+    const key=mtsPartnerNorm_(master.partnerName)+'|'+mtsPartnerLink_(master.link);
+    const t=targets.get(key),id=c.get('ID записи');
     if(!t||t.stored.has(id))continue;
     const record={
-      'ID связи':master.linkId,'Дисциплина':master.title,'Дата занятия':c.get('Дата записи'),
+      'Ссылка на встречу':master.link,'Дисциплина':master.title,
+      'Дата занятия':c.get('Дата записи'),
       'ID записи':id,'ID сессии':master.sessionId,'Ссылка на запись':c.get('Яндекс: ссылка')
     };
     const vals=new Array(t.journal.getLastColumn()).fill('');
