@@ -45,8 +45,17 @@ function mtsAccountsResolve_(name,members){
     }
   if(matches.size===0)throw Error('Аккаунт «'+name+'» не найден по имени в API МТС Линк.');
   if(matches.size>1)throw Error('Имя «'+name+'» неоднозначно: '+matches.size+
-    ' аккаунта. Уточните имя или используйте email в первом столбце.');
+    ' аккаунта. Укажите email в столбце «Email» (B).');
   return [...matches.values()][0];
+}
+/** Email is the identity when available; display names are optional and non-unique. */
+function mtsAccountsResolveRow_(row,members){
+  if(row.email){
+    const member=mtsAccountsMembers_(members).byEmail.get(row.email);
+    if(!member)throw Error('Аккаунт с email '+row.email+' не найден в организации.');
+    return member;
+  }
+  return mtsAccountsResolve_(row.name,members);
 }
 function mtsAccountsEnsureSheet_(){
   const book=SpreadsheetApp.getActiveSpreadsheet();
@@ -71,18 +80,17 @@ function mtsAccountsRead_(){
     throw Error('Неверные заголовки «'+MTS_ACCOUNTS.sheet+'». Ожидаются: '+MTS_ACCOUNTS.headers.join(', '));
   const n=sh.getLastRow()-1;
   const values=n?sh.getRange(2,1,n,MTS_ACCOUNTS.headers.length).getDisplayValues():[];
-  const rows=[],seen=new Set(),seenIds=new Set(),seenEmails=new Set();
+  const rows=[],seenIds=new Set(),seenEmails=new Set();
   values.forEach((v,i)=>{
-    const name=String(v[0]||'').trim(),key=mtsRoomsNormalize_(name);
-    if(!name){
-      if(v.some(x=>String(x||'').trim()))throw Error('Строка '+(i+2)+': нет имени аккаунта.');
+    const name=String(v[0]||'').trim();
+    const email=mtsAccountsEmail_(v[1]);
+    if(!name&&!email){
+      // Empty/reserved rows are not accounts, even if they contain a flag or old count.
       return;
     }
-    const email=mtsAccountsEmail_(v[1]);
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
       throw Error('Строка '+(i+2)+': некорректный email из API.');
-    if(seen.has(key))throw Error('Повторяющееся имя аккаунта: '+name);
-    seen.add(key);
+    // Names are labels, not unique identifiers. Different emails may share one name.
     if(email&&seenEmails.has(email))throw Error('Повторяющийся email аккаунта: '+email);
     if(email)seenEmails.add(email);
     const value=mtsRoomsNormalize_(v[3]);
@@ -117,28 +125,38 @@ function mtsAccountsRefresh_(){
     mtsAccountsMembers_(members);
     const meetings=mtsRoomsListAll_('eventsessions/endless');
     const counts=mtsAccountsCount_(meetings);
-    const errors=[],changes=new Map(),resolvedIds=new Set();
+    const warnings=[],errors=[],changes=new Map(),resolvedIds=new Set();
     for(const r of rows){
       let member;
-      try{member=mtsAccountsResolve_(r.name,members);}
-      catch(e){errors.push('Строка '+r.row+': '+String(e.message||e));continue;}
+      try{member=mtsAccountsResolveRow_(r,members);}
+      catch(e){
+        // Unknown/ambiguous display names are not a reason to abandon valid rows.
+        // An unresolved row is left intact and cannot authorize meeting creation.
+        warnings.push('Строка '+r.row+': '+String(e.message||e));
+        continue;
+      }
       const id=String(member.id);
       const email=mtsAccountsEmail_(member.email);
       if(resolvedIds.has(id)){
-        errors.push('Строка '+r.row+': один аккаунт указан в нескольких строках.');
+        warnings.push('Строка '+r.row+': аккаунт уже указан в другой строке; повтор пропущен.');
         continue;
       }
-      resolvedIds.add(id);
       if((r.id&&r.id!==id)||(r.email&&r.email!==email)){
-        errors.push('Строка '+r.row+': имя не совпадает с сохранённым ID/email. '+
+        errors.push('Строка '+r.row+': email не совпадает с сохранённым ID/email. '+
           'Проверьте изменение аккаунта и очистите старые ID/email вручную.');
         continue;
       }
-      changes.set(r.row,{email,id,count:counts.get(id)||0});
+      resolvedIds.add(id);
+      changes.set(r.row,{name:mtsAccountsName_(member),email,id,
+        count:counts.get(id)||0});
     }
     if(errors.length)throw Error('Аккаунты не обновлены:\n'+errors.slice(0,8).join('\n'));
     const n=values.length;
     if(n){
+      const names=values.map((v,i)=>{
+        const update=changes.get(i+2);
+        return [update?update.name:v[0]];
+      });
       const emailsAndIds=values.map((v,i)=>{
         const update=changes.get(i+2);
         return update?[update.email,update.id]:[v[1],v[2]];
@@ -148,10 +166,12 @@ function mtsAccountsRefresh_(){
         return [update?update.count:v[4]];
       });
       sh.getRange(2,3,n,1).setNumberFormat('@'); // IDs must stay exact text.
+      sh.getRange(2,1,n,1).setValues(names);
       sh.getRange(2,2,n,2).setValues(emailsAndIds);
       sh.getRange(2,5,n,1).setValues(usage);
     }
-    return {updated:changes.size,eligible:rows.filter(r=>r.use).length};
+    return {updated:changes.size,
+      eligible:rows.filter(r=>r.use&&changes.has(r.row)).length,warnings};
   }finally{lock.releaseLock();}
 }
 function mtsAccountsRefreshFromMenu(){
@@ -159,8 +179,11 @@ function mtsAccountsRefreshFromMenu(){
   try{
     const r=mtsAccountsRefresh_();
     ui.alert('Реестр аккаунтов обновлён.\nПроверено существующих: '+r.updated+
-      '\nРанее разрешённых: '+r.eligible+
-      '\nЧтобы дополнить реестр, выполните «Добавить первую свободную комнату».');
+      '\nПодтверждено разрешённых: '+r.eligible+
+      '\nПропущено неоднозначных/ненайденных: '+r.warnings.length+
+      (r.warnings.length?'\n'+r.warnings.slice(0,10).join('\n'):'')+
+      '\nДля пропущенных укажите email в столбце B. '+
+      'Чтобы дополнить реестр, выполните «Добавить первую свободную комнату».');
   }catch(e){ui.alert('Аккаунты: '+String(e.message||e));throw e;}
 }
 /** Source of truth for all meeting creation; fails closed on incomplete IDs. */
@@ -175,10 +198,10 @@ function mtsAccountsSelected_(members,allowEmpty){
   const numbered=mtsRoomsFindMembers_(members);
   const numbers=new Map(numbered.map(r=>[String(r.id),r.number]));
   return enabled.map(r=>{
-    const member=mtsAccountsResolve_(r.name,members);
+    const member=mtsAccountsResolveRow_(r,members);
     if(!r.email||!r.id||mtsAccountsEmail_(member.email)!==r.email||
       String(member.id)!==r.id||byEmail.get(r.email)!==member)
-      throw Error('Строка '+r.row+': аккаунт '+r.name+
+      throw Error('Строка '+r.row+': аккаунт '+(r.name||r.email)+
         ' не подтверждён. Выполните «Обновить аккаунты из МТС Линк».');
     const first=String(member.name||'').trim(),last=String(member.secondName||'').trim();
     const labels=[member.nickname,member.name,member.secondName,
@@ -195,7 +218,7 @@ function mtsAccountsAppendFirstFree_(members,counts){
   for(const row of rows){
     // A manually entered but not yet refreshed name also reserves its account.
     if(row.id)continue;
-    const member=mtsAccountsResolve_(row.name,members);
+    const member=mtsAccountsResolveRow_(row,members);
     occupied.add(String(member.id));
   }
   const candidates=mtsRoomsFindMembers_(members);
