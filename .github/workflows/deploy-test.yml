@@ -1,0 +1,123 @@
+name: Deploy Apps Script to test
+
+on:
+  push:
+    branches: [staging]
+    paths:
+      - 'src/**'
+      - 'scripts/stamp-build.mjs'
+      - '.github/workflows/deploy-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-apps-script
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: test
+    timeout-minutes: 20
+    steps:
+      - name: Checkout trusted branch
+        uses: actions/checkout@v4
+
+      - name: Permit only main or staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/staging) ;;
+            *) echo '::error::Test publishing is allowed only from main or staging'; exit 1 ;;
+          esac
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify source and execute all regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s src/appsscript.json
+          node -e 'const f=require("fs"),p=require("path");JSON.parse(f.readFileSync("src/appsscript.json","utf8"));for(const x of f.readdirSync("src"))if(/\.(js|gs)$/.test(x))new Function(f.readFileSync(p.join("src",x),"utf8"))'
+          node --test tests/*.test.cjs
+
+      - name: Validate separate TEST credentials and target
+        shell: bash
+        env:
+          TEST_SCRIPT_ID: ${{ secrets.CLASP_TEST_SCRIPT_ID }}
+          TEST_CLASPRC_JSON: ${{ secrets.CLASPRC_TEST_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$TEST_SCRIPT_ID" || { echo '::error::Missing CLASP_TEST_SCRIPT_ID'; exit 1; }
+          test "$TEST_SCRIPT_ID" != '1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc' || {
+            echo '::error::Refusing to replace production from test workflow'; exit 1;
+          }
+          test -n "$TEST_CLASPRC_JSON" || { echo '::error::Missing CLASPRC_TEST_JSON'; exit 1; }
+          node -e 'JSON.parse(process.env.TEST_CLASPRC_JSON)'
+
+      - name: Prepare temporary test authorization
+        shell: bash
+        env:
+          TEST_SCRIPT_ID: ${{ secrets.CLASP_TEST_SCRIPT_ID }}
+          TEST_CLASPRC_JSON: ${{ secrets.CLASPRC_TEST_JSON }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TEST_CLASPRC_JSON" > "$HOME/.clasprc.json"
+          chmod 600 "$HOME/.clasprc.json"
+          node -e 'const f=require("fs");f.writeFileSync(".clasp.json",JSON.stringify({scriptId:process.env.TEST_SCRIPT_ID,rootDir:"src"}))'
+
+      - name: Install clasp
+        run: npm install -g @google/clasp
+
+      - name: Back up existing test Apps Script before upload
+        shell: bash
+        env:
+          TEST_SCRIPT_ID: ${{ secrets.CLASP_TEST_SCRIPT_ID }}
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/test-apps-script-before-deploy"
+          mkdir -p "$backup_dir"
+          (
+            cd "$backup_dir"
+            clasp clone-script "$TEST_SCRIPT_ID" --rootDir src
+            test -s src/appsscript.json
+          )
+
+      - name: Preserve test backup for 30 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-apps-script-before-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-apps-script-before-deploy/src/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Stamp exact revision and upload TEST source
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/stamp-build.mjs test "$GITHUB_SHA" src/BuildInfo.generated.js
+          clasp push --force
+
+      - name: Read back deployed test revision
+        shell: bash
+        env:
+          TEST_SCRIPT_ID: ${{ secrets.CLASP_TEST_SCRIPT_ID }}
+        run: |
+          set -euo pipefail
+          verified="$RUNNER_TEMP/test-apps-script-after-deploy"
+          mkdir -p "$verified"
+          (cd "$verified" && clasp clone-script "$TEST_SCRIPT_ID" --rootDir src)
+          test -s "$verified/src/appsscript.json"
+          grep -Fq -- "$GITHUB_SHA" "$verified/src/BuildInfo.generated.js"
+          echo 'Deployed test source contains the expected Git commit marker.'
+
+      - name: Delete temporary Google authentication
+        if: always()
+        shell: bash
+        run: rm -f "$HOME/.clasprc.json" .clasp.json

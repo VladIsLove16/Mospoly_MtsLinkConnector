@@ -57,20 +57,17 @@ function mtsMeetingBulk_(opts){
         const planned=mtsUpdateMeeting({
           eventId:state.eventId,sessionId:state.sessionId,title:d.title,description:d.description,
           teachers:d.teacherEmails,managers:d.managerEmails,previousTeachers:staleTeachers,
-          removeFormerTeachers:!!managed,allowRecordAccess:state.recordAccessApplied!==true,
-          sendInvitation:true,dryRun
+          removeFormerTeachers:!!managed,sendInvitation:true,dryRun
         });
         if(legacyWarning)planned.warnings.push(legacyWarning);
         if(!dryRun){
           state.title=d.title;state.description=d.description;
           state.teacherEmails=d.teacherEmails.slice();state.managerEmails=d.managerEmails.slice();
-          if(planned.steps.includes('record-access-requested'))state.recordAccessApplied=true;
           state.lastReconciledAt=new Date().toISOString();
           mtsRoomsSaveState_(cell,state);
         }
         const meaningful=planned.updateDetails||planned.addAdmins.length||
-          planned.promoteAdmins.length||planned.removeFormerTeachers.length||
-          planned.recordAccessRequested;
+          planned.promoteAdmins.length||planned.removeFormerTeachers.length;
         if(meaningful)report.changed++;else report.skipped++;
         report.details.push({row,title:d.title,changes:planned,warnings:planned.warnings});
       }catch(e){report.errors.push('Строка '+row+': '+String(e.message||e).slice(0,350));}

@@ -93,3 +93,50 @@ test('recording source contains no destructive MTS record deletion API call',()=
   const source=fs.readFileSync(path.resolve(__dirname,'../src/RecordingAutomation.js'),'utf8');
   assert.doesNotMatch(source,/mtsRoomsApi_\(\s*['"]delete['"]\s*,\s*['"]records/);
 });
+
+test('creating a permanent meeting never changes recording access',()=>{
+  const apiCalls=[];
+  let state=null,visibleLink='',account='';
+  const linkCell={setValue:v=>{visibleLink=v;}};
+  const accountCell={setValue:v=>{account=v;}};
+  const dateCell={setValue:()=>({setNumberFormat:()=>{}})};
+  const sh={getRange:(_row,col)=>col===2?linkCell:col===3?accountCell:dateCell};
+  const ctx=load('src/Meetings.js',{
+    SpreadsheetApp:{flush:()=>{}},
+    mtsRoomsReadState_:()=>state,
+    mtsRoomsSaveState_:(_cell,s)=>{state={...s};},
+    mtsRoomsApi_:(method,route)=>{
+      apiCalls.push(method+' '+route);
+      if(method==='post'&&route==='events')return {eventId:100,link:'https://mts-link.ru/j/room'};
+      if(method==='post'&&route==='events/100/sessions')
+        return {eventSessionId:200,link:'https://my.mts-link.ru/j/room/100/session/200'};
+      throw Error('Unexpected API call '+method+' '+route);
+    },
+    mtsRoomsListAll_:route=>route==='eventsessions/endless'
+      ?[{id:200,createdByUser:{id:1029}}]:[],
+    mtsRoomsParticipants_:()=>[]
+  });
+  const data={row:72,title:'Математика',description:'Иванов',emails:[],
+    teacherEmails:[],managerEmails:[]};
+  const map={'ссылка':[2],'аккаунт':[3],'дата создания':[4]};
+  const room={id:1029,email:'room270@example.org',number:270};
+  assert.equal(ctx.mtsRoomsCreateRow_(sh,data,map,room,null),true);
+  assert.equal(state.sessionId,'200');
+  assert.match(visibleLink,/session\/200/);
+  assert.equal(account,'room270@example.org');
+  assert.equal(apiCalls.some(x=>x.includes('/records')),false);
+  // Simulate a previously created session with ID kept in the cell note:
+  // retry finalization without any creation or recording API call.
+  visibleLink='';
+  const previous={...state};
+  apiCalls.length=0;
+  assert.equal(ctx.mtsRoomsCreateRow_(sh,data,map,room,previous),false);
+  assert.match(visibleLink,/session\/200/);
+  assert.deepEqual(apiCalls,[]);
+});
+test('meeting reconciliation ignores legacy record-access flag',()=>{
+  const c=load('src/MeetingUpdate.js'),f=meetingFixture();
+  const out=c.mtsUpdateMeeting({...updateOpts(f),dryRun:false});
+  assert.equal(out.dryRun,false);
+  assert.equal(f.calls.some(x=>x.route.endsWith('/records')),false);
+});

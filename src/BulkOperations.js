@@ -8,13 +8,23 @@ const MTS_BULK = Object.freeze({
   maxRunMs: 3 * 60 * 1000,
   maxCreate: 10,
   maxMatch: 150,
-  maxDiscover: 50,
   maxConvert: 8,
   maxCheck: 25,
   maxUpload: 5
 });
 
-function mtsBulkRows_(sh) {
+/**
+ * One source of truth for the operation's input rows.
+ * "selected" honours multi-range selection; "all" means every data row of
+ * the active sheet, regardless of the current selection.
+ */
+function mtsBulkRows_(sh, scope) {
+  if (scope === 'all') {
+    const count = Math.max(0, sh.getLastRow() - 1);
+    return Array.from({length:count}, (_, i) => i + 2);
+  }
+  if (scope !== undefined && scope !== 'selected')
+    throw new Error('Неизвестный режим строк: ' + scope);
   const rangeList = SpreadsheetApp.getActiveRangeList();
   const ranges = rangeList ? rangeList.getRanges() : [SpreadsheetApp.getActiveRange()];
   if (!ranges || !ranges.length || !ranges[0]) throw new Error('Выделите строки с данными.');
@@ -34,7 +44,7 @@ function mtsBulkConfirm_(caption, text) {
     SpreadsheetApp.getUi().ButtonSet.YES_NO) === SpreadsheetApp.getUi().Button.YES;
 }
 function mtsBulkLock_(fn) {
-  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('Другая массовая операция выполняется.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
@@ -45,7 +55,7 @@ function mtsBulkReport_(label, stats, errors) {
   mtsBulkUi_(label, pieces.join('\n'));
 }
 function mtsBulkError_(e) { mtsRoomsError_(e); }
-function mtsBulkSource_() {
+function mtsBulkSource_(scope) {
   const sh = SpreadsheetApp.getActiveSheet();
   if (sh.getName() === MTS_REC.sheetName) {
     throw new Error('Нужен лист с дисциплинами, а не «МТС Записи».');
@@ -54,10 +64,10 @@ function mtsBulkSource_() {
   if (!map['дисциплина'].length || !map['ссылка'].length) {
     throw new Error('Нужны столбцы «дисциплина» и «ссылка».');
   }
-  return {sh, map, rows: mtsBulkRows_(sh)};
+  return {sh, map, rows: mtsBulkRows_(sh, scope)};
 }
-function mtsBulkSelectedSessions_() {
-  const {sh, map, rows} = mtsBulkSource_();
+function mtsBulkSelectedSessions_(scope) {
+  const {sh, map, rows} = mtsBulkSource_(scope);
   const sessions = new Set();
   const issues = [];
   rows.forEach(row => {
@@ -133,11 +143,16 @@ function mtsBulkFindMeeting_(link, index) {
 }
 
 /** Привязка ручных встреч: точная ссылка ИЛИ пара eventId + eventSessionId. */
-function mtsBulkBindSelected() {
+function mtsBulkBindSelected() { return mtsBulkBind_('selected'); }
+function mtsBulkBindAll() { return mtsBulkBind_('all'); }
+function mtsBulkBind_(scope) {
   try {
-    const {sh, map, rows} = mtsBulkSource_();
+    const {sh, map, rows} = mtsBulkSource_(scope);
+    if (!rows.length) { mtsBulkUi_('Привязка ссылок','В листе нет строк с данными.'); return; }
     if (!mtsBulkConfirm_('Привязка ручных ссылок',
-      'Проверить ' + rows.length + ' выделенных строк и записать ID найденных встреч в примечания?\n' +
+      'Проверить ' + rows.length + ' строк (' +
+      (scope==='all'?'весь активный лист':'выделенные строки') +
+      ') и записать ID найденных встреч в примечания?\n' +
       'Сами ссылки и созданные встречи НЕ изменяются.')) return;
     const meetings = mtsRoomsListAll_('eventsessions/endless');
     const index = mtsBulkMeetingIndex_(meetings);
@@ -152,10 +167,27 @@ function mtsBulkBindSelected() {
     const stats = {'Привязано':0,'Обновлено':0,'Уже привязано':0,'Не найдено':0,'Пропущено':0};
     const issues = [];
     const seenSessions = new Map();
+    const props = PropertiesService.getScriptProperties();
+    const book = SpreadsheetApp.getActiveSpreadsheet();
+    const cursorKey = 'MTS_BULK_BIND_CURSOR_' + book.getId() + '_' + sh.getSheetId() + '_' + scope;
+    const fingerprint = Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256, rows.join(',')));
+    let next = 0;
     const started = Date.now();
     mtsBulkLock_(() => {
-      for (const row of rows.slice(0, MTS_BULK.maxMatch)) {
-        if (Date.now()-started > MTS_BULK.maxRunMs) break;
+      try {
+        const saved = JSON.parse(props.getProperty(cursorKey) || 'null');
+        if (saved && saved.fingerprint === fingerprint &&
+            Number.isInteger(saved.next) && saved.next >= 0 && saved.next < rows.length) {
+          next = saved.next;
+        }
+      } catch (_) { /* Invalid cursor means a fresh pass. */ }
+      const start = next;
+      for (let i = start; i < rows.length; i++) {
+        if (i-start >= MTS_BULK.maxMatch ||
+            Date.now()-started > MTS_BULK.maxRunMs-20000) break;
+        const row = rows[i];
+        next = i+1;
         const cell = sh.getRange(row, map['ссылка'][0]);
         const link = cell.getDisplayValue().trim();
         if (!link) { stats['Пропущено']++; continue; }
@@ -237,26 +269,35 @@ function mtsBulkBindSelected() {
         seenSessions.set(String(found.id), row);
         stats['Привязано']++;
       }
+      if (next < rows.length) {
+        props.setProperty(cursorKey, JSON.stringify({fingerprint,next}));
+      } else {
+        props.deleteProperty(cursorKey);
+      }
     });
-    if (rows.length > MTS_BULK.maxMatch) {
-      issues.push('За запуск проверяются первые ' + MTS_BULK.maxMatch + ' строк; выделите остальные.');
+    if (next < rows.length) {
+      issues.push('Обработано строк: '+next+' из '+rows.length+
+        '. Повторите ту же команду — продолжим с сохранённой позиции.');
     }
     mtsBulkReport_('Привязка ссылок', stats, issues);
   } catch(e) { mtsBulkError_(e); }
 }
 
 /** Массовое создание: использует существующую осторожную функцию создания. */
-function mtsBulkCreateSelected() {
+function mtsBulkCreateSelected() { return mtsBulkCreate_('selected'); }
+function mtsBulkCreateAll() { return mtsBulkCreate_('all'); }
+function mtsBulkCreate_(scope) {
   try {
-    const {sh, map, rows} = mtsBulkSource_();
+    const {sh, map, rows} = mtsBulkSource_(scope);
     const needed = rows.filter(row => {
       const d = mtsRoomsRow_(sh,row,map);
       return d.title && !d.link;
     });
-    if (!needed.length) { mtsBulkUi_('Создание','Нет выделенных строк без ссылки.'); return; }
+    if (!needed.length) { mtsBulkUi_('Создание','В выбранной области нет строк без ссылки.'); return; }
     if (!mtsBulkConfirm_('Создание встреч',
       'Будет создано ДО ' + Math.min(MTS_BULK.maxCreate, needed.length) +
-      ' новых встреч только в выделенных строках без ссылки.\n' +
+      ' новых встреч только в строках без ссылки (' +
+      (scope==='all'?'весь активный лист':'выделенные строки') + ').\n' +
       'Неполные адреса преподавателей будут пропущены.\nПродолжить?')) return;
     const stats = {'Создано':0, 'Уже со ссылкой': rows.length-needed.length};
     const errors = [];
@@ -265,17 +306,16 @@ function mtsBulkCreateSelected() {
       for (const col of MTS_ROOMS.outputColumns) {
         if (!map[col].length) throw new Error('Отсутствует столбец «' + col + '».');
       }
-      const snapshot = mtsRoomsSnapshot_();
+      const snapshot = mtsRoomsSnapshot_({allowNew:true});
       for (const row of needed) {
         if (stats['Создано'] >= MTS_BULK.maxCreate || Date.now()-started > MTS_BULK.maxRunMs) break;
         const d = mtsRoomsRow_(sh,row,map);
         if (d.link || !d.title) continue;
         const linkCell = sh.getRange(row,map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r => (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
-        if (!room) { errors.push('Строка ' + row + ': нет свободной комнаты или владельца.'); break; }
+        let room;
+        try{room=mtsRoomsChooseOwner_(snapshot,d,state);}
+        catch(e){errors.push(String(e.message||e));break;}
         try {
           const isNew = mtsRoomsCreateRow_(sh, d, map, room, state);
           if (isNew) snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id)) || 0)+1);
@@ -284,17 +324,33 @@ function mtsBulkCreateSelected() {
       }
     });
     if (needed.length > stats['Создано']) errors.push('Осталось: ' + (needed.length-stats['Создано']) + '. Повторный запуск пропустит готовые ссылки.');
-    mtsBulkReport_('Создание выделенных встреч', stats, errors);
+    mtsBulkReport_('Создание встреч', stats, errors);
   } catch(e) { mtsBulkError_(e); }
 }
 
-/** Получаем записи только нужных ID, группируя по владельцу для экономии API. */
-function mtsBulkDiscoverSelected() {
+/** Stable selection identity: resuming a different set of rows must never skip data. */
+function mtsBulkDiscoverFingerprint_(sh, candidates, scope) {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const data = book.getId() + '/' + sh.getSheetId() + '/' + scope + '/' +
+    candidates.map(item => item.d.row + ':' + item.state.sessionId + ':' +
+      item.state.ownerId + ':' + item.from).join('|');
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, data);
+  return Utilities.base64EncodeWebSafe(digest);
+}
+
+/**
+ * Manual discovery for all requested rows. There is no row-count ceiling.
+ * MTS API is queried once per owner; a time-bounded run resumes from the
+ * next owner on the same selection. recordId deduplication makes retries safe.
+ */
+function mtsBulkDiscoverSelected() { return mtsBulkDiscover_('selected'); }
+function mtsBulkDiscoverAll() { return mtsBulkDiscover_('all'); }
+function mtsBulkDiscover_(scope) {
   try {
-    const {sh,map,rows} = mtsBulkSource_();
+    const {sh,map,rows} = mtsBulkSource_(scope);
     const candidates = [];
     const errors = [];
-    for (const row of rows.slice(0,MTS_BULK.maxDiscover)) {
+    for (const row of rows) {
       const d = mtsRoomsRow_(sh,row,map);
       if (!d.link) continue;
       const state = mtsRoomsReadState_(sh.getRange(row,map['ссылка'][0]));
@@ -304,7 +360,13 @@ function mtsBulkDiscoverSelected() {
       }
       candidates.push({d, state, from:mtsRecFromDate_(sh,row,map)});
     }
-    if (!candidates.length) { mtsBulkReport_('Поиск записей',{'Добавлено':0},errors); return; }
+    if (!candidates.length) {
+      mtsBulkReport_('Поиск записей',{
+        [scope==='all'?'Всего строк в листе':'Выделено строк']:rows.length,
+        'Встреч с проверенным ID':0
+      },errors);
+      return;
+    }
     const groups = new Map();
     candidates.forEach(item => {
       const key=String(item.state.ownerId);
@@ -313,56 +375,98 @@ function mtsBulkDiscoverSelected() {
       if (item.from < group.from) group.from=item.from;
       group.items.push(item);
     });
-    if (!mtsBulkConfirm_('Массовый поиск записей',
-      'Проверить '+candidates.length+' встреч ('+groups.size+' владельцев) и добавить новые записи в журнал?\n' +
+    const owners=[...groups.entries()];
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    const cursorKey='MTS_BULK_DISCOVER_CURSOR_'+book.getId()+'_'+sh.getSheetId()+'_'+scope;
+    const fingerprint=mtsBulkDiscoverFingerprint_(sh,candidates,scope);
+    const props=PropertiesService.getScriptProperties();
+    let progress={fingerprint,next:0,done:0};
+    try {
+      const saved=JSON.parse(props.getProperty(cursorKey)||'null');
+      if (saved && saved.fingerprint===fingerprint &&
+          Number.isInteger(saved.next) && saved.next>=0 && saved.next<owners.length &&
+          Number.isInteger(saved.done) && saved.done>=0) progress=saved;
+    } catch (_) { /* Stale/invalid progress starts from the first owner. */ }
+    if (!mtsBulkConfirm_('Поиск записей',
+      (scope==='all'?'Всего строк в листе: ':'Выделено строк: ')+rows.length+
+      '. Подтверждено встреч: '+candidates.length+
+      ' ('+owners.length+' владельцев).\n' +
+      (progress.next ? 'Продолжить с владельца '+(progress.next+1)+' из '+owners.length+
+        ', уже просмотрено встреч: '+progress.done+'.\n' : '')+
+      'Поиск будет продолжаться порциями до конца выделения. Новые записи попадут в «МТС Записи».\n' +
       'Записи не конвертируются и не удаляются.')) return;
     const dest=mtsRecSheet_();
-    const existing=mtsRecExistingIds_(dest);
-    const stats={'Проверено встреч':0,'Найдено записей':0,'Добавлено в журнал':0};
+    const stats={[scope==='all'?'Всего строк в листе':'Выделено строк']:rows.length,
+      'Встреч с проверенным ID':candidates.length,
+      'Проверено встреч за запуск':0,'Найдено записей':0,'Добавлено в журнал':0};
     const began=Date.now();
     mtsBulkLock_(() => {
-      for (const [ownerId,group] of groups) {
-        if (Date.now()-began > MTS_BULK.maxRunMs) {errors.push('Лимит времени; повторите поиск.');break;}
-        let records;
-        try { records=mtsRecAllRecords_(group.from,ownerId); }
-        catch(e) {errors.push('Владелец '+ownerId+': '+String(e.message||e));continue;}
-        const bySession=new Map();
-        group.items.forEach(item => {
-          const id=String(item.state.sessionId);
-          if (!bySession.has(id)) bySession.set(id,[]);
-          bySession.get(id).push(item);
-        });
-        stats['Проверено встреч']+=group.items.length;
-        for (const record of records) {
-          if (record.id == null || !record.eventSession || record.eventSession.id == null) continue;
-          const matching=bySession.get(String(record.eventSession.id));
-          if (!matching) continue;
-          stats['Найдено записей']++;
-          if (existing.has(String(record.id))) continue;
-          const {d,state}=matching[0];
-          mtsRecAppend_(dest,{
-            'Дисциплина':d.title, 'Аккаунт':state.ownerEmail||d.account,
-            'ID сессии':String(state.sessionId),'ID записи':String(record.id),
-            'Дата записи':String(record.createAt||record.createdAt||''),
-            'Название записи':String(record.name||d.title),
-            'Статус конвертации':'Найдена, не конвертирована',
-            'Комментарий':record.link?'Онлайн-запись: '+record.link:''
+      // Re-read progress and existing record IDs under the lock to avoid duplicate
+      // appends when two people launch the same batch at nearly the same time.
+      progress={fingerprint,next:0,done:0};
+      try {
+        const latest=JSON.parse(props.getProperty(cursorKey)||'null');
+        if (latest && latest.fingerprint===fingerprint &&
+            Number.isInteger(latest.next) && latest.next>=0 && latest.next<owners.length &&
+            Number.isInteger(latest.done) && latest.done>=0) progress=latest;
+      } catch (_) { /* Begin a new pass. */ }
+      const existing=mtsRecExistingIds_(dest);
+      for (let i=progress.next;i<owners.length;i++) {
+        // Leave time to persist the cursor and show a result before Apps Script times out.
+        if (Date.now()-began > MTS_BULK.maxRunMs-20000) break;
+        const [ownerId,group]=owners[i];
+        try {
+          const records=mtsRecAllRecords_(group.from,ownerId);
+          const bySession=new Map();
+          group.items.forEach(item => {
+            const id=String(item.state.sessionId);
+            if (!bySession.has(id)) bySession.set(id,[]);
+            bySession.get(id).push(item);
           });
-          existing.add(String(record.id)); stats['Добавлено в журнал']++;
+          stats['Проверено встреч за запуск']+=group.items.length;
+          for (const record of records) {
+            if (record.id == null || !record.eventSession || record.eventSession.id == null) continue;
+            const matching=bySession.get(String(record.eventSession.id));
+            if (!matching) continue;
+            stats['Найдено записей']++;
+            if (existing.has(String(record.id))) continue;
+            const {d,state}=matching[0];
+            mtsRecAppend_(dest,{
+              'Дисциплина':d.title, 'Аккаунт':state.ownerEmail||d.account,
+              'ID сессии':String(state.sessionId),'ID записи':String(record.id),
+              'Дата записи':String(record.createAt||record.createdAt||''),
+              'Название записи':String(record.name||d.title),
+              'Статус конвертации':'Найдена, не конвертирована',
+              'Комментарий':record.link?'Онлайн-запись: '+record.link:''
+            });
+            existing.add(String(record.id)); stats['Добавлено в журнал']++;
+          }
+        } catch(e) {
+          errors.push('Владелец '+ownerId+': '+String(e.message||e));
         }
+        // Advance only after the entire owner group has been attempted.
+        progress.next=i+1;
+        progress.done+=group.items.length;
+        props.setProperty(cursorKey,JSON.stringify(progress));
       }
+      if (progress.next>=owners.length) props.deleteProperty(cursorKey);
     });
-    if (rows.length > MTS_BULK.maxDiscover) errors.push('Обработаны первые '+MTS_BULK.maxDiscover+' выбранных строк, выделите остальные.');
+    stats['Обработано встреч всего']=progress.done+' из '+candidates.length;
+    if (progress.next<owners.length) {
+      errors.push('Лимит времени: осталось владельцев '+(owners.length-progress.next)+
+        '. Повторите эту команду с тем же выделением — поиск продолжится с сохранённой позиции.');
+    }
     mtsBulkReport_('Поиск записей',stats,errors);
   } catch(e) { mtsBulkError_(e); }
 }
 
 /** На листе дисциплин применяет выборку по ID сессий; в журнале — по строкам. */
-function mtsBulkRecordingRows_() {
+function mtsBulkRecordingRows_(scope) {
   const current=SpreadsheetApp.getActiveSheet();
   const target=mtsRecSheet_();
-  if (current.getName() === MTS_REC.sheetName) return {sh:target,rows:mtsBulkRows_(target), issues:[]};
-  const selection=mtsBulkSelectedSessions_();
+  if (current.getName() === MTS_REC.sheetName)
+    return {sh:target,rows:mtsBulkRows_(target,scope), issues:[]};
+  const selection=mtsBulkSelectedSessions_(scope);
   const sessionCol=mtsRecColumns_(target)[mtsRoomsNormalize_('ID сессии')];
   const all=target.getLastRow()>1
     ?target.getRange(2,sessionCol,target.getLastRow()-1,1).getDisplayValues():[];
@@ -395,9 +499,11 @@ function mtsBulkRemoteConversions_(selected, owners) {
   return {conversions,busy};
 }
 
-function mtsBulkConvertSelected() {
+function mtsBulkConvertSelected() { return mtsBulkConvert_('selected'); }
+function mtsBulkConvertAll() { return mtsBulkConvert_('all'); }
+function mtsBulkConvert_(scope) {
   try {
-    const selected=mtsBulkRecordingRows_();
+    const selected=mtsBulkRecordingRows_(scope);
     const stats={'Новых запусков':0, 'Пропущено':0};
     const issues=[...selected.issues];
     if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues);return;}
@@ -466,9 +572,11 @@ function mtsBulkConvertSelected() {
   } catch(e) {mtsBulkError_(e);}
 }
 
-function mtsBulkCheckSelected() {
+function mtsBulkCheckSelected() { return mtsBulkCheck_('selected'); }
+function mtsBulkCheckAll() { return mtsBulkCheck_('all'); }
+function mtsBulkCheck_(scope) {
   try {
-    const selected=mtsBulkRecordingRows_();
+    const selected=mtsBulkRecordingRows_(scope);
     const stats={'Проверено':0,'Готовых MP4':0};
     const issues=[...selected.issues];
     const began=Date.now();
@@ -485,9 +593,11 @@ function mtsBulkCheckSelected() {
   } catch(e) {mtsBulkError_(e);}
 }
 
-function mtsBulkUploadSelected() {
+function mtsBulkUploadSelected() { return mtsBulkUpload_('selected'); }
+function mtsBulkUploadAll() { return mtsBulkUpload_('all'); }
+function mtsBulkUpload_(scope) {
   try {
-    const selected=mtsBulkRecordingRows_();
+    const selected=mtsBulkRecordingRows_(scope);
     const stats={'Отправлено на Диск':0,'Пропущено':0};
     const issues=[...selected.issues];
     if(!selected.rows.length){mtsBulkReport_('Яндекс Диск',stats,issues);return;}
@@ -514,9 +624,11 @@ function mtsBulkUploadSelected() {
   } catch(e) {mtsBulkError_(e);}
 }
 
-function mtsBulkCheckYandexSelected() {
+function mtsBulkCheckYandexSelected() { return mtsBulkCheckYandex_('selected'); }
+function mtsBulkCheckYandexAll() { return mtsBulkCheckYandex_('all'); }
+function mtsBulkCheckYandex_(scope) {
   try {
-    const selected=mtsBulkRecordingRows_();
+    const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
     const stats={'Проверено':0,'Загружено':0};
     const issues=[...selected.issues];

@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
+const crypto=require('node:crypto');
 
 const bulkSource=fs.readFileSync(path.resolve(__dirname,'../src/BulkOperations.js'),'utf8');
 
@@ -61,7 +62,7 @@ function runBind({
   count=1, account='room270@university.edu', memberEmail=account, membersError=false,
   oldState=null, linkForRow=null
 }={}) {
-  const rows=new Map(), calls=[], reports=[], errors=[];
+  const rows=new Map(), calls=[], reports=[], errors=[], properties=new Map();
   for(let i=0;i<count;i++) {
     const id=60000+i, eventId=50000+i;
     const link=linkForRow ? linkForRow(i) :
@@ -74,6 +75,7 @@ function runBind({
   );
   const sh={
     getName:()=> 'Дисциплины',
+    getSheetId:()=>7,
     getRange:(row,col)=>{
       assert.equal(col,2);
       const cell=rows.get(row);
@@ -87,12 +89,23 @@ function runBind({
   const ctx=basicContext({
     SpreadsheetApp:{
       getActiveSheet:()=>sh,
+      getActiveSpreadsheet:()=>({getId:()=> 'test-spreadsheet'}),
       getActiveRangeList:()=>({getRanges:()=>[{getRow:()=>2,getLastRow:()=>count+1}]}),
       getUi:()=>ui
     },
     MTS_REC:{sheetName:'МТС Записи'},
     MTS_BULK:null,
-    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
+    PropertiesService:{getScriptProperties:()=>({
+      getProperty:key=>properties.get(key)||null,
+      setProperty:(key,value)=>properties.set(key,value),
+      deleteProperty:key=>properties.delete(key)
+    })},
+    Utilities:{
+      DigestAlgorithm:{SHA_256:'SHA_256'},
+      computeDigest:(_algorithm,value)=>[...crypto.createHash('sha256').update(value).digest()],
+      base64EncodeWebSafe:bytes=>Buffer.from(bytes).toString('base64url')
+    },
     mtsRoomsHeaderMap_:()=>({'дисциплина':[1],'ссылка':[2]}),
     mtsRoomsRow_:(_sh,row)=>({
       title:'Дисциплина '+row,account,

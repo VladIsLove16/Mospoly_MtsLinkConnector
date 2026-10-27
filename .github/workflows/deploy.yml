@@ -1,22 +1,20 @@
-name: Deploy Apps Script (guarded)
+name: Deploy Apps Script (manual production release)
 
+# Production MUST NOT deploy on push/merge. Check, release and rollback are
+# separate explicit operations, bound to an exact SHA on main's history.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = read-only backup; publish = replace live code (requires opt-in)'
+        description: 'check = backup only; publish = current main; rollback = older commit from main history'
         required: true
         type: choice
-        options:
-          - check
-          - publish
+        options: [check, publish, rollback]
         default: check
-  push:
-    branches:
-      - main
-    paths:
-      - 'src/**'
-      - 'ops/production-release-request.md'
+      approved_sha:
+        description: 'For publish/rollback: paste the exact 40-character tested Git commit SHA'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -26,49 +24,85 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  clasp:
-    if: github.event_name == 'workflow_dispatch' || vars.CLASP_AUTO_DEPLOY == 'true' || (github.event_name == 'push' && github.event.head_commit.message == 'RELEASE_MTS_LINK_2026_10_24')
+  production:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    environment: production
+    timeout-minutes: 25
     steps:
-      - name: Checkout reviewed repository source
+      - name: Check out verified main, including rollback history
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Verify target and test local source
+      - name: Resolve and verify exact permitted revision
+        id: release
         shell: bash
         env:
-          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+          MODE: ${{ inputs.mode }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          DEPLOY_ENABLED: ${{ vars.CLASP_DEPLOY_ENABLED }}
         run: |
           set -euo pipefail
-          test -n "$SCRIPT_ID" || { echo "::error::CLASP_SCRIPT_ID secret is missing"; exit 1; }
-          test "$SCRIPT_ID" = "1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc" || {
-            echo "::error::Unexpected Apps Script ID"; exit 1;
-          }
-          test -s src/appsscript.json
-          find src -maxdepth 1 -type f \( -name '*.js' -o -name '*.gs' \) | grep -q . || {
-            echo "::error::No Apps Script source files found"; exit 1;
-          }
+          test "$GITHUB_REF" = 'refs/heads/main'
+          sha="$(git rev-parse HEAD)"
+          case "$MODE" in
+            check) ;;
+            publish)
+              test "$DEPLOY_ENABLED" = 'true' || { echo '::error::CLASP_DEPLOY_ENABLED is not true'; exit 1; }
+              test "$APPROVED_SHA" = "$sha" || { echo '::error::Expected exact main commit SHA'; exit 1; }
+              ;;
+            rollback)
+              test "$DEPLOY_ENABLED" = 'true' || { echo '::error::CLASP_DEPLOY_ENABLED is not true'; exit 1; }
+              [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo '::error::Supply exact rollback commit SHA'; exit 1; }
+              git cat-file -e "$APPROVED_SHA^{commit}"
+              git merge-base --is-ancestor "$APPROVED_SHA" "$sha" || {
+                echo '::error::Rollback commit must be an ancestor of main'; exit 1;
+              }
+              test "$APPROVED_SHA" != "$sha" || { echo '::error::Rollback target is already main'; exit 1; }
+              sha="$APPROVED_SHA"
+              ;;
+            *) echo '::error::Unsupported release operation'; exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release operation: $MODE, revision: $sha"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Syntax and regression checks
+      - name: Test the current main revision
         shell: bash
         run: |
           set -euo pipefail
-          node -e 'const f=require("fs"),p=require("path");for(const x of f.readdirSync("src"))if(/\.(js|gs)$/.test(x))new Function(f.readFileSync(p.join("src",x),"utf8"));JSON.parse(f.readFileSync("src/appsscript.json","utf8"));console.log("Source syntax and manifest: OK")'
-          if test -f tests/safety.test.cjs; then node --test tests/safety.test.cjs; fi
+          test -s src/appsscript.json
+          node -e 'const f=require("fs"),p=require("path");JSON.parse(f.readFileSync("src/appsscript.json","utf8"));for(const x of f.readdirSync("src"))if(/\.(js|gs)$/.test(x))new Function(f.readFileSync(p.join("src",x),"utf8"))'
+          node --test tests/*.test.cjs
 
-      - name: Prepare clasp authorization
+      - name: Select archived source for rollback if requested
+        if: inputs.mode == 'rollback'
         shell: bash
         env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+          TARGET_SHA: ${{ steps.release.outputs.sha }}
         run: |
           set -euo pipefail
-          test -n "$CLASPRC_JSON" || { echo "::error::Missing CLASPRC_JSON secret"; exit 1; }
+          cp scripts/stamp-build.mjs "$RUNNER_TEMP/trusted-stamp-build.mjs"
+          git switch --detach "$TARGET_SHA"
+          test -s src/appsscript.json
+          node -e 'const f=require("fs"),p=require("path");JSON.parse(f.readFileSync("src/appsscript.json","utf8"));for(const x of f.readdirSync("src"))if(/\.(js|gs)$/.test(x))new Function(f.readFileSync(p.join("src",x),"utf8"))'
+
+      - name: Verify production project and Google authorization
+        shell: bash
+        env:
+          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          set -euo pipefail
+          test "$SCRIPT_ID" = '1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc' || {
+            echo '::error::Unexpected production Apps Script ID'; exit 1;
+          }
+          test -n "$CLASPRC_JSON" || { echo '::error::Missing CLASPRC_JSON'; exit 1; }
           node -e 'JSON.parse(process.env.CLASPRC_JSON)'
           printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
           chmod 600 "$HOME/.clasprc.json"
@@ -78,61 +112,59 @@ jobs:
       - name: Install clasp
         run: npm install -g @google/clasp
 
-      - name: Read-only snapshot of current live Apps Script
+      - name: Download current production source before any publication
         shell: bash
         env:
           SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
         run: |
           set -euo pipefail
-          backup_dir="$RUNNER_TEMP/apps-script-before-deploy"
+          backup_dir="$RUNNER_TEMP/live-apps-script-before-deploy"
           mkdir -p "$backup_dir"
           (
             cd "$backup_dir"
             clasp clone-script "$SCRIPT_ID" --rootDir src
             test -s src/appsscript.json
-            find src -maxdepth 1 -type f \( -name '*.js' -o -name '*.gs' \) | grep -q . || exit 1
           )
-          echo "Verified snapshot of existing Apps Script; publication has not started."
+          echo 'A read-only production backup was created.'
 
-      - name: Save live backup artifact before any publication
+      - name: Preserve production backup before release or rollback
         uses: actions/upload-artifact@v4
         with:
           name: live-apps-script-before-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/apps-script-before-deploy/src/
+          path: ${{ runner.temp }}/live-apps-script-before-deploy/src/
           if-no-files-found: error
           retention-days: 30
 
-      - name: Inspect source files to be uploaded (read only)
-        shell: bash
-        run: clasp show-file-status
-
-      - name: Require explicit permission for live publication
-        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish') || github.event_name == 'push'
+      - name: Stamp exact revision and publish approved production source
+        if: inputs.mode == 'publish' || inputs.mode == 'rollback'
         shell: bash
         env:
-          DEPLOY_ENABLED: ${{ vars.CLASP_DEPLOY_ENABLED }}
-          AUTO_DEPLOY: ${{ vars.CLASP_AUTO_DEPLOY }}
+          TARGET_SHA: ${{ steps.release.outputs.sha }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/main" || { echo "::error::Only main can publish"; exit 1; }
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "${{ github.event.head_commit.message }}" == "RELEASE_MTS_LINK_2026_10_24" ]]; then
-            test -f ops/production-release-request.md
-            grep -Fxq 'release: MTS_LINK_2026_10_24' ops/production-release-request.md
-            grep -Fxq 'approved-base: 53472307c35a2e278440d3564c57863255965466' ops/production-release-request.md
-            echo "Single production release authorised by explicit user request, after backup."
+          if test -f "$RUNNER_TEMP/trusted-stamp-build.mjs"; then
+            node "$RUNNER_TEMP/trusted-stamp-build.mjs" production "$TARGET_SHA" src/BuildInfo.generated.js
           else
-            test "$DEPLOY_ENABLED" = "true" || { echo "::error::Set CLASP_DEPLOY_ENABLED=true before manual publication"; exit 1; }
-            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-              test "$AUTO_DEPLOY" = "true" || exit 1
-            fi
+            node scripts/stamp-build.mjs production "$TARGET_SHA" src/BuildInfo.generated.js
           fi
+          clasp push --force
 
-      - name: Publish reviewed source to existing Apps Script
-        if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish') || github.event_name == 'push'
+      - name: Read back deployed production revision
+        if: inputs.mode == 'publish' || inputs.mode == 'rollback'
         shell: bash
-        run: clasp push --force
+        env:
+          TARGET_SHA: ${{ steps.release.outputs.sha }}
+          SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
+        run: |
+          set -euo pipefail
+          verified="$RUNNER_TEMP/live-apps-script-after-deploy"
+          mkdir -p "$verified"
+          (cd "$verified" && clasp clone-script "$SCRIPT_ID" --rootDir src)
+          test -s "$verified/src/appsscript.json"
+          grep -Fq -- "$TARGET_SHA" "$verified/src/BuildInfo.generated.js"
+          echo 'Deployed production source contains the approved Git commit marker.'
 
-      - name: Remove temporary OAuth files
+      - name: Remove temporary Google authentication
         if: always()
         shell: bash
         run: rm -f "$HOME/.clasprc.json" .clasp.json

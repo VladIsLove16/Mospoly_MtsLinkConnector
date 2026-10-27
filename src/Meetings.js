@@ -56,19 +56,13 @@ function mtsRoomsCheckCapacity() {
     const lines = snapshot.rooms.map(r => {
       const count = snapshot.counts.get(String(r.id)) || 0;
       const free = Math.max(0, MTS_ROOMS.standardLimit - count);
-      return 'Комната ' + r.number + ': ' + count + '/' +
+      return (r.number?'Комната '+r.number:r.email) + ': ' + count + '/' +
         MTS_ROOMS.standardLimit + ', свободно ' + free + ' — ' + r.email;
     });
-    const missing = [];
-    const present = new Set(snapshot.rooms.map(r => r.number));
-    for (let n = MTS_ROOMS.firstRoom; n <= MTS_ROOMS.lastRoom; n++) {
-      if (!present.has(n)) missing.push(n);
-    }
     const capacity = snapshot.rooms.reduce((sum, r) => sum +
       Math.max(0, MTS_ROOMS.standardLimit - (snapshot.counts.get(String(r.id)) || 0)), 0);
-    const text = 'Найдено комнат: ' + snapshot.rooms.length +
+    const text = 'Разрешено аккаунтов на листе «МТС Аккаунты»: ' + snapshot.rooms.length +
       '\nСвободных мест по стандартному лимиту: ' + capacity +
-      '\nНе найдено комнат: ' + (missing.length ? missing.join(', ') : 'нет') +
       '\n\n' + (lines.join('\n') || 'Нет подходящих комнат');
     // alert имеет ограниченную удобочитаемость; всё выведено также в журнал.
     console.log(text);
@@ -135,16 +129,15 @@ function mtsRoomsRun_(maxCount) {
     const reply = ui.alert('Подтвердите создание',
       'Будет обработано до ' + selected.length + ' строк, начиная с ' + startRow + '.\n' +
       'Кандидаты: ' + selected.map(d => d.row + ': ' + d.title).join('\n').slice(0, 2500) +
-      '\n\nВладельцы: Комната 270–350, сначала комнаты с меньшим номером.\n' +
+      '\n\nВладельцы выбираются только из «МТС Аккаунты» с «Использовать» = Да.\n' +
       'При ошибке пакет остановится. Продолжить?',
       ui.ButtonSet.YES_NO);
     if (reply !== ui.Button.YES) return;
 
-    lock = LockService.getDocumentLock() || LockService.getScriptLock();
+    lock = LockService.getScriptLock();
     if (!lock.tryLock(30000)) throw new Error('Другой запуск ещё работает с этой таблицей.');
 
-    const snapshot = mtsRoomsSnapshot_(); // если здесь 403 — не создаём ничего
-    if (!snapshot.rooms.length) throw new Error('Не найдено ни одной комнаты 270–350.');
+    const snapshot = mtsRoomsSnapshot_({allowNew:true}); // если 403 — ничего не создаём
 
     const startedAt = Date.now();
     let completed = 0;
@@ -159,10 +152,7 @@ function mtsRoomsRun_(maxCount) {
         if (mtsRoomsCell_(sh, d.row, map['ссылка'][0])) continue;
         const linkCell = sh.getRange(d.row, map['ссылка'][0]);
         const state = mtsRoomsReadState_(linkCell);
-        const room = state && state.ownerId
-          ? snapshot.rooms.find(r => String(r.id) === String(state.ownerId))
-          : snapshot.rooms.find(r =>
-              (snapshot.counts.get(String(r.id)) || 0) < MTS_ROOMS.standardLimit);
+        const room = mtsRoomsChooseOwner_(snapshot, d, state);
         if (!room) {
           failure = state
             ? 'Владелец незавершённой встречи в строке ' + d.row +
@@ -260,11 +250,8 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   // Этап 3: добавить/обновить роль администратора и проверить результат.
   mtsRoomsEnsureAdmins_(s.sessionId, d.emails);
 
-  // Настройки просмотра онлайн-записи по общей ссылке.
-  // Расшифровки регулируются отдельно; этот API-параметр их не открывает.
-  mtsRoomsApi_('put', 'eventsessions/' + encodeURIComponent(s.sessionId) + '/records',
-    {isViewable:'true', viewAccess:'all'});
-  s.recordAccessApplied = true;
+  // Записи настраиваются отдельно ПОСЛЕ их появления.
+  // Создание постоянной встречи не обращается к API /records.
   s.teacherEmails = d.teacherEmails.slice();
   s.managerEmails = d.managerEmails.slice();
   s.description = d.description;
@@ -343,21 +330,42 @@ function mtsRoomsEnsureAdmins_(sessionId, emails) {
 }
 
 // ===== Сотрудники и места =====
-function mtsRoomsSnapshot_() {
+function mtsRoomsSnapshot_(options) {
+  options=options||{};
+  const master=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const allowNew=options.allowNew===true&&!!master&&master!=='МТС Тест';
+  if(allowNew)mtsAccountsEnsureSheet_();
   const members = mtsRoomsListAll_('organization/members');
-  const rooms = mtsRoomsFindMembers_(members);
+  // Selection is determined exclusively by the visible account register.
+  // A copied test workbook cannot create meetings with an unlisted owner.
+  const rooms=mtsAccountsSelected_(members,allowNew);
   const meetings = mtsRoomsListAll_('eventsessions/endless');
-  const counts = new Map();
-  for (const m of meetings) {
-    const owner = m.createdByUser && m.createdByUser.id;
-    if (owner == null) {
-      throw new Error('API вернул постоянную встречу без createdByUser.id. ' +
-        'Невозможно надёжно проверить лимиты.');
-    }
-    const key = String(owner);
-    counts.set(key, (counts.get(key) || 0) + 1);
+  const counts=mtsAccountsCount_(meetings);
+  return { rooms, counts, total: meetings.length, members, allowNew };
+}
+
+/** Account is optional. When filled, it is a required owner, not just a note. */
+function mtsRoomsChooseOwner_(snapshot,d,state){
+  const requested=mtsRoomsNormalize_(d.account);
+  const matches=requested?snapshot.rooms.filter(r=>
+    mtsRoomsNormalize_(r.email)===requested||
+    (Array.isArray(r.labels)&&r.labels.includes(requested))||
+    (r.number!=null&&
+      (requested==='комната '+r.number||requested==='комната №'+r.number))):snapshot.rooms;
+  if(requested&&matches.length!==1)
+    throw Error('Строка '+d.row+': аккаунт «'+d.account+
+      '» не найден однозначно среди разрешённых. Укажите точный email, название из API или «Комната 270».');
+  let room=state&&state.ownerId
+    ?matches.find(r=>String(r.id)===String(state.ownerId))
+    :matches.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
+  if(!room&&!requested&&!state&&snapshot.allowNew){
+    // The account pool is expanded only when the current allowed pool has no capacity.
+    room=mtsAccountsAppendFirstFree_(snapshot.members,snapshot.counts);
+    if(room)snapshot.rooms.push(room);
   }
-  return { rooms, counts, total: meetings.length };
+  if(!room)throw Error('Строка '+d.row+': нет свободного разрешённого аккаунта'+
+    (state?' либо сохранённый владелец не совпадает с указанным.':'.'));
+  return room;
 }
 
 function mtsRoomsFindMembers_(members) {
