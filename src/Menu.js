@@ -17,6 +17,9 @@ function onOpen() {
     .addItem('Переназначить владельца — выделенные строки', 'mtsTransferOwnerSelected')
     .addItem('Переназначить владельца — весь лист', 'mtsTransferOwnerAll')
     .addSeparator()
+    .addItem('Удалить — выделенные строки', 'mtsDeleteSelected')
+    .addItem('Удалить — весь лист', 'mtsDeleteAll')
+    .addSeparator()
     .addItem('Проверить свободные комнаты', 'mtsRoomsCheckCapacity');
 
   const recordings = ui.createMenu('Записи')
