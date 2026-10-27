@@ -1,5 +1,5 @@
 /**
- * Move existing permanent meetings between organisation members.
+ * Move permanent meetings away from accounts explicitly marked "Нет".
  * Does not create meetings, access records, or change links in the sheet.
  * The authoritative source is the organisation API, never a title match.
  */
@@ -7,12 +7,26 @@ const MTS_OWNER_TRANSFER=Object.freeze({maxBatch:10,verifyAttempts:3});
 
 function mtsTransferEmail_(value){return String(value||'').trim().toLowerCase();}
 
+/** Only explicit "Нет" is a source; a blank flag must not authorize a move. */
+function mtsTransferDisabledSources_(members){
+  const {rows}=mtsAccountsRead_();
+  const disabled=rows.filter(r=>['нет','false','0'].includes(
+    mtsRoomsNormalize_(r.raw[3])));
+  if(!disabled.length)throw Error('На листе «МТС Аккаунты» нет аккаунтов с «Использовать» = Нет.');
+  const {byEmail}=mtsAccountsMembers_(members),sources=new Map();
+  for(const r of disabled){
+    const email=mtsTransferEmail_(r.email),member=byEmail.get(email);
+    if(!email||!r.id||!member||String(member.id)!==String(r.id))
+      throw Error('Аккаунт в строке '+r.row+' листа «МТС Аккаунты» не подтверждён. '+
+        'Укажите email и выполните «Обновить аккаунты из МТС Линк».');
+    sources.set(email,{email,id:String(member.id)});
+  }
+  return sources;
+}
+
 function mtsTransferOwnerPlan_(options){
   const scope=options.scope;
   if(scope!=='selected'&&scope!=='all')throw Error('Неизвестный режим переноса владельца.');
-  const sourceEmail=mtsTransferEmail_(options.sourceEmail);
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sourceEmail))
-    throw Error('Укажите полный email прежнего владельца.');
 
   const sh=mtsMeetingMaster_();
   if(scope==='selected'&&SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())
@@ -24,13 +38,10 @@ function mtsTransferOwnerPlan_(options){
     ?Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
     :mtsBulkRows_(sh,'selected');
   const members=mtsRoomsListAll_('organization/members');
-  const {byEmail}=mtsAccountsMembers_(members);
-  const source=byEmail.get(sourceEmail);
-  if(!source)throw Error('Прежний владелец '+sourceEmail+
-    ' не найден среди сотрудников организации. Перенос между организациями этим API не подтверждён.');
+  const sources=mtsTransferDisabledSources_(members);
   const targets=mtsAccountsSelected_(members,false)
     .filter(m=>m.number!=null&&m.number>=MTS_ROOMS.firstRoom&&
-      m.number<=MTS_ROOMS.lastRoom&&mtsTransferEmail_(m.email)!==sourceEmail)
+      m.number<=MTS_ROOMS.lastRoom)
     .sort((a,b)=>a.number-b.number);
   if(!targets.length)throw Error('Нет разрешённых комнат '+MTS_ROOMS.firstRoom+
     '–'+MTS_ROOMS.lastRoom+' на листе «МТС Аккаунты».');
@@ -52,7 +63,8 @@ function mtsTransferOwnerPlan_(options){
   let skipped=0;
   for(const row of rows){
     const recorded=mtsTransferEmail_(mtsRoomsCell_(sh,row,map['аккаунт'][0]));
-    if(recorded!==sourceEmail){skipped++;continue;}
+    const source=sources.get(recorded);
+    if(!source){skipped++;continue;}
     const cell=sh.getRange(row,map['ссылка'][0]);
     const link=cell.getDisplayValue().trim();
     const matched=mtsBulkMatchMeeting_(link,index);
@@ -72,16 +84,17 @@ function mtsTransferOwnerPlan_(options){
     if((byEvent.get(eventId)||0)!==1){
       issues.push('Строка '+row+': у мероприятия несколько сессий; перенос затронет их все.');continue;
     }
-    if(String(meeting.createdByUser&&meeting.createdByUser.id)!==String(source.id)){
+    if(String(meeting.createdByUser&&meeting.createdByUser.id)!==source.id){
       issues.push('Строка '+row+': API показывает другого владельца.');continue;
     }
     const state=mtsRoomsReadState_(cell);
     if(!state||String(state.sessionId)!==sessionId||
-       String(state.eventId)!==eventId||String(state.ownerId)!==String(source.id)){
+       String(state.eventId)!==eventId||String(state.ownerId)!==source.id){
       issues.push('Строка '+row+': нет корректной привязки ссылки к ID/владельцу. '+
         'Сначала выполните «Привязать существующие».');continue;
     }
-    eligible.push({row,eventId,sessionId,link,apiLink:String(meeting.link||'')});
+    eligible.push({row,sourceEmail:source.email,sourceId:source.id,
+      eventId,sessionId,link,apiLink:String(meeting.link||'')});
   }
   if(issues.length)throw Error('Перенос отменён: есть сомнительные строки.\n'+
     issues.slice(0,12).join('\n')+(issues.length>12?'\nИ ещё '+(issues.length-12)+' ошибок.':''));
@@ -93,7 +106,7 @@ function mtsTransferOwnerPlan_(options){
     candidates.push({...item,target});
     capacity.set(String(target.id),capacity.get(String(target.id))-1);
   }
-  return {scope,sourceEmail,sourceId:String(source.id),
+  return {scope,disabledOwners:sources.size,
     sh,map,eligible:eligible.length,skipped,candidates};
 }
 
@@ -103,10 +116,9 @@ function mtsTransferOwnerApply_(previous){
   const result={moved:0,attempted:0,remaining:0,error:''};
   try{
     // The dialog happens without a lock. Recheck ownership, capacity and IDs after confirmation.
-    const plan=mtsTransferOwnerPlan_({scope:previous.scope,
-      sourceEmail:previous.sourceEmail});
-    if(plan.candidates.map(x=>x.sessionId+':'+x.target.id).join(',')!==
-       previous.candidates.map(x=>x.sessionId+':'+x.target.id).join(','))
+    const plan=mtsTransferOwnerPlan_({scope:previous.scope});
+    if(plan.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(',')!==
+       previous.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(','))
       throw Error('Список встреч изменился после подтверждения. Проверьте его заново.');
     for(const item of plan.candidates){
       result.attempted++;
@@ -151,20 +163,16 @@ function mtsTransferOwnerApply_(previous){
 
 function mtsTransferOwnerPrompt_(scope){
   const ui=SpreadsheetApp.getUi();
-  const old=ui.prompt('Перенос постоянных встреч',
-    'Email ПРЕЖНЕГО владельца (например, ваш личный аккаунт). '+
-    'Будут рассмотрены только строки с этим email в столбце «аккаунт».',
-    ui.ButtonSet.OK_CANCEL);
-  if(old.getSelectedButton()!==ui.Button.OK)return;
   try{
-    const plan=mtsTransferOwnerPlan_({scope,sourceEmail:old.getResponseText()});
+    const plan=mtsTransferOwnerPlan_({scope});
     if(!plan.candidates.length){
-      ui.alert('Встреч для переноса не найдено. Другие строки не менялись.');return;
+      ui.alert('Встреч аккаунтов с «Использовать» = Нет для переноса не найдено. '+
+        'Другие строки не менялись.');return;
     }
-    const list=plan.candidates.map(x=>'Строка '+x.row+': '+x.sessionId+
-      ' → Комната '+x.target.number).join('\n');
+    const list=plan.candidates.map(x=>'Строка '+x.row+': '+x.sourceEmail+
+      ' / '+x.sessionId+' → Комната '+x.target.number).join('\n');
     const answer=ui.alert('Подтвердите перенос владельца',
-      'От: '+plan.sourceEmail+'\n'+
+      'Источники: аккаунты с «Использовать» = Нет ('+plan.disabledOwners+').\n'+
       'Будут перенесены '+plan.candidates.length+' встреч (из '+plan.eligible+
       ' подходящих, не более '+MTS_OWNER_TRANSFER.maxBatch+' за запуск).\n'+list+
       '\n\nЭто изменит владельца в МТС Линк! При несовпадении ссылки '+
