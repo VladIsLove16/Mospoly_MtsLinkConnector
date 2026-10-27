@@ -161,7 +161,7 @@ jobs:
           mkdir -p "$verified"
           (cd "$verified" && clasp clone-script "$SCRIPT_ID" --rootDir src)
           test -s "$verified/src/appsscript.json"
-          rg --fixed-strings --quiet "$TARGET_SHA" "$verified/src"
+          grep -Fq -- "$TARGET_SHA" "$verified/src/BuildInfo.generated.js"
           echo 'Deployed production source contains the approved Git commit marker.'
 
       - name: Remove temporary Google authentication

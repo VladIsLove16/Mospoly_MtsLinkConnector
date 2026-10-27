@@ -114,7 +114,7 @@ jobs:
           mkdir -p "$verified"
           (cd "$verified" && clasp clone-script "$TEST_SCRIPT_ID" --rootDir src)
           test -s "$verified/src/appsscript.json"
-          rg --fixed-strings --quiet "$GITHUB_SHA" "$verified/src"
+          grep -Fq -- "$GITHUB_SHA" "$verified/src/BuildInfo.generated.js"
           echo 'Deployed test source contains the expected Git commit marker.'
 
       - name: Delete temporary Google authentication
