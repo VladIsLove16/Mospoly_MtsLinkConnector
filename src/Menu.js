@@ -35,6 +35,8 @@ function onOpen() {
       .addItem('Проверить загрузку — весь лист', 'mtsBulkCheckYandexAll'));
 
   const testing = ui.createMenu('Проверка и настройки')
+    .addItem('Версия программы', 'mtsVersionFromMenu')
+    .addSeparator()
     .addItem('Создать листы тестовой таблицы', 'mtsTestPrepareSheets')
     .addItem('Обновить аккаунты из МТС Линк', 'mtsAccountsRefreshFromMenu')
     .addItem('Добавить первую свободную комнату', 'mtsAccountsAddFirstFreeFromMenu')

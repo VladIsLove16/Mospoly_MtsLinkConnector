@@ -11,6 +11,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline/promises';
+import {buildInfoSource} from './stamp-build.mjs';
 
 const productionId='1GRz6BYEum8kef5m-SX4wM0cFNwPGUWJE9w1KnFzAp7RCXGuJjtvEiekc';
 const testId=String(process.argv[2]||'').trim();
@@ -25,7 +26,7 @@ if(testId===productionId){
 }
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const source=path.join(repo,'src');
-const required=['appsscript.json','Menu.js','TestSetup.js','Accounts.js','CycleAutomation.js',
+const required=['appsscript.json','Menu.js','TestSetup.js','Accounts.js','Version.js','CycleAutomation.js',
   'Meetings.js','RecordingAutomation.js'];
 for(const name of required)if(!fs.existsSync(path.join(source,name)))
   throw Error('В распакованной ветке отсутствует src/'+name+'. Скачайте актуальную ветку PR №4.');
@@ -49,6 +50,13 @@ try{
     if(file==='appsscript.json'||/\.(?:js|gs|html)$/.test(file))
       fs.copyFileSync(path.join(source,file),path.join(tmpSource,file));
   }
+  const rev=spawnSync('git',['rev-parse','--verify','HEAD'],{
+    cwd:repo,encoding:'utf8',windowsHide:true
+  });
+  const revision=rev.status===0&&/^[a-f0-9]{40}$/i.test(rev.stdout.trim())
+    ?rev.stdout.trim():'local-upload';
+  fs.writeFileSync(path.join(tmpSource,'BuildInfo.generated.js'),
+    buildInfoSource({environment:'test',revision}),'utf8');
   fs.writeFileSync(path.join(temp,'.clasp.json'),
     JSON.stringify({scriptId:testId,rootDir:'src'},null,2)+'\n','utf8');
   const command=process.platform==='win32'?'clasp.cmd':'clasp';
