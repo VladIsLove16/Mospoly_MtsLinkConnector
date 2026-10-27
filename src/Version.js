@@ -7,6 +7,7 @@ function mtsVersionInfo_(){
   return data;
 }
 function mtsVersionFromMenu(){
+  const ui=SpreadsheetApp.getUi();
   const info=mtsVersionInfo_();
   const message=info
     ?'Среда: '+(info.environment==='test'?'Тестовая':'Рабочая')+'\n'+
@@ -16,5 +17,5 @@ function mtsVersionFromMenu(){
         ?'Локальная загрузка из папки без Git: точный коммит неизвестен.'
         :'Этот коммит записан в загруженный исходный код.')
     :'Версия не определена: файлы могли быть перенесены вручную или загрузка устарела.';
-  SpreadsheetApp.getUi().alert('Версия МТС Линк',message,SpreadsheetApp.getUi().ButtonSet.OK);
+  ui.alert('Версия МТС Линк',message,ui.ButtonSet.OK);
 }
