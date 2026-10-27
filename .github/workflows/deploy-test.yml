@@ -104,6 +104,19 @@ jobs:
           node scripts/stamp-build.mjs test "$GITHUB_SHA" src/BuildInfo.generated.js
           clasp push --force
 
+      - name: Read back deployed test revision
+        shell: bash
+        env:
+          TEST_SCRIPT_ID: ${{ secrets.CLASP_TEST_SCRIPT_ID }}
+        run: |
+          set -euo pipefail
+          verified="$RUNNER_TEMP/test-apps-script-after-deploy"
+          mkdir -p "$verified"
+          (cd "$verified" && clasp clone-script "$TEST_SCRIPT_ID" --rootDir src)
+          test -s "$verified/src/appsscript.json"
+          rg --fixed-strings --quiet "$GITHUB_SHA" "$verified/src"
+          echo 'Deployed test source contains the expected Git commit marker.'
+
       - name: Delete temporary Google authentication
         if: always()
         shell: bash
