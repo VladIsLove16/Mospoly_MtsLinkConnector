@@ -73,10 +73,27 @@ function mtsPartnerEntries_(book) {
     if(usedIds.has(partnerId)||usedNames.has(normalized))
       throw Error('Повтор ID или названия партнёра в «МТС Партнёры»: '+partnerName);
     usedIds.add(partnerId);usedNames.add(normalized);
-    const idMatch=/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/.exec(url);
-    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName});
+    const idMatch=/\/(?:spreadsheets|file)\/d\/([a-zA-Z0-9_-]+)/.exec(url);
+    const sourceType=/\/file\/d\//.test(url)?'xlsm':'sheet';
+    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName,sourceType});
   }
   return entries;
+}
+/** Common read adapter: Google Sheets may be updated; Excel files are read-only. */
+function mtsPartnerSource_(ref){
+  if(ref.sourceType==='xlsm'){
+    const h={'дисциплина':1,'преподаватель':2,'почта преподавателя':3,'ссылка':4};
+    const rows=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName).map(x=>{
+      const values=[x.title,x.teacher,x.emails[0]||'',x.link];
+      const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails};
+      r.key=mtsPartnerKey_(r,h);return r;
+    });
+    return {sh:null,h,rows,readOnly:true};
+  }
+  const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
+  if(!sh)throw Error('Нет листа '+ref.sheetName);
+  const h=mtsPartnerHeader_(sh);
+  return {sh,h,rows:mtsPartnerRows_(sh,h),readOnly:false};
 }
 /** Optional, explicit setup: no partner workbooks are modified. */
 function mtsPartnerSetup_(){
@@ -143,12 +160,10 @@ function mtsPartnerCheckUnlinked_(){
   const master=mtsPartnerRows_(main,mh),missing=[],present=[],ready=[],issues=[];
   for(const ref of mtsPartnerEntries_(book)){
     try{
-      const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
-      if(!sh)throw Error('Нет листа '+ref.sheetName);
-      const h=mtsPartnerHeader_(sh);
+      const source=mtsPartnerSource_(ref),h=source.h;
       if(!h['ссылка']||!h['преподаватель']||!h['дисциплина'])
         throw Error('Нужны «ссылка», «преподаватель», «дисциплина».');
-      for(const p of mtsPartnerRows_(sh,h)){
+      for(const p of source.rows){
         if(!p.key||mtsPartnerGet_(p,h,'ссылка'))continue;
         const matches=master.filter(m=>m.key===p.key&&
           (!mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName)||
@@ -195,6 +210,7 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const ref=mtsPartnerEntries_(book).find(r=>
     mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(name));
   if(!ref)throw Error('Партнёр '+name+' не найден или отключён в реестре.');
+  if(ref.sourceType==='xlsm')return false; // Cannot write into a partner-owned Excel file.
   const partner=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
   if(!partner)throw Error('Не найден лист партнёра '+ref.sheetName);
   const ph=mtsPartnerHeader_(partner);
@@ -248,19 +264,19 @@ function mtsPartnerPlan_(opts){
   }
   const items=[],partnerKeys=new Map(),partnerLinks=new Map(),claimed=new Map();
   for(const ref of mtsPartnerEntries_(book)){
-    let sh,h,rows;
+    let sh,h,rows,readOnly;
     try {
-      sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
-      if(!sh)throw Error('Нет листа '+ref.sheetName);
-      h=mtsPartnerHeader_(sh);
+      const source=mtsPartnerSource_(ref);
+      ({sh,h,rows,readOnly}=source);
       for(const field of [...MTS_PARTNERS.fields.slice(0,2),'ссылка'])
         if(!h[mtsPartnerNorm_(field)])throw Error('Нет столбца '+field);
-      rows=mtsPartnerRows_(sh,h);
     }catch(e){conflicts.push('Партнёр '+ref.partnerName+': '+String(e.message||e));continue;}
     for(const r of rows){
       let link;
       try{link=mtsPartnerLink_(mtsPartnerGet_(r,h,'ссылка'));}
       catch(e){conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+': '+String(e.message||e));continue;}
+      // Excel is read-only; meeting-less rows belong to the separate inventory check.
+      if(readOnly&&!link)continue;
       if(!r.key&&!link)continue;
       const unique=ref.partnerId+'|'+r.row;
       // Composite fields are only a provisional identity while the link is absent.
@@ -304,7 +320,7 @@ function mtsPartnerPlan_(opts){
       // Missing links and absent teacher+subject pairs have a separate check.
       if(!m||!m.link)continue;
       if(!all&&!selected.has(m.row))continue;
-      items.push({p:r,ph:h,m,ref,source:unique,link});
+      items.push({p:r,ph:h,m,ref,source:unique,link,readOnly});
     }
   }
   const prop=PropertiesService.getScriptProperties();
@@ -326,11 +342,17 @@ function mtsPartnerPlan_(opts){
         if(!ph[mtsPartnerNorm_(field)])continue;
         const source=mtsPartnerGet_(p,ph,field);
         const dest=mtsPartnerGet_(m,mh,field);
+        if(field==='почта преподавателя'&&p.contactEmails){
+          if(p.contactEmails.length&&
+             !mtsXlsmEmails_(dest).some(email=>p.contactEmails.includes(email)))
+            ops.push({side:'master',field,value:p.contactEmails[0]});
+          continue;
+        }
         // Empty partner values cannot erase master data.
         if(source&&source!==dest)ops.push({side:'master',field,value:source});
       }
       const masterLink=mtsPartnerGet_(m,mh,'ссылка');
-      if(masterLink&&!link)ops.push({side:'partner',field:'ссылка',value:masterLink});
+      if(masterLink&&!link&&!item.readOnly)ops.push({side:'partner',field:'ссылка',value:masterLink});
       else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link)
         conflicts.push('Разные ссылки на встречу: '+p.key);
     }
