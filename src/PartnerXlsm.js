@@ -114,7 +114,9 @@ function mtsPartnerXlsmMatrixRows_(fileId,sheetName){
   const file=DriveApp.getFileById(fileId);
   if(!/\.xls(?:m|x)$/i.test(file.getName()))throw Error('Файл партнёра должен быть .xlsm или .xlsx.');
   if(file.getSize()>MTS_XLSM.maxBytes)throw Error('Файл партнёра больше 8 МБ.');
-  return mtsXlsmMatrix_(Utilities.unzip(file.getBlob()),sheetName);
+  // XLSX/XLSM bytes are ZIP archives, but Drive preserves their Excel MIME type.
+  // Utilities.unzip expects application/zip; changing this Blob does not edit the file.
+  return mtsXlsmMatrix_(Utilities.unzip(file.getBlob().setContentType('application/zip')),sheetName);
 }
 function mtsPartnerXlsmRows_(fileId,sheetName){
   const rows=mtsPartnerXlsmMatrixRows_(fileId,sheetName);
