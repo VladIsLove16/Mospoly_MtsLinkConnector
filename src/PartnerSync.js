@@ -348,7 +348,8 @@ function mtsPartnerPushLinkForRow_(sh,row){
  * Always match by the old exact URL, never by teacher/subject or row order.
  */
 function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
-  if(mtsPartnerLink_(oldLink)===mtsPartnerLink_(newLink))return {updated:false};
+  const oldRaw=String(oldLink||'').trim(),newRaw=String(newLink||'').trim();
+  if(oldRaw===newRaw)return {updated:false};
   const book=SpreadsheetApp.getActiveSpreadsheet(),h=mtsPartnerHeader_(sh);
   const name=mtsPartnerGet_({values:sh.getRange(row,1,1,sh.getLastColumn())
     .getDisplayValues()[0]},h,MTS_PARTNERS.partnerName);
@@ -360,13 +361,16 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   if(!ph['ссылка']||!source.columnMap['ссылка'])
     throw Error('У партнёра не настроена колонка ссылки.');
   const oldKey=mtsPartnerLink_(oldLink),newKey=mtsPartnerLink_(newLink);
+  // When just the query, fragment, trailing slash or letter case changes,
+  // canonical meeting keys are equal. In that case match the exact old URL.
+  const sameKey=oldKey===newKey;
   const oldMatches=[],newMatches=[];
   for(const p of source.rows){
-    const value=mtsPartnerGet_(p,ph,'ссылка');
+    const value=mtsPartnerGet_(p,ph,'ссылка').trim();
     if(!value)continue;
     let key='';try{key=mtsPartnerLink_(value);}catch(e){continue;}
-    if(key===oldKey)oldMatches.push(p);
-    if(key===newKey)newMatches.push(p);
+    if(sameKey?value===oldRaw:key===oldKey)oldMatches.push(p);
+    if(sameKey?value===newRaw:key===newKey)newMatches.push(p);
   }
   if(oldMatches.length>1||newMatches.length>1||(oldMatches.length&&newMatches.length))
     throw Error('Неоднозначная старая или новая ссылка в таблице партнёра «'+name+'».');
@@ -381,10 +385,11 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
     return {updated:done.updated,backup:done.backup};
   }
   const cell=source.sh.getRange(p.row,source.columnMap['ссылка']);
-  if(mtsPartnerLink_(cell.getDisplayValue())!==oldKey)
+  if(sameKey?cell.getDisplayValue().trim()!==oldRaw:
+     mtsPartnerLink_(cell.getDisplayValue())!==oldKey)
     throw Error('Ссылка у партнёра изменилась во время обновления.');
-  cell.setValue(newLink);
-  if(mtsPartnerLink_(cell.getDisplayValue())!==newKey)
+  cell.setValue(newRaw);
+  if(cell.getDisplayValue().trim()!==newRaw)
     throw Error('Не удалось подтвердить новую ссылку партнёра.');
   mtsPartnerCopyNote_(sh.getRange(row,h['ссылка']),cell);
   return {updated:true};
