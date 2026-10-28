@@ -165,6 +165,15 @@ test('existing link identifies the row even with different teacher and subject',
   assert.equal(f.main.rows[1][2],'new@example.edu');
 });
 
+test('sync writes only the first email from a Google partner contact cell',()=>{
+  const f=fixture();
+  f.partner.rows[1][2]='teacher-second@example.edu; Teacher.First@example.edu\nТел.: +7 999 123 45 67';
+  f.partner.rows[1][4]='https://meet.example/42';
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(f.main.rows[1][2],'teacher-second@example.edu');
+});
+
 test('a partner link unknown in master is a conflict, never auto-imported',()=>{
   const f=fixture();
   f.partner.rows[1][4]='https://meet.example/unknown';
@@ -242,6 +251,24 @@ test('imports missing partner rows with and without links, then is idempotent',(
   assert.equal(f.main.rows[2][5],'Партнёр А');
   assert.ok(f.main.rows.slice(2).some(r=>r[4]==='https://meet.example/901'));
   assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('import takes only first email and does not re-import multiple-email contacts',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Биология','Петрова','first@partner.edu, second@partner.edu', '', '']);
+  const preview=f.c.mtsPartnerImportPlan_();
+  assert.equal(preview.candidates.length,1);
+  assert.equal(preview.candidates[0].fields['почта преподавателя'],'first@partner.edu');
+  assert.equal(f.c.mtsPartnerImportApply_(preview).imported,1);
+  assert.equal(f.main.rows[2][2],'first@partner.edu');
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('link delivery matches the first email when partner has additional emails',()=>{
+  const f=fixture();
+  f.partner.rows[1][2]='teacher@example.edu; another@example.edu';
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
 });
 
 test('imports only missing multiplicity of identical unlinked partner rows',()=>{
