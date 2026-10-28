@@ -110,11 +110,14 @@ function mtsXlsmField_(header,pattern,name){
   return found[0];
 }
 /** Return canonical partner records for the existing synchronization planner. */
-function mtsPartnerXlsmRows_(fileId,sheetName){
+function mtsPartnerXlsmMatrixRows_(fileId,sheetName){
   const file=DriveApp.getFileById(fileId);
   if(!/\.xls(?:m|x)$/i.test(file.getName()))throw Error('Файл партнёра должен быть .xlsm или .xlsx.');
   if(file.getSize()>MTS_XLSM.maxBytes)throw Error('Файл партнёра больше 8 МБ.');
-  const rows=mtsXlsmMatrix_(Utilities.unzip(file.getBlob()),sheetName);
+  return mtsXlsmMatrix_(Utilities.unzip(file.getBlob()),sheetName);
+}
+function mtsPartnerXlsmRows_(fileId,sheetName){
+  const rows=mtsPartnerXlsmMatrixRows_(fileId,sheetName);
   const first=rows.find(r=>r.row===1);
   if(!first)throw Error('В Excel нет строки 1 с заголовками.');
   const h=first.values;
