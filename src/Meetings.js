@@ -267,7 +267,11 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   // Link delivery is independent of the completed MTS API creation.
   // A partner-sheet error must never cause a second meeting to be created.
   if(typeof mtsPartnerPushLinkForRow_==='function'){
-    try{mtsPartnerPushLinkForRow_(sh,d.row);}
+    try{
+      if(!mtsPartnerPushLinkForRow_(sh,d.row))
+        console.warn('Ссылка не передана партнёру (строка '+d.row+
+          '): Excel доступен только для чтения или партнёр не указан.');
+    }
     catch(e){console.warn('Встреча создана, но ссылка не передана партнёру (строка '+
       d.row+'): '+String(e.message||e)+'. Выполните проверку записей без ссылок.');}
   }
