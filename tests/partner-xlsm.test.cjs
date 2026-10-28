@@ -133,10 +133,10 @@ test('apply corrects teacher, subject, chooses first email, retains other column
   const again=f.context.mtsPartnerRun_({dryRun:true,scope:'all'});
   assert.equal(again.planned,0);
 });
-test('existing second email in Contact is retained, never replaced by first',()=>{
+test('existing second email in Contact is replaced by the first email',()=>{
   const f=fixture({email:'SECOND@partner.edu'});
   f.context.mtsPartnerRun_({dryRun:false,scope:'all'});
-  assert.equal(f.main.rows[1][2],'SECOND@partner.edu');
+  assert.equal(f.main.rows[1][2],'first@partner.edu');
 });
 test('duplicate meeting links in .xlsm block all writes',()=>{
   const f=fixture({duplicate:true}),before=JSON.stringify(f.main.rows);
