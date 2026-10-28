@@ -52,7 +52,9 @@ function mtsPartnerImportPlan_(){
           continue;
         }
         if(['аккаунт','дата создания'].includes(field))continue;
-        const value=mtsPartnerGet_(p,h,field);
+        const raw=mtsPartnerGet_(p,h,field);
+        const value=field==='почта преподавателя'?
+          ((p.contactEmails&&p.contactEmails[0])||mtsPartnerEmails_(raw)[0]||''):raw;
         if(value)fields[field]=value;
         else if(ref.mapping&&ref.mapping[field])warnings.push(ref.partnerName+
           ', строка '+p.row+': поле «'+field+'» пусто.');
