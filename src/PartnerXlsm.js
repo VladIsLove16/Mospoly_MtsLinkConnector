@@ -1,6 +1,6 @@
 /**
  * PartnerXlsm.js — read partner .xlsm/.xlsx directly from Google Drive.
- * Read-only: the workbook is never converted, opened for editing or modified.
+ * Link-cell writes, when explicitly requested, live in PartnerXlsmWrite.js.
  * OOXML is a ZIP of XML files; VBA content is never executed.
  */
 const MTS_XLSM=Object.freeze({maxBytes:8*1024*1024,maxUnpacked:32*1024*1024,maxRows:10000});
