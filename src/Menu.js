@@ -51,6 +51,7 @@ function onOpen() {
     .addItem('Настроить ссылки на редакторы встреч', 'mtsEditorSetupFromMenu')
     .addItem('Настроить список партнёров', 'mtsPartnerSetupFromMenu')
     .addItem('Проверить записи партнёров без ссылок', 'mtsPartnerCheckUnlinkedFromMenu')
+    .addItem('Проверить новые записи партнёров', 'mtsPartnerImportPreview')
     .addSeparator()
     .addItem('Проверить конфигурацию', 'mtsHealthCheckFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsRoomsTestApi')
@@ -69,6 +70,9 @@ function onOpen() {
     .addSeparator()
     .addItem('Синхронизировать партнёров — выделенные', 'mtsPartnersApplySelected')
     .addItem('Синхронизировать партнёров — все', 'mtsPartnersApplyAll')
+    .addItem('Импортировать новые записи партнёров', 'mtsPartnerImportFromMenu')
+    .addItem('Передать ссылки партнёрам — выделенные', 'mtsPartnerDeliverSelected')
+    .addItem('Передать ссылки партнёрам — весь лист', 'mtsPartnerDeliverAll')
     .addSeparator()
     .addItem('Подготовить ежедневное расписание (выключено)', 'mtsCyclePrepareSchedule');
 
