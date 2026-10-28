@@ -14,7 +14,8 @@ const link=(eventId,sessionId)=>
 function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,brokenEvent=false,
   staleBinding=false,missingSource=false,multipleSessions=false,
   otherDisabledCount=0,sourceFlag='Нет',unconfirmedSource=false,
-  staleLocalOwner=false,partnerWriteFails=false}={}){
+  staleLocalOwner=false,partnerWriteFails=false,partnerWriteFailRow=0,
+  apiFailureEvent=0,legacyHistory=false,badStateRow=0}={}){
   const accounts=[
     {id:1,email:personal,nickname:'Личный'},
     {id:2,email:legacy,nickname:'Старая комната'},
@@ -54,10 +55,20 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,b
   const calls=[],dialogs=[];
   const partnerWriter={fails:partnerWriteFails};
   const historyRows=[];
+  if(legacyHistory){
+    historyRows.push(['Время','Строка','Партнёр','eventId','sessionId','Старая ссылка',
+      'Новая ссылка','Старый владелец','Новый владелец','Статус','Комментарий']);
+    historyRows.push(['прошлая дата',40,'Партнёр',999,999,link(999,999),
+      link(9000,999),personal,'room270@example.org','Готово','']);
+  }
   const history={
     getLastRow:()=>historyRows.length,
     getRange:(r,c,n=1,w=1)=>({
-      setValues:v=>{historyRows[r-1]=v[0].slice();},
+      setValues:v=>v.forEach((values,i)=>{
+        const existing=historyRows[r+i-1]||[];
+        values.forEach((value,j)=>{existing[c+j-1]=value;});
+        historyRows[r+i-1]=existing;
+      }),
       getDisplayValues:()=>Array.from({length:n},(_,i)=>
         Array.from({length:w},(_,j)=>historyRows[r+i-1]?.[c+j-1]||'')),
       setValue:v=>{historyRows[r-1][c-1]=v;}
@@ -77,7 +88,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,b
       assert.ok(x,'Unexpected row '+r);
       return c===2?{
         getDisplayValue:()=>x.link,
-        getState:()=>x.state,
+        getState:()=>{if(r===badStateRow)throw Error('Повреждено примечание');return x.state;},
         setState:v=>{x.state=v;},
         setValue:v=>{x.link=v;}
       }:c===3?{
@@ -108,6 +119,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,b
       calls.push({type:'api',method,route,payload});
       if(method!=='put'||!/\/move$/.test(route))throw Error('Unexpected HTTP call');
       const eventId=Number(route.split('/')[2]);
+      if(eventId===apiFailureEvent)throw Error('API временно недоступен');
       for(const item of data)if(item.eventId===eventId){
         item.createdByUser={id:Number(payload.userId)};
         if(brokenLink)item.link=link(9000,item.id);
@@ -145,7 +157,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,b
     mtsBulkCanonicalLink_:normalize,
     mtsPartnerReplaceLinkForRow_:(sh,row,oldLink,newLink)=>{
       calls.push({type:'partner',row,oldLink,newLink});
-      if(partnerWriter.fails)throw Error('Нет прав записи в Excel');
+      if(partnerWriter.fails||row===partnerWriteFailRow)throw Error('Нет прав записи в Excel');
       return {updated:true};
     }
   });
@@ -174,6 +186,11 @@ test('transfer verifies ownership and unchanged link before updating local owner
   assert.equal(f.rows[0].link,link(200,100));
   assert.equal(f.calls.filter(x=>x.type==='api').length,2);
   assert.equal(f.calls.some(x=>x.route&&/records/.test(x.route)),false);
+  assert.equal(f.historyRows.length,3,'every confirmed move is audited');
+  assert.equal(f.historyRows[0][11],'Изменилась ли ссылка');
+  assert.equal(f.historyRows[1][11],'Нет');
+  assert.equal(f.historyRows[2][11],'Нет');
+  assert.equal(f.historyRows[1][9],'Готово');
 });
 
 test('a full 270 room is skipped and next free 271 chosen',()=>{
@@ -241,6 +258,17 @@ test('only ten meetings are planned per run and already transferred rows are ski
   assert.equal(next.candidates.length,2);
 });
 
+test('all selected meetings are attempted in one run, even beyond ten',()=>{
+  const f=fixture({count:12});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
+  assert.equal(plan.candidates.length,12);
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,12);
+  assert.equal(result.attempted,12);
+  assert.equal(result.remaining,0);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,12);
+});
+
 test('changed API link after move updates master and partner and records old URL',()=>{
   const f=fixture({brokenLink:true});
   const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
@@ -260,6 +288,7 @@ test('changed API link after move updates master and partner and records old URL
   assert.equal(f.historyRows[1][5],link(200,100));
   assert.equal(f.historyRows[1][6],link(9000,100));
   assert.equal(f.historyRows[1][9],'Готово');
+  assert.equal(f.historyRows[1][11],'Да');
 });
 
 test('changed event ID after API move blocks local ownership update',()=>{
@@ -267,10 +296,69 @@ test('changed event ID after API move blocks local ownership update',()=>{
   const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
   const result=f.ctx.mtsTransferOwnerApply_(plan);
   assert.equal(result.moved,0);
-  assert.equal(result.attempted,1);
+  assert.equal(result.attempted,2);
   assert.match(result.error,/изменился eventId/);
   assert.equal(f.rows[0].account,personal);
   assert.equal(f.rows[0].state.ownerId,'1');
+});
+
+test('unusable selected rows are warned about without blocking safe rows',()=>{
+  const f=fixture({count:3,staleBinding:true});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
+  assert.equal(plan.issues.length,1);
+  assert.match(plan.issues[0],/Строка 2/);
+  assert.equal(plan.candidates.length,2);
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,2);
+  assert.equal(result.attempted,2);
+  assert.equal(f.rows[0].account,personal);
+  assert.equal(f.rows[1].account,'room270@example.org');
+  assert.equal(f.rows[2].account,'room270@example.org');
+});
+
+test('malformed metadata in one selected row does not block the other rows',()=>{
+  const f=fixture({count:3,badStateRow:3});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
+  assert.equal(plan.issues.length,1);
+  assert.match(plan.issues[0],/Строка 3: ошибка проверки/);
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,2);
+  assert.equal(result.attempted,2);
+  assert.equal(f.rows[2].account,'room270@example.org');
+});
+
+test('API failure of one selected meeting does not stop the others',()=>{
+  const f=fixture({count:3,apiFailureEvent:201});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.attempted,3);
+  assert.equal(result.moved,2);
+  assert.equal(result.errors.length,1);
+  assert.match(result.error,/Строка 3: API временно недоступен/);
+  assert.equal(f.rows[2].account,'room270@example.org');
+  assert.equal(f.calls.filter(x=>x.type==='api').length,3);
+});
+
+test('partner error is recorded and next selected meeting still moves',()=>{
+  const f=fixture({count:3,brokenLink:true,partnerWriteFailRow:3});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.attempted,3);
+  assert.equal(result.moved,2);
+  assert.equal(result.errors.length,1);
+  assert.equal(f.rows[2].account,'room270@example.org');
+  assert.equal(f.historyRows.length,4);
+  assert.equal(f.historyRows[2][9],'Требуется исправление');
+  assert.equal(f.historyRows[3][9],'Готово');
+  assert.equal(f.historyRows[2][11],'Да');
+});
+
+test('existing eleven-column history gains the change indicator without losing rows',()=>{
+  const f=fixture({count:1,legacyHistory:true});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.moved,1);
+  assert.equal(f.historyRows[0][11],'Изменилась ли ссылка');
+  assert.equal(f.historyRows[1][11],'Да','old history contained only changed links');
+  assert.equal(f.historyRows[2][11],'Нет');
+  assert.equal(f.historyRows[1][9],'Готово');
 });
 
 test('recovers previously transferred owner and changed link without another move',()=>{
@@ -339,9 +427,14 @@ test('recovery refuses mismatched meeting IDs and never issues an API move',()=>
 });
 
 test('unknown former owner or conflicting binding never triggers a move',()=>{
-  for(const scenario of [{missingSource:true},{staleBinding:true},{multipleSessions:true}]){
+  const absent=fixture({missingSource:true});
+  assert.throws(()=>absent.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(absent.calls.some(x=>x.type==='api'),false);
+  for(const scenario of [{staleBinding:true},{multipleSessions:true}]){
     const f=fixture(scenario);
-    assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+    const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
+    assert.equal(plan.issues.length,1);
+    assert.equal(plan.candidates.length,1);
     assert.equal(f.calls.some(x=>x.type==='api'),false);
   }
 });
