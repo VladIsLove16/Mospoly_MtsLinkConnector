@@ -102,6 +102,18 @@ test('explicit delivery writes link, then sync survives changing teacher and sub
   assert.equal(f.main.rows[1][0],'Высшая математика');
   assert.equal(f.main.rows[1][1],'Петров');
 });
+test('owner transfer updates the exact partner URL even if only query differs',()=>{
+  const f=fixture();
+  const oldUrl='https://meet.example/42?owner=old';
+  const newUrl='https://meet.example/42?owner=new';
+  f.partner.rows[1][4]=oldUrl;
+  f.main.rows[1][4]=newUrl;
+  const result=f.c.mtsPartnerReplaceLinkForRow_(f.main,2,oldUrl,newUrl);
+  assert.equal(result.updated,true);
+  assert.equal(f.partner.rows[1][4],newUrl);
+  const retry=f.c.mtsPartnerReplaceLinkForRow_(f.main,2,oldUrl,newUrl);
+  assert.equal(retry.updated,false,'already replaced is idempotent');
+});
 test('partner row without link is reported separately, never imported by sync',()=>{
   const f=fixture();
   f.partner.rows.push(['Физика','Сидоров','other@example.edu','manager@example.edu','']);
