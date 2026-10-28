@@ -16,6 +16,8 @@ function onOpen() {
     .addSeparator()
     .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsTransferOwnerSelected')
     .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsTransferOwnerAll')
+    .addItem('Восстановить владельцев после переноса — выделенные', 'mtsTransferRecoverSelected')
+    .addItem('Восстановить владельцев после переноса — весь лист', 'mtsTransferRecoverAll')
     .addSeparator()
     .addItem('Удалить — выделенные строки', 'mtsDeleteSelected')
     .addItem('Удалить — весь лист', 'mtsDeleteAll')
