@@ -80,8 +80,11 @@ function fixture(options={}){
   let opened=0,read=0;
   const context=vm.createContext({
     DriveApp:{getFileById:id=>{opened++;assert.equal(id,'1_FGxWJ206k45PwEWJjV-mR322Xog8qKL');
-      return {getName:()=> 'Таблица партнёра.xlsm',getSize:()=>5000,getBlob:()=>({})};}},
-    Utilities:{unzip:()=>{read++;return parsed.archive;}},
+      return {getName:()=> 'Таблица партнёра.xlsm',getSize:()=>5000,
+        getBlob:()=>({getContentType:()=> 'application/vnd.ms-excel.sheet.macroEnabled.12',
+          setContentType:type=>({getContentType:()=>type})})};}},
+    Utilities:{unzip:blob=>{assert.equal(blob.getContentType(),'application/zip');
+      read++;return parsed.archive;}},
     XmlService:{parse:id=>({getRootElement:()=>parsed.docs[id]}),getNamespace:()=>({uri:'rel'})},
     SpreadsheetApp:{getActiveSpreadsheet:()=>book,
       openById:()=>{throw Error('Excel must not be opened as Google Sheets');}},
@@ -102,6 +105,13 @@ test('xlsm reader resolves shared rich strings and external meeting hyperlink',(
   assert.equal(rows[0].teacher,'Петрова Анна');
   assert.equal(rows[0].link,f.sourceLink);
   assert.equal(JSON.stringify(rows[0].emails),JSON.stringify(['first@partner.edu','second@partner.edu']));
+});
+test('Excel MIME is set to application/zip before Utilities.unzip',()=>{
+  const f=fixture();
+  const rows=f.context.mtsPartnerXlsmMatrixRows_(
+    '1_FGxWJ206k45PwEWJjV-mR322Xog8qKL','Лист1');
+  assert.equal(rows.length,2);
+  assert.equal(f.reads(),1);
 });
 test('preview shows changes but never writes to Excel or main sheet',()=>{
   const f=fixture(),before=JSON.stringify(f.main.rows);
