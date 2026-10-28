@@ -317,7 +317,9 @@ function mtsPartnerPushLinkForRow_(sh,row){
     throw Error('У партнёра не настроен доступный столбец «ссылка».');
   const matches=partner.rows.filter(p=>{
     const value=mtsPartnerGet_(p,ph,'ссылка');
-    return value&&mtsPartnerLink_(value)===canonical;
+    if(!value)return false;
+    try{return mtsPartnerLink_(value)===canonical;}
+    catch(e){console.warn(ref.partnerName+', строка '+p.row+': '+String(e.message||e));return false;}
   });
   if(matches.length>1)throw Error('Одна ссылка уже встречается у партнёра несколько раз.');
   const wanted=mtsPartnerSignature_(main,h);
