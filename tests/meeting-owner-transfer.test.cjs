@@ -11,7 +11,8 @@ const legacy='old-room@example.org';
 const link=(eventId,sessionId)=>
   `https://my.mts-link.ru/j/example/${eventId}/session/${sessionId}`;
 
-function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,brokenEvent=false,
+function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
+  cosmeticLink=false,brokenEvent=false,
   staleBinding=false,missingSource=false,multipleSessions=false,
   otherDisabledCount=0,sourceFlag='Нет',unconfirmedSource=false,
   staleLocalOwner=false,partnerWriteFails=false,partnerWriteFailRow=0,
@@ -123,6 +124,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,b
       for(const item of data)if(item.eventId===eventId){
         item.createdByUser={id:Number(payload.userId)};
         if(brokenLink)item.link=link(9000,item.id);
+        if(cosmeticLink)item.link=link(item.eventId,item.id)+'?owner='+payload.userId;
         if(brokenEvent)item.eventId=9000;
       }
       return {};
@@ -289,6 +291,20 @@ test('changed API link after move updates master and partner and records old URL
   assert.equal(f.historyRows[1][6],link(9000,100));
   assert.equal(f.historyRows[1][9],'Готово');
   assert.equal(f.historyRows[1][11],'Да');
+});
+
+test('URL-only query change is marked Да despite unchanged meeting identity',()=>{
+  const f=fixture({count:1,cosmeticLink:true});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.moved,1);
+  assert.equal(result.errors.length,0);
+  assert.equal(f.rows[0].state.eventId,'200');
+  assert.equal(f.rows[0].state.sessionId,'100');
+  assert.equal(f.rows[0].link,link(200,100)+'?owner=270');
+  assert.equal(f.historyRows[1][11],'Да');
+  assert.equal(f.historyRows[1][5],link(200,100));
+  assert.equal(f.historyRows[1][6],link(200,100)+'?owner=270');
+  assert.equal(f.calls.filter(x=>x.type==='partner').length,1);
 });
 
 test('changed event ID after API move blocks local ownership update',()=>{
