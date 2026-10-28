@@ -1,5 +1,5 @@
 /**
- * PartnerSync.js — partner data -> master, meeting links -> partner.
+ * PartnerSync.js — partner data -> master, meeting links -> partner (Sheets/Excel).
  *
  * Master sheet: Script Property MTS_MASTER_SHEET.
  * Registry "МТС Партнёры": partner ID and name live ONLY in our workbook.
@@ -141,7 +141,7 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
   });
   return {sh,h,rows,readOnly,warnings,columnMap};
 }
-/** Common read adapter: Google Sheets may be updated; Excel files are read-only. */
+/** Common read adapter: Excel matrix is read-only; link writes use a separate writer. */
 function mtsPartnerSource_(ref){
   if(ref.sourceType==='xlsm'){
     if(Object.keys(ref.mapping||{}).length){
@@ -311,7 +311,6 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const ref=mtsPartnerEntries_(book).find(r=>
     mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(name));
   if(!ref)throw Error('Партнёр '+name+' не найден или отключён в реестре.');
-  if(ref.sourceType==='xlsm')return false; // Cannot write into a partner-owned Excel file.
   const partner=mtsPartnerSource_(ref),ph=partner.h;
   if(!ph['ссылка']||!partner.columnMap['ссылка'])
     throw Error('У партнёра не настроен доступный столбец «ссылка».');
@@ -328,17 +327,67 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const p=matches[0]||candidates[0];
   if(!p)throw Error('У '+name+' нет свободной строки с совпадающими '+
     'преподавателем, дисциплиной и почтами. Ссылка не передана.');
-  const cell=partner.sh.getRange(p.row,partner.columnMap['ссылка']);
-  const old=cell.getDisplayValue().trim();
+  const cell=partner.readOnly?null:partner.sh.getRange(p.row,partner.columnMap['ссылка']);
+  const old=cell?cell.getDisplayValue().trim():mtsPartnerGet_(p,ph,'ссылка');
   if(old&&mtsPartnerLink_(old)!==canonical)
     throw Error('Ячейка партнёра уже содержит другую ссылку.');
   if(mtsPartnerLink_(sh.getRange(row,h['ссылка']).getDisplayValue())!==canonical)
     throw Error('Ссылка в основной таблице изменилась перед передачей партнёру.');
+  if(partner.readOnly){
+    mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,p.row,
+      partner.columnMap['ссылка'],old,link);
+    return true;
+  }
   if(!old)cell.setValue(link);
   if(mtsPartnerLink_(cell.getDisplayValue())!==canonical)
     throw Error('Не удалось подтвердить ссылку в таблице партнёра.');
   mtsPartnerCopyNote_(sh.getRange(row,h['ссылка']),cell);
   return true;
+}
+/** Replace a partner link after MTS confirms the SAME session's URL changed.
+ * Always match by the old exact URL, never by teacher/subject or row order.
+ */
+function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
+  if(mtsPartnerLink_(oldLink)===mtsPartnerLink_(newLink))return {updated:false};
+  const book=SpreadsheetApp.getActiveSpreadsheet(),h=mtsPartnerHeader_(sh);
+  const name=mtsPartnerGet_({values:sh.getRange(row,1,1,sh.getLastColumn())
+    .getDisplayValues()[0]},h,MTS_PARTNERS.partnerName);
+  if(!name)throw Error('Не указан партнёр для обновления ссылки в строке '+row);
+  const ref=mtsPartnerEntries_(book).find(x=>
+    mtsPartnerNorm_(x.partnerName)===mtsPartnerNorm_(name));
+  if(!ref)throw Error('Партнёр «'+name+'» отсутствует в реестре или отключён.');
+  const source=mtsPartnerSource_(ref),ph=source.h;
+  if(!ph['ссылка']||!source.columnMap['ссылка'])
+    throw Error('У партнёра не настроена колонка ссылки.');
+  const oldKey=mtsPartnerLink_(oldLink),newKey=mtsPartnerLink_(newLink);
+  const oldMatches=[],newMatches=[];
+  for(const p of source.rows){
+    const value=mtsPartnerGet_(p,ph,'ссылка');
+    if(!value)continue;
+    let key='';try{key=mtsPartnerLink_(value);}catch(e){continue;}
+    if(key===oldKey)oldMatches.push(p);
+    if(key===newKey)newMatches.push(p);
+  }
+  if(oldMatches.length>1||newMatches.length>1||(oldMatches.length&&newMatches.length))
+    throw Error('Неоднозначная старая или новая ссылка в таблице партнёра «'+name+'».');
+  if(!oldMatches.length){
+    if(newMatches.length===1)return {updated:false};
+    throw Error('Прежняя ссылка не найдена у партнёра «'+name+'».');
+  }
+  const p=oldMatches[0];
+  if(source.readOnly){
+    const done=mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,p.row,
+      source.columnMap['ссылка'],mtsPartnerGet_(p,ph,'ссылка'),newLink);
+    return {updated:done.updated,backup:done.backup};
+  }
+  const cell=source.sh.getRange(p.row,source.columnMap['ссылка']);
+  if(mtsPartnerLink_(cell.getDisplayValue())!==oldKey)
+    throw Error('Ссылка у партнёра изменилась во время обновления.');
+  cell.setValue(newLink);
+  if(mtsPartnerLink_(cell.getDisplayValue())!==newKey)
+    throw Error('Не удалось подтвердить новую ссылку партнёра.');
+  mtsPartnerCopyNote_(sh.getRange(row,h['ссылка']),cell);
+  return {updated:true};
 }
 /** Retry link and note delivery without creating or changing MTS meetings. */
 function mtsPartnerDeliver_(scope){
@@ -381,8 +430,7 @@ function mtsPartnerDeliver_(scope){
           errors.push('Строка '+row+': сначала привяжите встречу к проверенным ID.');continue;
         }
         if(mtsPartnerPushLinkForRow_(sh,row))sent++;
-        else{skipped++;errors.push('Строка '+row+': файл Excel доступен только для чтения '+
-          'или партнёр не указан. Передайте ссылку вручную.');}
+        else{skipped++;errors.push('Строка '+row+': партнёр не указан.');}
       }catch(e){errors.push('Строка '+row+': '+String(e.message||e));}
     }
     if(scope==='all'){
