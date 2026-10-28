@@ -313,3 +313,12 @@ test('import plan is invalidated when partner source changes before applying',()
   assert.throws(()=>f.c.mtsPartnerImportApply_(plan),/изменились/);
   assert.equal(f.main.rows.length,2);
 });
+
+test('unrelated text in partner URL column does not block delivery to a free row',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Физика','Петрова','other@example.edu','',
+    'Преподаватель не согласован']);
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.equal(f.partner.rows[2][4],'Преподаватель не согласован');
+});
