@@ -306,7 +306,7 @@ function mtsTransferOwnerPrompt_(scope){
     if(answer!==ui.Button.YES)return;
     const result=mtsTransferOwnerApply_(plan);
     ui.alert('Перенесено: '+result.moved+'\nОсталось подходящих: '+result.remaining+
-      (result.error?'\nОСТАНОВЛЕНО: '+result.error:'\nПроверка ссылок пройдена.')+
+      (result.error?'\nОСТАНОВЛЕНО: '+result.error:'\nВладелец и ID подтверждены.')+
       (result.warnings.length?'\nПРЕДУПРЕЖДЕНИЯ:\n'+result.warnings.join('\n'):'')+
       '\nДля следующих встреч запустите команду ещё раз.');
   }catch(e){ui.alert('Перенос отменён: '+String(e.message||e));throw e;}
