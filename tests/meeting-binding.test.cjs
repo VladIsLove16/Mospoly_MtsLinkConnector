@@ -57,6 +57,39 @@ test('links without IDs only match an exact canonical API URL',()=>{
   assert.equal(c.mtsBulkMatchMeeting_('https://my.mts-link.ru/j/special-link/?key=foo',index).meeting.id,11);
   assert.equal(c.mtsBulkMatchMeeting_('https://my.mts-link.ru/j/other-link',index).meeting,null);
 });
+test('legacy public /j/{alias}/{eventId} resolves one verified API session',()=>{
+  const c=basicContext();
+  const publicLink='https://my.mts-link.ru/j/185585765/26909087817';
+  const index=c.mtsBulkMeetingIndex_([
+    meeting(26458903115,26909087817,
+      'https://my.mts-link.ru/j/another-alias/26909087817/session/26458903115')
+  ]);
+  assert.equal(c.mtsBulkLegacyEventId_(publicLink),'26909087817');
+  const result=c.mtsBulkMatchMeeting_(publicLink,index);
+  assert.equal(result.meeting.id,26458903115);
+  assert.equal(result.reason,'');
+});
+
+test('legacy event-only link is rejected when API has multiple sessions',()=>{
+  const c=basicContext(),index=c.mtsBulkMeetingIndex_([
+    meeting(101,26909087817,'https://my.mts-link.ru/j/a/26909087817/session/101'),
+    meeting(102,26909087817,'https://my.mts-link.ru/j/a/26909087817/session/102')
+  ]);
+  const result=c.mtsBulkMatchMeeting_('https://my.mts-link.ru/j/185585765/26909087817',index);
+  assert.equal(result.meeting,null);
+  assert.match(result.reason,/несколько сессий/);
+});
+
+test('legacy event-only link is rejected for unknown event and unrelated host',()=>{
+  const c=basicContext(),index=c.mtsBulkMeetingIndex_([
+    meeting(101,26909087817,'https://my.mts-link.ru/j/a/26909087817/session/101')
+  ]);
+  const missing=c.mtsBulkMatchMeeting_('https://my.mts-link.ru/j/185585765/26909087818',index);
+  assert.equal(missing.meeting,null);
+  assert.match(missing.reason,/не найдено/);
+  const fake=c.mtsBulkMatchMeeting_('https://my.mts-link.ru.evil.org/j/185585765/26909087817',index);
+  assert.equal(fake.meeting,null);
+});
 
 function runBind({
   count=1, account='room270@university.edu', memberEmail=account, membersError=false,
@@ -141,6 +174,18 @@ test('80 links reuse one organisation meeting list and one members list',()=>{
     assert.equal(note.ownerEmail,'room270@university.edu');
   }
   assert.match(f.reports.at(-1).message,/Привязано: 80/);
+});
+test('50 legacy public links without sessionId are bound via unique eventId',()=>{
+  const f=runBind({count:50,linkForRow:i=>
+    'https://my.mts-link.ru/j/185585765/'+(50000+i)});
+  assert.equal(f.errors.length,0);
+  for(const item of f.rows.values()){
+    const note=JSON.parse(item.note);
+    assert.ok(note.eventId);
+    assert.ok(note.sessionId);
+    assert.equal(note.ownerId,'270');
+  }
+  assert.match(f.reports.at(-1).message,/Привязано: 50/);
 });
 
 test('owner email mismatch never writes a binding',()=>{

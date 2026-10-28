@@ -100,21 +100,38 @@ function mtsBulkLinkIds_(link) {
   const m = /\/(?:j\/)?[^/]+\/(\d+)\/session\/(\d+)$/.exec(canonical);
   return m ? {eventId: m[1], sessionId: m[2]} : null;
 }
+/** Older MTS Link invitations have only /j/{alias}/{eventId}, no session ID.
+ * The event ID can identify an API session ONLY when that event has exactly
+ * one permanent session. The organiser alias is not treated as an owner ID.
+ */
+function mtsBulkLegacyEventId_(link) {
+  const canonical = mtsBulkCanonicalLink_(link);
+  const host = canonical.split('/')[0];
+  if (!/(?:^|[.])(?:mts-link[.]ru|webinar[.]ru)$/.test(host)) return null;
+  const m = /\/(?:j\/)?[^/]+\/(\d+)$/.exec(canonical);
+  return m ? m[1] : null;
+}
 function mtsBulkMeetingIndex_(meetings) {
   const byLink = new Map();
   const byId = new Map();
+  const byEvent = new Map();
   meetings.forEach(meeting => {
     if (meeting.id == null) return;
     const id = String(meeting.id);
     if (byId.has(id)) throw new Error('API вернул повторяющийся ID сессии ' + id);
     byId.set(id, meeting);
+    if (meeting.eventId != null) {
+      const eventId = String(meeting.eventId);
+      if (!byEvent.has(eventId)) byEvent.set(eventId, []);
+      byEvent.get(eventId).push(meeting);
+    }
     const link = mtsBulkCanonicalLink_(meeting.link);
     if (link) {
       if (byLink.has(link)) throw new Error('В API одинаковые ссылки двух встреч: ' + id);
       byLink.set(link, meeting);
     }
   });
-  return {byLink, byId};
+  return {byLink, byId, byEvent};
 }
 /**
  * Verify IDs first: session links can move between events.webinar.ru and
@@ -134,9 +151,17 @@ function mtsBulkMatchMeeting_(link, index) {
       return {meeting:null,reason:'точная ссылка в API относится к другому sessionId'};
     return {meeting,reason:''};
   }
-  const meeting = index.byLink.get(url);
-  return meeting ? {meeting,reason:''} :
-    {meeting:null,reason:'в ссылке нет числовых eventId/sessionId, точная ссылка не найдена в API'};
+  const exact = index.byLink.get(url);
+  if (exact) return {meeting:exact,reason:''};
+  const legacyId = mtsBulkLegacyEventId_(link);
+  if (legacyId) {
+    const candidates = index.byEvent.get(legacyId) || [];
+    if (candidates.length === 1) return {meeting:candidates[0],reason:''};
+    return {meeting:null,reason:candidates.length ?
+      'для мероприятия '+legacyId+' API вернул несколько сессий — нужна ручная проверка' :
+      'мероприятие '+legacyId+' не найдено в списке постоянных встреч API'};
+  }
+  return {meeting:null,reason:'точная ссылка не найдена в API и по ней нельзя однозначно определить мероприятие'};
 }
 function mtsBulkFindMeeting_(link, index) {
   return mtsBulkMatchMeeting_(link, index).meeting;
