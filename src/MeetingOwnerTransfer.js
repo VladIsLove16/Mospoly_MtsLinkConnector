@@ -6,6 +6,10 @@
 const MTS_OWNER_TRANSFER=Object.freeze({maxBatch:10,verifyAttempts:3});
 
 function mtsTransferEmail_(value){return String(value||'').trim().toLowerCase();}
+/** Address comparison, not event/session identity or a canonical meeting key. */
+function mtsTransferUrlChanged_(before,after){
+  return String(before||'').trim()!==String(after||'').trim();
+}
 
 const MTS_LINK_HISTORY=Object.freeze({
   sheet:'МТС История ссылок',
@@ -33,7 +37,7 @@ function mtsTransferLinkHistorySheet_(){
       if(last>1){
         const links=history.getRange(2,6,last-1,2).getDisplayValues();
         history.getRange(2,headers.length,last-1,1).setValues(links.map(v=>[
-          mtsBulkCanonicalLink_(v[0])!==mtsBulkCanonicalLink_(v[1])?'Да':'Нет']));
+          mtsTransferUrlChanged_(v[0],v[1])?'Да':'Нет']));
       }
     }else if(actual[headers.length-1]!==headers[headers.length-1])
       throw Error('На листе «'+MTS_LINK_HISTORY.sheet+'» неожиданный новый столбец.');
@@ -47,7 +51,7 @@ function mtsTransferLinkHistoryStart_(sh,item,oldLink,newLink){
     mtsRoomsCell_(sh,item.row,map['партнёр'][0]):'';
   history.appendRow([new Date(),item.row,partner,item.eventId,item.sessionId,
     oldLink,newLink,item.sourceEmail,item.target.email,'Ожидает синхронизации','',
-    mtsBulkCanonicalLink_(oldLink)!==mtsBulkCanonicalLink_(newLink)?'Да':'Нет']);
+    mtsTransferUrlChanged_(oldLink,newLink)?'Да':'Нет']);
   return {sheet:history,row:history.getLastRow()};
 }
 function mtsTransferLinkHistoryFinish_(entry,status,message){
@@ -84,7 +88,7 @@ function mtsTransferRetryLinkHistory(){
         const cell=master.getRange(row,map['ссылка'][0]),state=mtsRoomsReadState_(cell);
         if(!state||String(state.eventId)!==String(v[3])||
            String(state.sessionId)!==String(v[4])||
-           mtsBulkCanonicalLink_(cell.getDisplayValue())!==mtsBulkCanonicalLink_(v[6]))
+           cell.getDisplayValue().trim()!==String(v[6]).trim())
           throw Error('Новая ссылка или ID в основном листе уже не совпадают с историей.');
         const result=mtsPartnerReplaceLinkForRow_(master,row,v[5],v[6]);
         mtsTransferLinkHistoryFinish_({sheet:history,row:p.historyRow},'Готово',
@@ -112,7 +116,7 @@ function mtsTransferCommit_(sh,map,item,newLink){
   const targetLink=String(newLink||'').trim();
   if(!/^https:\/\//i.test(targetLink)||!mtsBulkCanonicalLink_(targetLink))
     throw Error('API не вернул проверяемую новую HTTPS-ссылку.');
-  const changed=mtsBulkCanonicalLink_(targetLink)!==mtsBulkCanonicalLink_(oldLink);
+  const changed=mtsTransferUrlChanged_(oldLink,targetLink);
   const history=mtsTransferLinkHistoryStart_(sh,item,oldLink,targetLink);
   try{
     if(changed)cell.setValue(targetLink);
