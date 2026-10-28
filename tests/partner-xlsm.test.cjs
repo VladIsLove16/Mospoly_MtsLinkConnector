@@ -78,6 +78,7 @@ function fixture(options={}){
   const book={getSheetByName:n=>n==='ППС и расписание'?main:n==='МТС Партнёры'?registry:null};
   const props=new Map([['MTS_MASTER_SHEET','ППС и расписание']]);
   let opened=0,read=0;
+  let excelWrite=0;
   const context=vm.createContext({
     DriveApp:{getFileById:id=>{opened++;assert.equal(id,'1_FGxWJ206k45PwEWJjV-mR322Xog8qKL');
       return {getName:()=> 'Таблица партнёра.xlsm',getSize:()=>5000,
@@ -94,7 +95,18 @@ function fixture(options={}){
   });
   for(const file of ['PartnerXlsm.js','PartnerSync.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../src',file),'utf8'),context);
-  return {context,main,registry,sourceLink,reads:()=>read,opens:()=>opened};
+  context.mtsPartnerXlsmUpdateLink_=(fileId,sheetName,row,col,oldLink,newLink)=>{
+    assert.equal(fileId,'1_FGxWJ206k45PwEWJjV-mR322Xog8qKL');
+    assert.equal(sheetName,'Лист1');
+    assert.equal(col,4);
+    assert.equal(newLink,sourceLink);
+    assert.equal(row,2);
+    assert.equal(oldLink,sourceLink);
+    excelWrite++;
+    return {updated:false};
+  };
+  return {context,main,registry,sourceLink,reads:()=>read,opens:()=>opened,
+    writes:()=>excelWrite};
 }
 
 test('xlsm reader resolves shared rich strings and external meeting hyperlink',()=>{
@@ -144,13 +156,14 @@ test('duplicate meeting links in .xlsm block all writes',()=>{
   assert.ok(r.conflicts.some(s=>s.includes('Одна ссылка')));
   assert.equal(JSON.stringify(f.main.rows),before);
 });
-test('no-link rows are checked separately, never written into Excel',()=>{
+test('no-link rows are checked separately; existing Excel link delivery is idempotent',()=>{
   const f=fixture({noLink:true});
   const check=f.context.mtsPartnerCheckUnlinked_();
   assert.equal(check.missing.length,1);
   const sync=f.context.mtsPartnerRun_({dryRun:false,scope:'all'});
   assert.equal(sync.conflicts.length,0);
-  assert.equal(f.context.mtsPartnerPushLinkForRow_(f.main,2),false);
+  assert.equal(f.context.mtsPartnerPushLinkForRow_(f.main,2),true);
+  assert.equal(f.writes(),1);
 });
 
 test('Excel column names can be configured in partner registry without custom parser',()=>{
