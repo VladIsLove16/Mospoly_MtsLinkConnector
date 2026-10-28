@@ -11,7 +11,7 @@ const legacy='old-room@example.org';
 const link=(eventId,sessionId)=>
   `https://my.mts-link.ru/j/example/${eventId}/session/${sessionId}`;
 
-function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
+function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,brokenEvent=false,
   staleBinding=false,missingSource=false,multipleSessions=false,
   otherDisabledCount=0,sourceFlag='Нет',unconfirmedSource=false}={}){
   const accounts=[
@@ -94,6 +94,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
       for(const item of data)if(item.eventId===eventId){
         item.createdByUser={id:Number(payload.userId)};
         if(brokenLink)item.link=link(9000,item.id);
+        if(brokenEvent)item.eventId=9000;
       }
       return {};
     },
@@ -114,7 +115,11 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
       });
       return counts;
     },
-    mtsBulkMeetingIndex_:meetings=>({byId:new Map(meetings.map(m=>[String(m.id),m]))}),
+    mtsBulkMeetingIndex_:meetings=>({
+      byId:new Map(meetings.map(m=>[String(m.id),m])),
+      byEvent:new Map(meetings.filter(m=>m.eventId!=null)
+        .map(m=>String(m.eventId)).map(id=>[id,meetings.filter(m=>String(m.eventId)===id)]))
+    }),
     mtsBulkMatchMeeting_:(url,index)=>{
       const id=/\/session\/(\d+)/.exec(url);
       const meeting=id&&index.byId.get(id[1]);
@@ -214,15 +219,67 @@ test('only ten meetings are planned per run and already transferred rows are ski
   assert.equal(next.candidates.length,2);
 });
 
-test('changed link after API move stops batch; local state is preserved',()=>{
+test('changed API link after move still updates the owner and warns without rewriting public link',()=>{
   const f=fixture({brokenLink:true});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
+  const result=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(result.moved,2);
+  assert.equal(result.attempted,2);
+  assert.equal(result.error,'');
+  assert.equal(result.warnings.length,2);
+  assert.match(result.warnings[0],/API изменил ссылку/);
+  assert.equal(f.rows[0].account,'room270@example.org');
+  assert.equal(f.rows[0].state.ownerId,'270');
+  assert.equal(f.rows[0].state.ownerEmail,'room270@example.org');
+  assert.equal(f.rows[0].link,link(200,100));
+  assert.equal(f.rows[0].state.link,link(200,100));
+});
+
+test('changed event ID after API move blocks local ownership update',()=>{
+  const f=fixture({brokenEvent:true});
   const plan=f.ctx.mtsTransferOwnerPlan_({scope:'selected'});
   const result=f.ctx.mtsTransferOwnerApply_(plan);
   assert.equal(result.moved,0);
   assert.equal(result.attempted,1);
-  assert.match(result.error,/новую ссылку/);
+  assert.match(result.error,/изменился eventId/);
   assert.equal(f.rows[0].account,personal);
   assert.equal(f.rows[0].state.ownerId,'1');
+});
+
+test('recovers previously transferred owner from API without any repeat move',()=>{
+  const f=fixture({count:1,brokenLink:true});
+  f.ctx.mtsRoomsApi_('put','organization/events/200/move',{userId:'270'});
+  const originalPutCount=f.calls.filter(x=>x.type==='api').length;
+  const plan=f.ctx.mtsTransferRecoverPlan_('selected');
+  assert.equal(plan.candidates.length,1);
+  assert.equal(f.rows[0].state.ownerId,'1');
+  const result=f.ctx.mtsTransferRecoverApply_(plan);
+  assert.equal(result.recovered,1);
+  assert.equal(result.warnings.length,1);
+  assert.equal(f.rows[0].account,'room270@example.org');
+  assert.equal(f.rows[0].state.ownerId,'270');
+  assert.equal(f.rows[0].link,link(200,100));
+  assert.equal(f.ctx.mtsTransferRecoverPlan_('selected').candidates.length,0);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,originalPutCount,
+    'recovery must not call PUT /move');
+});
+
+test('recovery completes a partial Sheets write when state was saved but account was not',()=>{
+  const f=fixture({count:1});
+  f.ctx.mtsRoomsApi_('put','organization/events/200/move',{userId:'270'});
+  f.rows[0].state.ownerId='270';
+  const result=f.ctx.mtsTransferRecoverApply_(f.ctx.mtsTransferRecoverPlan_('selected'));
+  assert.equal(result.recovered,1);
+  assert.equal(f.rows[0].account,'room270@example.org');
+});
+
+test('recovery refuses mismatched meeting IDs and never issues an API move',()=>{
+  const f=fixture({count:1,staleBinding:true});
+  f.ctx.mtsRoomsApi_('put','organization/events/200/move',{userId:'270'});
+  const before=f.calls.filter(x=>x.type==='api').length;
+  assert.throws(()=>f.ctx.mtsTransferRecoverPlan_('selected'),/ID сохранённой встречи/);
+  assert.equal(f.rows[0].account,personal);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,before);
 });
 
 test('unknown former owner or conflicting binding never triggers a move',()=>{
