@@ -1,6 +1,6 @@
 /**
  * Move permanent meetings away from accounts explicitly marked "Нет".
- * Does not create meetings, access records, or change links in the sheet.
+ * Does not create meetings or access records. Updates links when the API changes them.
  * The authoritative source is the organisation API, never a title match.
  */
 const MTS_OWNER_TRANSFER=Object.freeze({maxBatch:10,verifyAttempts:3});
@@ -10,10 +10,11 @@ function mtsTransferEmail_(value){return String(value||'').trim().toLowerCase();
 const MTS_LINK_HISTORY=Object.freeze({
   sheet:'МТС История ссылок',
   headers:['Время','Строка','Партнёр','eventId','sessionId','Старая ссылка',
-    'Новая ссылка','Старый владелец','Новый владелец','Статус','Комментарий']
+    'Новая ссылка','Старый владелец','Новый владелец','Статус','Комментарий',
+    'Изменилась ли ссылка']
 });
-/** Audit the API-side URL change before writing either local or partner cells. */
-function mtsTransferLinkHistoryStart_(sh,item,oldLink,newLink){
+/** Keep the existing history layout; append and backfill the new flag in place. */
+function mtsTransferLinkHistorySheet_(){
   const book=SpreadsheetApp.getActiveSpreadsheet();
   let history=book.getSheetByName(MTS_LINK_HISTORY.sheet);
   if(!history)history=book.insertSheet(MTS_LINK_HISTORY.sheet);
@@ -21,13 +22,32 @@ function mtsTransferLinkHistoryStart_(sh,item,oldLink,newLink){
   if(!history.getLastRow())history.getRange(1,1,1,headers.length).setValues([headers]);
   else{
     const actual=history.getRange(1,1,1,headers.length).getDisplayValues()[0];
-    if(headers.some((s,i)=>actual[i]!==s))
+    if(headers.slice(0,-1).some((s,i)=>actual[i]!==s))
       throw Error('На листе «'+MTS_LINK_HISTORY.sheet+'» неожиданные заголовки.');
+    if(!actual[headers.length-1]){
+      const last=history.getLastRow();
+      const newCol=history.getRange(1,headers.length,last,1).getDisplayValues();
+      if(newCol.slice(1).some(row=>row[0]))
+        throw Error('В истории ссылок уже заняты ячейки нового столбца.');
+      history.getRange(1,headers.length).setValue(headers[headers.length-1]);
+      if(last>1){
+        const links=history.getRange(2,6,last-1,2).getDisplayValues();
+        history.getRange(2,headers.length,last-1,1).setValues(links.map(v=>[
+          mtsBulkCanonicalLink_(v[0])!==mtsBulkCanonicalLink_(v[1])?'Да':'Нет']));
+      }
+    }else if(actual[headers.length-1]!==headers[headers.length-1])
+      throw Error('На листе «'+MTS_LINK_HISTORY.sheet+'» неожиданный новый столбец.');
   }
+  return history;
+}
+/** Audit every confirmed owner change, even if the public URL stays the same. */
+function mtsTransferLinkHistoryStart_(sh,item,oldLink,newLink){
+  const history=mtsTransferLinkHistorySheet_();
   const map=mtsRoomsHeaderMap_(sh),partner=map['партнёр']&&map['партнёр'][0]?
     mtsRoomsCell_(sh,item.row,map['партнёр'][0]):'';
   history.appendRow([new Date(),item.row,partner,item.eventId,item.sessionId,
-    oldLink,newLink,item.sourceEmail,item.target.email,'Ожидает синхронизации','']);
+    oldLink,newLink,item.sourceEmail,item.target.email,'Ожидает синхронизации','',
+    mtsBulkCanonicalLink_(oldLink)!==mtsBulkCanonicalLink_(newLink)?'Да':'Нет']);
   return {sheet:history,row:history.getLastRow()};
 }
 function mtsTransferLinkHistoryFinish_(entry,status,message){
@@ -42,9 +62,7 @@ function mtsTransferRetryLinkHistory(){
   const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
   const history=book.getSheetByName(MTS_LINK_HISTORY.sheet);
   if(!history||history.getLastRow()<2){ui.alert('Нет незавершённых замен ссылок.');return;}
-  const headers=history.getRange(1,1,1,MTS_LINK_HISTORY.headers.length).getDisplayValues()[0];
-  if(MTS_LINK_HISTORY.headers.some((s,i)=>headers[i]!==s))
-    throw Error('Неожиданные столбцы истории ссылок.');
+  mtsTransferLinkHistorySheet_();
   const master=mtsMeetingMaster_(),map=mtsRoomsHeaderMap_(master);
   const pending=history.getRange(2,1,history.getLastRow()-1,MTS_LINK_HISTORY.headers.length)
     .getDisplayValues().map((v,i)=>({values:v,historyRow:i+2}))
@@ -95,7 +113,7 @@ function mtsTransferCommit_(sh,map,item,newLink){
   if(!/^https:\/\//i.test(targetLink)||!mtsBulkCanonicalLink_(targetLink))
     throw Error('API не вернул проверяемую новую HTTPS-ссылку.');
   const changed=mtsBulkCanonicalLink_(targetLink)!==mtsBulkCanonicalLink_(oldLink);
-  const history=changed?mtsTransferLinkHistoryStart_(sh,item,oldLink,targetLink):null;
+  const history=mtsTransferLinkHistoryStart_(sh,item,oldLink,targetLink);
   try{
     if(changed)cell.setValue(targetLink);
     state.ownerId=String(item.target.id);
@@ -108,10 +126,11 @@ function mtsTransferCommit_(sh,map,item,newLink){
       const partner=mtsPartnerReplaceLinkForRow_(sh,item.row,oldLink,targetLink);
       mtsTransferLinkHistoryFinish_(history,'Готово',
         partner.backup?'Резервная копия Excel: '+partner.backup:'Ссылка партнёра обновлена или уже совпадает.');
-    }
+    }else mtsTransferLinkHistoryFinish_(history,'Готово','Владелец обновлён, ссылка не изменилась.');
     return {linkChanged:changed};
   }catch(e){
-    if(history){try{mtsTransferLinkHistoryFinish_(history,'Требуется исправление',String(e.message||e));}
+    if(history){try{mtsTransferLinkHistoryFinish_(history,
+      changed?'Требуется исправление':'Ошибка сохранения',String(e.message||e));}
       catch(logError){console.warn('Ошибка истории ссылок: '+String(logError));}}
     throw e;
   }
@@ -173,67 +192,70 @@ function mtsTransferOwnerPlan_(options){
   const seen=new Set(),eligible=[],issues=[];
   let skipped=0;
   for(const row of rows){
-    const recorded=mtsTransferEmail_(mtsRoomsCell_(sh,row,map['аккаунт'][0]));
-    const cell=sh.getRange(row,map['ссылка'][0]);
-    const link=cell.getDisplayValue().trim();
-    if(!link){skipped++;continue;}
-    const state=mtsRoomsReadState_(cell);
-    const matched=mtsBulkMatchMeeting_(link,index);
-    const meeting=state&&state.sessionId&&index.byId.get(String(state.sessionId))||matched.meeting;
-    if(!meeting){
-      if(sources.has(recorded))issues.push('Строка '+row+': '+matched.reason);
-      else skipped++;
-      continue;
+    try{
+      const recorded=mtsTransferEmail_(mtsRoomsCell_(sh,row,map['аккаунт'][0]));
+      const cell=sh.getRange(row,map['ссылка'][0]);
+      const link=cell.getDisplayValue().trim();
+      if(!link){skipped++;continue;}
+      const state=mtsRoomsReadState_(cell);
+      const matched=mtsBulkMatchMeeting_(link,index);
+      const meeting=state&&state.sessionId&&index.byId.get(String(state.sessionId))||matched.meeting;
+      if(!meeting){
+        if(sources.has(recorded))issues.push('Строка '+row+': '+matched.reason);
+        else skipped++;
+        continue;
+      }
+      const source=disabledById.get(String(meeting.createdByUser&&meeting.createdByUser.id||''));
+      if(!source){skipped++;continue;}
+      const eventId=String(meeting.eventId||''),sessionId=String(meeting.id);
+      if(!/^\d+$/.test(eventId)||!/^\d+$/.test(sessionId)){
+        issues.push('Строка '+row+': API не вернул числовые ID встречи.');continue;
+      }
+      if(!mtsBulkCanonicalLink_(meeting.link)){
+        issues.push('Строка '+row+': API не вернул проверяемую HTTPS-ссылку.');continue;
+      }
+      if(seen.has(sessionId)){
+        issues.push('Строка '+row+': одна встреча указана в нескольких строках.');continue;
+      }
+      seen.add(sessionId);
+      if((byEvent.get(eventId)||0)!==1){
+        issues.push('Строка '+row+': у мероприятия несколько сессий; перенос затронет их все.');continue;
+      }
+      if(!state||String(state.sessionId)!==sessionId||
+         String(state.eventId)!==eventId||
+         mtsBulkCanonicalLink_(state.link)!==mtsBulkCanonicalLink_(link)){
+        issues.push('Строка '+row+': нет корректной привязки ссылки к ID/владельцу. '+
+          'Сначала выполните «Привязать существующие».');continue;
+      }
+      eligible.push({row,sourceEmail:source.email,sourceId:source.id,
+        recordedEmail:recorded,eventId,sessionId,link,apiLink:String(meeting.link||'')});
+    }catch(e){
+      issues.push('Строка '+row+': ошибка проверки — '+String(e.message||e));
     }
-    const source=disabledById.get(String(meeting.createdByUser&&meeting.createdByUser.id||''));
-    if(!source){skipped++;continue;}
-    const eventId=String(meeting.eventId||''),sessionId=String(meeting.id);
-    if(!/^\d+$/.test(eventId)||!/^\d+$/.test(sessionId)){
-      issues.push('Строка '+row+': API не вернул числовые ID встречи.');continue;
-    }
-    if(!mtsBulkCanonicalLink_(meeting.link)){
-      issues.push('Строка '+row+': API не вернул проверяемую HTTPS-ссылку.');continue;
-    }
-    if(seen.has(sessionId)){
-      issues.push('Строка '+row+': одна встреча указана в нескольких строках.');continue;
-    }
-    seen.add(sessionId);
-    if((byEvent.get(eventId)||0)!==1){
-      issues.push('Строка '+row+': у мероприятия несколько сессий; перенос затронет их все.');continue;
-    }
-    if(!state||String(state.sessionId)!==sessionId||
-       String(state.eventId)!==eventId||
-       mtsBulkCanonicalLink_(state.link)!==mtsBulkCanonicalLink_(link)){
-      issues.push('Строка '+row+': нет корректной привязки ссылки к ID/владельцу. '+
-        'Сначала выполните «Привязать существующие».');continue;
-    }
-    eligible.push({row,sourceEmail:source.email,sourceId:source.id,
-      recordedEmail:recorded,eventId,sessionId,link,apiLink:String(meeting.link||'')});
   }
-  if(issues.length)throw Error('Перенос отменён: есть сомнительные строки.\n'+
-    issues.slice(0,12).join('\n')+(issues.length>12?'\nИ ещё '+(issues.length-12)+' ошибок.':''));
   const candidates=[];
   for(const item of eligible){
-    if(candidates.length>=MTS_OWNER_TRANSFER.maxBatch)break;
+    if(scope==='all'&&candidates.length>=MTS_OWNER_TRANSFER.maxBatch)break;
     const target=targets.find(m=>capacity.get(String(m.id))>0);
     if(!target)break;
     candidates.push({...item,target});
     capacity.set(String(target.id),capacity.get(String(target.id))-1);
   }
   return {scope,disabledOwners:sources.size,
-    sh,map,eligible:eligible.length,skipped,candidates};
+    sh,map,eligible:eligible.length,skipped,candidates,issues};
 }
 
 function mtsTransferOwnerApply_(previous){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Перенос владельца: уже выполняется другая операция.');
-  const result={moved:0,attempted:0,remaining:0,error:'',warnings:[]};
+  const result={moved:0,attempted:0,remaining:0,error:'',errors:[],warnings:[]};
   try{
     // The dialog happens without a lock. Recheck ownership, capacity and IDs after confirmation.
     const plan=mtsTransferOwnerPlan_({scope:previous.scope});
     if(plan.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(',')!==
        previous.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(','))
       throw Error('Список встреч изменился после подтверждения. Проверьте его заново.');
+    result.warnings.push(...plan.issues);
     for(const item of plan.candidates){
       result.attempted++;
       try{
@@ -270,11 +292,13 @@ function mtsTransferOwnerApply_(previous){
           ': ссылка обновлена у нас и у партнёра; изменение записано в историю.');
         result.moved++;
       }catch(e){
-        result.error='Строка '+item.row+': '+String(e.message||e)+
-          '. API-запрос мог уже перенести встречу! Проверьте владельца и ссылку вручную.';
-        break;
+        result.errors.push('Строка '+item.row+': '+String(e.message||e)+
+          '. API-запрос мог уже перенести встречу! Проверьте владельца и ссылку вручную.');
+        // Never retry this uncertain API operation automatically. Continue with
+        // the other selected meetings and report each failure independently.
       }
     }
+    result.error=result.errors.join('\n');
     result.remaining=plan.eligible-result.moved;
     return result;
   }finally{lock.releaseLock();}
@@ -403,24 +427,34 @@ function mtsTransferOwnerPrompt_(scope){
   try{
     const plan=mtsTransferOwnerPlan_({scope});
     if(!plan.candidates.length){
-      ui.alert('Встреч аккаунтов с «Использовать» = Нет для переноса не найдено. '+
-        'Другие строки не менялись.');return;
+      ui.alert('Нет встреч, которые можно безопасно перенести. '+
+        'Другие строки не менялись.'+(plan.issues.length?
+        '\nТребуют внимания:\n'+plan.issues.slice(0,12).join('\n')+
+        (plan.issues.length>12?'\nОстальных проблем: '+(plan.issues.length-12):''):''));return;
     }
-    const list=plan.candidates.map(x=>'Строка '+x.row+': '+x.sourceEmail+
+    const list=plan.candidates.slice(0,20).map(x=>'Строка '+x.row+': '+x.sourceEmail+
       ' / '+x.sessionId+' → Комната '+x.target.number).join('\n');
     const answer=ui.alert('Подтвердите перенос владельца',
       'Источники: аккаунты с «Использовать» = Нет ('+plan.disabledOwners+').\n'+
-      'Будут перенесены '+plan.candidates.length+' встреч (из '+plan.eligible+
-      ' подходящих, не более '+MTS_OWNER_TRANSFER.maxBatch+' за запуск).\n'+list+
+      'Запланировано '+plan.candidates.length+' встреч (из '+plan.eligible+' подходящих).\n'+
+      (scope==='all'?'В режиме всего листа — не более '+MTS_OWNER_TRANSFER.maxBatch+' за запуск.\n':'')+
+      list+(plan.candidates.length>20?'\nИ ещё '+(plan.candidates.length-20)+' встреч.':'')+
+      (plan.issues.length?'\nПроблемных строк будет пропущено: '+plan.issues.length+'.':'')+
       '\n\nЭто изменит владельца в МТС Линк! Если API изменит ссылку, '+
       'она будет обновлена у нас и у партнёра, а прежняя сохранится в истории. '+
-      'Для Excel создаётся резервная копия. Продолжить?',ui.ButtonSet.YES_NO);
+      'Для Excel создаётся резервная копия. Ошибка отдельной строки не остановит остальные. '+
+      'Продолжить?',ui.ButtonSet.YES_NO);
     if(answer!==ui.Button.YES)return;
     const result=mtsTransferOwnerApply_(plan);
-    ui.alert('Перенесено: '+result.moved+'\nОсталось подходящих: '+result.remaining+
-      (result.error?'\nОСТАНОВЛЕНО: '+result.error:'\nВладелец и ID подтверждены.')+
-      (result.warnings.length?'\nПРЕДУПРЕЖДЕНИЯ:\n'+result.warnings.join('\n'):'')+
-      '\nДля следующих встреч запустите команду ещё раз.');
+    const notes=[...result.errors,...result.warnings];
+    ui.alert('Перенесено: '+result.moved+' из '+result.attempted+' попыток'+
+      '\nОшибок переноса: '+result.errors.length+
+      '\nПропущено при проверке: '+plan.issues.length+
+      '\nОсталось подходящих: '+result.remaining+
+      (notes.length?'\nТребуют внимания:\n'+notes.slice(0,18).join('\n')+
+        (notes.length>18?'\nОстальных сообщений: '+(notes.length-18):''):
+        '\nВладельцы и ID подтверждены.')+
+      (result.remaining?'\nДля оставшихся встреч повторите команду.':''));
   }catch(e){ui.alert('Перенос отменён: '+String(e.message||e));throw e;}
 }
 function mtsTransferOwnerSelected(){return mtsTransferOwnerPrompt_('selected');}
