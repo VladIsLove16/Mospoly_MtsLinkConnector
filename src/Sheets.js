@@ -73,5 +73,11 @@ function mtsRoomsReadState_(cell) {
 function mtsRoomsSaveState_(cell, state) {
   cell.setNote(MTS_ROOMS.statePrefix + JSON.stringify(state));
   SpreadsheetApp.flush();
+  // Editor links are auxiliary: a Sheets formatting issue must never retry
+  // an already created/updated meeting in the MTS Link API.
+  if(typeof mtsEditorUpdateForCell_==='function'){
+    try{mtsEditorUpdateForCell_(cell,state);}
+    catch(e){console.warn('Не удалось обновить ссылку редактора: '+String(e));}
+  }
 }
 

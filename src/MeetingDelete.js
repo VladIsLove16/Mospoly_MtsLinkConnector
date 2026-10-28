@@ -103,6 +103,10 @@ function mtsDeleteApply_(previous){
           sourceEmail:plan.sourceEmail,...item
         }));
         cell.clearContent();
+        if(typeof mtsEditorClearForRow_==='function'){
+          try{mtsEditorClearForRow_(plan.sh,item.row);}
+          catch(e){console.warn('Не удалось очистить ссылку редактора, строка '+item.row+': '+String(e));}
+        }
         plan.sh.getRange(item.row,plan.map['аккаунт'][0]).clearContent();
         if(plan.map['дата создания']&&plan.map['дата создания'].length===1)
           plan.sh.getRange(item.row,plan.map['дата создания'][0]).clearContent();
