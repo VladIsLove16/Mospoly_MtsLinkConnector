@@ -142,3 +142,22 @@ test('no-link rows are checked separately, never written into Excel',()=>{
   assert.equal(sync.conflicts.length,0);
   assert.equal(f.context.mtsPartnerPushLinkForRow_(f.main,2),false);
 });
+
+test('Excel column names can be configured in partner registry without custom parser',()=>{
+  const f=fixture();
+  f.registry.rows[0].push('дисциплина','преподаватель','почта преподавателя',
+    'ссылка','почта менеджеров преподавателя');
+  f.registry.rows[1].push('Наименование дисциплины/практики, etc','ППС','Контакт',
+    'Постоянная ссылка для проведения занятий в МТС-Линк','Несуществующее поле');
+  const ref=f.context.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0];
+  const src=f.context.mtsPartnerSource_(ref);
+  assert.equal(src.rows[0].values[0],'Обновлённая физика');
+  assert.equal(src.rows[0].values[1],'Петрова Анна');
+  assert.equal(src.rows[0].values[2],'first@partner.edu');
+  assert.equal(src.rows[0].contactEmails.length,2);
+  assert.ok(src.warnings.some(x=>x.includes('Несуществующее поле')));
+  const report=f.context.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(report.conflicts.length,0);
+  assert.ok(report.warnings.length>0);
+  assert.equal(f.main.rows[1][0],'Обновлённая физика');
+});
