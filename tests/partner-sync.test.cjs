@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 class Sheet {
-  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;}
+  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();}
   getName(){return this.name;}
   getSheetId(){return this.name;}
   getLastRow(){return this.rows.length;}
@@ -21,6 +21,8 @@ class Sheet {
       getDisplayValues:()=>Array.from({length:n},(_,i)=>
         Array.from({length:width},(_,j)=>String((sheet.rows[row+i-1]||[])[col+j-1]??''))),
       getDisplayValue:()=>String((sheet.rows[row-1]||[])[col-1]??''),
+      getNote:()=>sheet.notes.get(row+':'+col)||'',
+      setNote:value=>sheet.notes.set(row+':'+col,value),
       setValue:value=>{while(sheet.rows.length<row)sheet.rows.push([]);
         sheet.rows[row-1][col-1]=value;},
       setValues:arr=>{arr.forEach((v,i)=>v.forEach((x,j)=>{
@@ -44,11 +46,15 @@ function fixture() {
     ['partner-test','Партнёр','да','partner-id-1','Партнёр А']]);
   const ownBook={getSheetByName:n=>n==='Основная'?main:n==='МТС Партнёры'?registry:null};
   const properties=new Map([['MTS_MASTER_SHEET','Основная']]);
+  const prompts=[];
+  const ui={ButtonSet:{YES_NO:'YES_NO'},Button:{YES:'YES'},
+    alert:(...args)=>{prompts.push(args);return 'YES';}};
   const sandbox={
     SpreadsheetApp:{
       getActiveSpreadsheet:()=>ownBook,
       openById:id=>{assert.equal(id,'partner-test');return {getSheetByName:n=>n==='Партнёр'?partner:null};},
       getActiveSheet:()=>main,
+      getUi:()=>ui,
       newDataValidation:()=>({requireValueInRange(){return this;},
         setAllowInvalid(){return this;},build:()=>({valid:true})})
     },
@@ -57,21 +63,32 @@ function fixture() {
       deleteProperty:k=>properties.delete(k)
     })},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
-    Utilities:{getUuid:()=>'internal-partner-uuid-1'}
+    Utilities:{getUuid:()=>'internal-partner-uuid-1'},
+    mtsMeetingMaster_:()=>main,
+    mtsRoomsReadState_:cell=>{
+      const note=cell.getNote();
+      return note.startsWith('MTS_ROOMS_STATE_V1\n')?
+        JSON.parse(note.slice('MTS_ROOMS_STATE_V1\n'.length)):null;
+    },
+    mtsBulkRows_:sh=>Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
   };
   const c=vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerSync.js'),'utf8'),c);
-  return {c,main,partner,registry};
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerImport.js'),'utf8'),c);
+  return {c,main,partner,registry,prompts};
 }
-test('preview does not modify partner or master sheets',()=>{
+test('unlinked partner row is a warning, not an implicit match or a write',()=>{
   const f=fixture(),before=JSON.stringify([f.main.rows,f.partner.rows]);
   const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
-  assert.equal(result.planned,1);
+  assert.equal(result.planned,0);
   assert.equal(result.conflicts.length,0);
+  assert.ok(result.warnings.some(x=>x.includes('ссылка не указана')));
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
 });
-test('link sync does not create foreign IDs and survives changing teacher and subject',()=>{
+test('explicit delivery writes link, then sync survives changing teacher and subject',()=>{
   const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n{"eventId":"42","sessionId":"99"}');
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
   const first=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
   assert.equal(first.conflicts.length,0);
   assert.equal(f.partner.rows[1][4],'https://meet.example/42');
@@ -106,12 +123,14 @@ test('conflicting meeting links are never overwritten',()=>{
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
 });
 
-test('duplicate composite key stops write operations',()=>{
+test('duplicate no-link composite key produces warnings, not a global sync stop',()=>{
   const f=fixture();
   f.partner.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu','']);
   const snapshot=JSON.stringify([f.main.rows,f.partner.rows]);
   const r=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
-  assert.ok(r.conflicts.length>0);
+  assert.equal(r.conflicts.length,0);
+  assert.ok(r.warnings.length>0);
+  assert.ok(f.c.mtsPartnerCheckUnlinked_().issues.some(x=>x.includes('Повтор без ссылки')));
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),snapshot);
 });
 
@@ -171,18 +190,30 @@ test('legacy foreign ID связь is never overwritten or used for matching',()
   const f=fixture();
   f.partner.rows[0].push('ID связи');
   f.partner.rows[1].push('legacy-id-not-ours');
+  f.c.mtsPartnerPushLinkForRow_(f.main,2);
   const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
   assert.equal(result.conflicts.length,0);
   assert.equal(f.partner.rows[1][5],'legacy-id-not-ours');
   assert.equal(f.partner.rows[1][4],'https://meet.example/42');
 });
 
-test('link delivery refuses ambiguous initial teacher+subject matches',()=>{
+test('link delivery uses first free matching row when duplicate records are interchangeable',()=>{
   const f=fixture();
-  f.partner.rows.push(['Математика','Иванов','other@example.edu','manager@example.edu','']);
-  assert.throws(()=>f.c.mtsPartnerPushLinkForRow_(f.main,2),/однозначно/);
-  assert.equal(f.partner.rows[1][4],'');
-  assert.equal(f.partner.rows[2][4],'');
+  f.partner.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu','']);
+  f.main.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu',
+    'https://meet.example/43','Партнёр А']);
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n{"eventId":"42"}');
+  f.main.getRange(3,5).setNote('MTS_ROOMS_STATE_V1\n{"eventId":"43"}');
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,3),true);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.equal(f.partner.rows[2][4],'https://meet.example/43');
+  assert.match(f.partner.getRange(2,5).getNote(),/eventId":"42/);
+  assert.match(f.partner.getRange(3,5).getNote(),/eventId":"43/);
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true,'retry is idempotent');
+  f.main.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu',
+    'https://meet.example/44','Партнёр А']);
+  assert.throws(()=>f.c.mtsPartnerPushLinkForRow_(f.main,4),/нет свободной строки/);
 });
 
 test('two different partner rows with one link are a blocking conflict',()=>{
@@ -194,4 +225,91 @@ test('two different partner rows with one link are a blocking conflict',()=>{
   const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
   assert.ok(result.conflicts.some(x=>/Одна ссылка/.test(x)));
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
+});
+
+test('imports missing partner rows with and without links, then is idempotent',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Физика','Петрова','new@example.edu','', '']);
+  f.partner.rows.push(['История','Сидоров','history@example.edu','',
+    'https://meet.example/901']);
+  const preview=f.c.mtsPartnerImportPlan_();
+  assert.equal(preview.candidates.length,2);
+  assert.equal(f.main.rows.length,2,'preview never writes');
+  const r=f.c.mtsPartnerImportApply_(preview);
+  assert.equal(r.imported,2);
+  assert.equal(f.main.rows.length,4);
+  assert.deepEqual(f.main.rows.slice(2).map(r=>r[0]).sort(),['История','Физика']);
+  assert.equal(f.main.rows[2][5],'Партнёр А');
+  assert.ok(f.main.rows.slice(2).some(r=>r[4]==='https://meet.example/901'));
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('imports only missing multiplicity of identical unlinked partner rows',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Математика','Иванов','teacher@example.edu',
+    'manager@example.edu','']);
+  const preview=f.c.mtsPartnerImportPlan_();
+  assert.equal(preview.candidates.length,1,'one matching master row already exists');
+  assert.equal(f.c.mtsPartnerImportApply_(preview).imported,1);
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('registry field mappings resolve foreign headers and report missing optional fields',()=>{
+  const f=fixture();
+  f.partner.rows[0]=['Название предмета','Педагог','Почта','Менеджеры','Линк'];
+  f.registry.rows[0].push('дисциплина','преподаватель','почта преподавателя',
+    'ссылка','почта менеджеров преподавателя');
+  f.registry.rows[1].push('Название предмета','Педагог','Почта',
+    'Линк','Столбца нет');
+  const source=f.c.mtsPartnerSource_(f.c.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0]);
+  assert.equal(source.h['дисциплина'],1);
+  assert.equal(source.columnMap['ссылка'],5);
+  assert.equal(source.rows[0].values[0],'Математика');
+  assert.ok(source.warnings.some(x=>x.includes('Столбца нет')));
+  assert.equal(f.c.mtsPartnerRun_({dryRun:true,scope:'all'}).conflicts.length,0);
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('note delivery preserves partner notes and updates our own marked block',()=>{
+  const f=fixture(),cell=f.partner.getRange(2,5),from=f.main.getRange(2,5);
+  cell.setNote('Заметка партнёра');
+  from.setNote('MTS_ROOMS_STATE_V1\n{"ownerId":"1"}');
+  f.c.mtsPartnerPushLinkForRow_(f.main,2);
+  assert.match(cell.getNote(),/Заметка партнёра/);
+  assert.match(cell.getNote(),/ownerId":"1/);
+  from.setNote('MTS_ROOMS_STATE_V1\n{"ownerId":"270"}');
+  f.c.mtsPartnerPushLinkForRow_(f.main,2);
+  assert.match(cell.getNote(),/ownerId":"270/);
+  assert.ok(!cell.getNote().includes('ownerId":"1'));
+  assert.equal((cell.getNote().match(/\[MTS LINK SYNC NOTE\]/g)||[]).length,1);
+});
+
+test('retry command sends existing meeting link with note without creating a meeting',()=>{
+  const f=fixture(),from=f.main.getRange(2,5);
+  from.setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({title:'Математика',ownerId:'1',
+    eventId:'42',sessionId:'99',link:'https://meet.example/42'}));
+  f.c.mtsPartnerDeliverSelected();
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.match(f.partner.getRange(2,5).getNote(),/sessionId":"99/);
+  assert.ok(f.prompts.some(x=>String(x[0]).includes('Передано/подтверждено')));
+});
+
+test('same teacher and subject with different emails are reported but not interchanged',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Математика','Иванов','different@example.edu',
+    'manager@example.edu','']);
+  const check=f.c.mtsPartnerCheckUnlinked_();
+  assert.ok(check.issues.some(x=>/почты различаются/.test(x)));
+  f.c.mtsPartnerPushLinkForRow_(f.main,2);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.equal(f.partner.rows[2][4],'');
+});
+
+test('import plan is invalidated when partner source changes before applying',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Физика','Петрова','new@example.edu','', '']);
+  const plan=f.c.mtsPartnerImportPlan_();
+  f.partner.rows[2][0]='Биология';
+  assert.throws(()=>f.c.mtsPartnerImportApply_(plan),/изменились/);
+  assert.equal(f.main.rows.length,2);
 });
