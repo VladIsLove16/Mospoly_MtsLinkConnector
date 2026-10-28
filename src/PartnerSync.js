@@ -38,16 +38,16 @@ function mtsPartnerKey_(r,h){
 }
 function mtsPartnerEmails_(value){
   return [...new Set((String(value||'').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)||[])
-    .map(x=>x.toLowerCase()))].sort();
+    .map(x=>x.toLowerCase()))];
 }
-/** Before a link exists only the partner, teacher, subject and teacher emails
- * identify an interchangeable group. Do not use master row positions.
+/** Before a link exists only the partner, teacher, subject and FIRST teacher
+ * email identify an interchangeable group. Do not use master row positions.
  */
 function mtsPartnerSignature_(r,h){
   const key=mtsPartnerKey_(r,h);
   if(!key)return '';
   const emails=r.contactEmails||mtsPartnerEmails_(mtsPartnerGet_(r,h,'почта преподавателя'));
-  return key+'|'+[...emails].sort().join(',');
+  return key+'|'+(emails[0]||'');
 }
 function mtsPartnerRows_(sh,h){
   if(sh.getLastRow()<2)return [];
@@ -501,10 +501,12 @@ function mtsPartnerPlan_(opts){
         }
         const source=mtsPartnerGet_(p,ph,field);
         const dest=mtsPartnerGet_(m,mh,field);
-        if(field==='почта преподавателя'&&p.contactEmails){
-          if(p.contactEmails.length&&
-             !mtsXlsmEmails_(dest).some(email=>p.contactEmails.includes(email)))
-            ops.push({side:'master',field,value:p.contactEmails[0]});
+        if(field==='почта преподавателя'){
+          const email=(p.contactEmails&&p.contactEmails[0])||mtsPartnerEmails_(source)[0]||'';
+          if(email&&email!==dest)ops.push({side:'master',field,value:email});
+          else if(!email&&ref.mapping&&ref.mapping[field])
+            warnings.push(ref.partnerName+', строка '+p.row+
+              ': email преподавателя не найден; сохранено старое значение.');
           continue;
         }
         // Empty partner values cannot erase master data.
