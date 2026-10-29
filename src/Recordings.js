@@ -201,7 +201,7 @@ function mtsRecFillSourceInfo_(c) {
   let duration = Number(c.get('Длительность записи, с')) || 0;
   let size = Number(c.get('Размер исходной записи, байт')) || 0;
   const id = c.get('ID записи');
-  if ((!duration || !size) && /^\\d+$/.test(id)) {
+  if ((!duration || !size) && /^\d+$/.test(id)) {
     try {
       const fields = mtsRecSourceFields_(mtsRoomsApi_('get', 'fileSystem/file/' + encodeURIComponent(id)));
       if (!duration && fields['Длительность записи, с']) {
@@ -221,7 +221,7 @@ function mtsRecFillSourceInfo_(c) {
  */
 function mtsRecProgressIndex_(contexts) {
   const ids = new Set((contexts || []).map(c => String(c.get('ID конвертации') || ''))
-    .filter(x => /^\\d+$/.test(x)));
+    .filter(x => /^\d+$/.test(x)));
   const index = new Map();
   if (!ids.size) return index;
   const from = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
