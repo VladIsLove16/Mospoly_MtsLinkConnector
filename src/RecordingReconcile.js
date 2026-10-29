@@ -60,6 +60,17 @@ function mtsRecReconcileOne_(c) {
   const ystate=c.get('Яндекс: статус'),ypath=c.get('Яндекс: путь');
   if(ystate==='Загружено'&&ypath) {
     fill('Яндекс: открыть файл',mtsYdPrivateLink_(ypath));
+    if(!c.get('Яндекс: размер, байт')){
+      try{
+        const resource=mtsYdGetResource_(ypath);
+        const expected=Number(c.get('Размер MP4, байт'));
+        if(!resource||resource.type!=='file'||!Number.isSafeInteger(expected)||
+           expected<=0||Number(resource.size)!==expected)
+          throw Error('Не удалось повторно подтвердить файл и размер.');
+        mtsYdConfirmFile_(c,resource);
+        result.filled++;
+      }catch(e){result.errors.push('Яндекс: '+String(e.message||e).slice(0,110));}
+    }
   }
   // Recheck an already-saved import if the terminal status is missing.
   // This cannot re-submit MP4 and never makes the file public.
