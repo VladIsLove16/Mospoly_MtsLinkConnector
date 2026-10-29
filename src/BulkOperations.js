@@ -645,7 +645,7 @@ function mtsBulkCheck_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
-    const rows=selected.rows.slice(0,MTS_REC_RECONCILE_LIMIT);
+    const rows=selected.rows.slice(0,10);
     const stats={'Обработано строк':0,'Проверено незавершённых':0,
       'Новых готовых MP4':0,'Дозаполнено полей':0,
       'Осталось за пределом 10 строк':selected.rows.length-rows.length};
@@ -738,7 +738,7 @@ function mtsBulkCheckYandex_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
-    const rows=selected.rows.slice(0,MTS_REC_RECONCILE_LIMIT);
+    const rows=selected.rows.slice(0,10);
     const stats={'Обработано строк':0,'Проверено незавершённых загрузок':0,
       'Новых подтверждений загрузки':0,'Дозаполнено полей':0,
       'Осталось за пределом 10 строк':selected.rows.length-rows.length};
