@@ -83,7 +83,8 @@ function mtsAutoDiscover_(ctx){
         'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
         'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
         'Название записи':String(item.name||row.title),
-        'Статус конвертации':'Найдена, не конвертирована'
+        'Статус конвертации':'Найдена, не конвертирована',
+        ...mtsRecSourceFields_(item)
       });
       seen.add(id);added++;
     }
@@ -135,9 +136,13 @@ function mtsAutoConvert_(ctx){
     if(old&&old.id){
       c.set('ID конвертации',String(old.id));
       c.set('Статус конвертации',String(old.state||'waiting').toLowerCase());
+      const pct=Number(old.progress);
+      if(old.progress!=null&&old.progress!==''&&Number.isFinite(pct)&&pct>=0&&pct<=100)
+        c.set('Прогресс конвертации, %',pct);
       existing++;continue;
     }
     if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+    mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
     try{
@@ -156,9 +161,10 @@ function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
     !['completed','failed','canceled','cancelled'].includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
+  const progress=mtsRecProgressIndex_(cands);
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
-    try{if(mtsRecRefresh_(c)==='completed')done++;checked++;}
+    try{if(mtsRecRefresh_(c,progress)==='completed')done++;checked++;}
     catch(e){c.set('Комментарий',String(e.message||e).slice(0,300));}
   }return {checked,done};
 }
