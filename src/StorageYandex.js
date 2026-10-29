@@ -13,6 +13,7 @@ const MTS_YD = Object.freeze({
     'Яндекс: путь',
     'Яндекс: операция',
     'Яндекс: размер, байт',
+    'Яндекс: размер, МБ',
     'Яндекс: ссылка',
     'Яндекс: ошибка'
   ]
@@ -185,13 +186,17 @@ function mtsYdContext_() {
 function mtsYdEnsureColumns_(sh) {
   const old = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
   const normalized = new Set(old.map(mtsRoomsNormalize_));
+  const newColumns = new Set();
   for (const title of MTS_YD.columns) {
-    if (normalized.has(mtsRoomsNormalize_(title))) continue;
+    const key = mtsRoomsNormalize_(title);
+    if (normalized.has(key)) continue;
     const col = sh.getLastColumn() + 1;
     if (col > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
     sh.getRange(1, col).setValue(title).setFontWeight('bold');
-    normalized.add(mtsRoomsNormalize_(title));
+    normalized.add(key);
+    newColumns.add(key);
   }
+  mtsRecPrepareSizeDisplay_(sh,newColumns);
 }
 
 function mtsYdWithLock_(fn) {
