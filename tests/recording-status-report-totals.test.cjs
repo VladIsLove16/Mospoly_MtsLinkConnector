@@ -44,6 +44,14 @@ function fixture(entries,selection,opts={}) {
       return 'completed';
     },
     mtsYdEnsureColumns_:()=>{},
+    mtsRecReconcileOne_:c=>{
+      if(c.get('Яндекс: путь')&&c.get('Яндекс: статус')==='В процессе'){
+        checkCalls.push(c.get('ID записи'));
+        c.set('Яндекс: статус','Загружено');
+        return {filled:1,errors:[],missing:[]};
+      }
+      return {filled:0,errors:[],missing:[]};
+    },
     mtsYdCheck_:c=>{
       checkCalls.push(c.get('ID записи'));
       c.set('Яндекс: статус','Загружено');
@@ -101,9 +109,9 @@ test('new confirmations count in both this run and accumulated totals',()=>{
   assert.match(report1,/Новых готовых MP4: 2/);
   assert.match(report1,/Всего готовых MP4 в выборке \(по таблице\): 4/);
   f.ctx.mtsBulkCheckYandexSelected();
-  assert.deepEqual(f.checkCalls,['101']);
+  assert.deepEqual(f.checkCalls,['101'],'conversion check already reconciled Yandex');
   const report2=f.alerts.at(-1).message;
-  assert.match(report2,/Новых подтверждений загрузки: 1/);
+  assert.match(report2,/Новых подтверждений загрузки: 0/);
   assert.match(report2,/Всего загружено на Яндекс в выборке \(по таблице\): 2/);
 });
 test('counts only selected recording rows, not all rows in the journal',()=>{
