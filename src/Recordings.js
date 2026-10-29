@@ -426,6 +426,7 @@ function mtsRecSelected_() {
 function mtsRecRefreshViewerLinksSelected() {
   try {
     const sh=mtsRecSheet_();
+    mtsYdEnsureColumns_(sh); // Backfill private Yandex links from verified old rows.
     if (SpreadsheetApp.getActiveSheet().getName() !== MTS_REC.sheetName)
       throw new Error('Откройте «МТС Записи» и выделите строки записей.');
     const rows=mtsBulkRows_(sh,'selected');
