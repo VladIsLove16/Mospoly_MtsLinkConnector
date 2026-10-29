@@ -49,7 +49,7 @@ function setup(){
     heading,recordA:'A-'+i,recordB:i===1?'=SUM(A2:A3)':'B-'+i,
     note:'Note for '+heading,hyperlink:'https://example.invalid/'+i,hidden:i%3===0
   }));
-  const shuffle=[5,12,2,17,0,25,1,9,14,3,24,4,6,13,7,18,8,10,19,20,11,21,15,22,16,23,26,27];
+  const shuffle=Array.from({length:columns.length},(_,i)=>(i*7)%columns.length);
   const sh=new Sheet(shuffle.map(i=>columns[i]));
   const ui={ButtonSet:{YES_NO:'YN'},Button:{YES:'YES'},alerts:[],
     alert:(...args)=>{ui.alerts.push(args);return args.length>1?'YES':undefined;}};
