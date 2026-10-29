@@ -13,6 +13,8 @@ const MTS_YD = Object.freeze({
     'Яндекс: путь',
     'Яндекс: операция',
     'Яндекс: размер, байт',
+    'Яндекс: размер, МБ',
+    'Яндекс: открыть файл',
     'Яндекс: ссылка',
     'Яндекс: ошибка'
   ]
@@ -182,16 +184,48 @@ function mtsYdContext_() {
   return mtsRecSelected_();
 }
 
+/** Authenticated web interface deep-link to a private file.
+ * This does NOT publish anything. Only the signed-in owner can open it.
+ * Kept separate from «Яндекс: ссылка», which is reserved for PUBLIC sharing.
+ */
+function mtsYdPrivateLink_(path) {
+  const value=String(path||'').trim();
+  if (!/^disk:\/[^?#\x00-\x1F]+$/.test(value)||value.includes('//')||
+      value.split('/').some(x=>x==='.'||x==='..'))return '';
+  const pieces=value.slice('disk:/'.length).split('/');
+  if (!pieces.length||pieces.some(x=>!x))return '';
+  return 'https://disk.yandex.ru/client/disk/'+pieces.map(encodeURIComponent).join('/');
+}
+function mtsYdBackfillPrivateLinks_(sh) {
+  const cols=mtsRecColumns_(sh);
+  const col=heading=>cols[mtsRoomsNormalize_(heading)];
+  const count=sh.getLastRow()-1;
+  if (count<1||!col('Яндекс: открыть файл')||
+      !col('Яндекс: статус')||!col('Яндекс: путь'))return;
+  const rows=sh.getRange(2,1,count,sh.getLastColumn()).getDisplayValues();
+  const links=rows.map(row=>{
+    const status=String(row[col('Яндекс: статус')-1]||'');
+    const path=String(row[col('Яндекс: путь')-1]||'');
+    return [status==='Загружено'?mtsYdPrivateLink_(path):''];
+  });
+  sh.getRange(2,col('Яндекс: открыть файл'),count,1).setValues(links);
+}
 function mtsYdEnsureColumns_(sh) {
   const old = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
   const normalized = new Set(old.map(mtsRoomsNormalize_));
+  const newColumns = new Set();
   for (const title of MTS_YD.columns) {
-    if (normalized.has(mtsRoomsNormalize_(title))) continue;
+    const key = mtsRoomsNormalize_(title);
+    if (normalized.has(key)) continue;
     const col = sh.getLastColumn() + 1;
     if (col > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
     sh.getRange(1, col).setValue(title).setFontWeight('bold');
-    normalized.add(mtsRoomsNormalize_(title));
+    normalized.add(key);
+    newColumns.add(key);
   }
+  mtsRecPrepareSizeDisplay_(sh,newColumns);
+  if(newColumns.has(mtsRoomsNormalize_('Яндекс: открыть файл')))
+    mtsYdBackfillPrivateLinks_(sh);
 }
 
 function mtsYdWithLock_(fn) {
@@ -380,5 +414,6 @@ function mtsYdConfirmFile_(c, resource) {
   }
   c.set('Яндекс: размер, байт', actual);
   c.set('Яндекс: статус', 'Загружено');
+  c.set('Яндекс: открыть файл', mtsYdPrivateLink_(c.get('Яндекс: путь')));
   c.set('Яндекс: ошибка', '');
 }

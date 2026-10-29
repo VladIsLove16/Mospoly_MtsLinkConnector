@@ -37,7 +37,7 @@ test('source size and duration use online recording fields, not MP4 dimensions',
   assert.equal(m['Размер исходной записи, байт'],1048576);
   assert.equal(m['Длительность записи, с'],85);
   assert.equal(f.ctx.mtsRecDurationText_(3671),'01:01:11');
-  assert.equal(f.ctx.mtsRecSizeText_(1048576),'1.00 МиБ');
+  assert.equal(f.ctx.mtsRecSizeText_(1048576),'1.05 МБ');
 });
 test('missing source metadata is filled from the original record file before conversion',()=>{
   const f=fixture();

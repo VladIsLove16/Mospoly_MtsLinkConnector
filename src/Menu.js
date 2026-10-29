@@ -27,8 +27,10 @@ function onOpen() {
 
   const recordings = ui.createMenu('Записи')
     .addItem('Открыть журнал записей', 'mtsRecOpenRegister')
+    .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsRecLayoutSetupFromMenu')
     .addItem('Найти — выделенные строки', 'mtsBulkDiscoverSelected')
     .addItem('Найти — весь лист', 'mtsBulkDiscoverAll')
+    .addItem('Обновить ссылки на записи — выделенные', 'mtsRecRefreshViewerLinksSelected')
     .addSeparator()
     .addItem('Конвертировать — выделенные строки', 'mtsBulkConvertSelected')
     .addItem('Конвертировать — весь лист', 'mtsBulkConvertAll')
@@ -75,7 +77,10 @@ function onOpen() {
     .addItem('Передать ссылки партнёрам — выделенные', 'mtsPartnerDeliverSelected')
     .addItem('Передать ссылки партнёрам — весь лист', 'mtsPartnerDeliverAll')
     .addSeparator()
-    .addItem('Подготовить ежедневное расписание (выключено)', 'mtsCyclePrepareSchedule');
+    .addItem('Настроить расписание записей (2 раза/день + каждые 10 мин)', 'mtsRecordingScheduleInstallFromMenu')
+    .addItem('Отключить расписание записей', 'mtsRecordingScheduleDisableFromMenu')
+    .addSeparator()
+    .addItem('Подготовить ежедневное расписание полного цикла (выключено)', 'mtsCyclePrepareSchedule');
 
   ui.createMenu('МТС Линк')
     .addSubMenu(meetings)

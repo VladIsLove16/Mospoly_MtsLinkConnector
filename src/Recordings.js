@@ -174,6 +174,17 @@ function mtsRecCheckTen() {
 
 /** Открыть окно с кликабельной ссылкой для сохранения MP4 на компьютер. */
 // ===== Внутренние функции модуля записей =====
+/** Only the online-record viewer URL provided by MTS Link is accepted.
+ * Never construct it from a record ID or use a temporary MP4 downloadUrl.
+ */
+function mtsRecViewLink_(url) {
+  const value=String(url||'').trim();
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)*(?:webinar\.ru|mts-link\.ru)\/[^\s<>"']+$/i.test(value))
+    return '';
+  if (/^https:\/\/events-storage\./i.test(value) ||
+      /\/api-storage\/download\//i.test(value))return '';
+  return value;
+}
 /** Source metadata is the original online recording, NOT the converted MP4. */
 function mtsRecSourceFields_(record) {
   const file = record && typeof record === 'object' ? record : {};
@@ -182,7 +193,8 @@ function mtsRecSourceFields_(record) {
   const duration = Number(file.duration != null ? file.duration : nested.duration);
   return {
     'Размер исходной записи, байт': Number.isFinite(size) && size > 0 ? Math.round(size) : '',
-    'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : ''
+    'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : '',
+    'МТС: просмотр записи': mtsRecViewLink_(file.link || nested.link)
   };
 }
 function mtsRecDurationText_(seconds) {
@@ -194,7 +206,7 @@ function mtsRecDurationText_(seconds) {
 }
 function mtsRecSizeText_(bytes) {
   const n = Number(bytes);
-  return Number.isFinite(n) && n > 0 ? (n / (1024 * 1024)).toFixed(2) + ' МиБ' : 'нет данных';
+  return Number.isFinite(n) && n > 0 ? (n / 1000000).toFixed(2) + ' МБ' : 'нет данных';
 }
 /** Optional metadata read; an unavailable file must never block a conversion. */
 function mtsRecFillSourceInfo_(c) {
@@ -298,14 +310,50 @@ function mtsRecAllRecords_(from, ownerId) {
     'Укажите более позднюю дату в MTS_RECORDS_FROM и повторите.');
 }
 
+/** Display decimal megabytes (1 MB = 1,000,000 bytes).
+ * Exact byte counters remain stored internally for strict upload verification.
+ */
+const MTS_REC_MB_PAIRS = Object.freeze([
+  ['Размер исходной записи, байт', 'Размер исходной записи, МБ'],
+  ['Размер MP4, байт', 'Размер MP4, МБ'],
+  ['Яндекс: размер, байт', 'Яндекс: размер, МБ']
+]);
+function mtsRecMegabytes_(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n / 1000000 : '';
+}
+/** One-time backfill of existing rows when an MB column is created.
+ * Subsequent writes maintain the mirrored display column; no byte precision is lost.
+ */
+function mtsRecPrepareSizeDisplay_(sh, newColumns) {
+  const cols = mtsRecColumns_(sh);
+  for (const [raw,display] of MTS_REC_MB_PAIRS) {
+    const rawCol = cols[mtsRoomsNormalize_(raw)];
+    const mbCol = cols[mtsRoomsNormalize_(display)];
+    if (!rawCol || !mbCol) continue;
+    if (newColumns.has(mtsRoomsNormalize_(display))) {
+      const count = sh.getLastRow() - 1;
+      if (count > 0) {
+        const bytes = sh.getRange(2,rawCol,count,1).getValues();
+        sh.getRange(2,mbCol,count,1).setValues(bytes.map(x=>[mtsRecMegabytes_(x[0])]));
+      }
+      if (sh.getMaxRows() > 1)
+        sh.getRange(2,mbCol,sh.getMaxRows()-1,1).setNumberFormat('0.00');
+    }
+    // Existing scripts and API checks still use the exact bytes in this column.
+    if (typeof sh.hideColumns === 'function') sh.hideColumns(rawCol);
+  }
+}
 function mtsRecSheet_() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
   let sh = book.getSheetByName(MTS_REC.sheetName);
+  const newColumns = new Set();
   if (!sh) {
     sh = book.insertSheet(MTS_REC.sheetName);
     sh.getRange(1, 1, 1, MTS_REC.headers.length).setValues([MTS_REC.headers]);
     sh.setFrozenRows(1);
     sh.getRange(1, 1, 1, MTS_REC.headers.length).setFontWeight('bold');
+    MTS_REC.headers.forEach(name=>newColumns.add(mtsRoomsNormalize_(name)));
   } else {
     const existing = sh.getLastColumn() >= 1
       ? sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0]
@@ -316,10 +364,27 @@ function mtsRecSheet_() {
         if (pos > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
         sh.getRange(1, pos).setValue(heading);
         existing.push(heading);
+        newColumns.add(mtsRoomsNormalize_(heading));
       }
     }
   }
+  mtsRecPrepareSizeDisplay_(sh,newColumns);
+  if (newColumns.has(mtsRoomsNormalize_('МТС: просмотр записи')))
+    mtsRecBackfillViewerLinks_(sh);
   return sh;
+}
+/** Backfill previously saved link values only. No network request or permission change. */
+function mtsRecBackfillViewerLinks_(sh) {
+  const cols=mtsRecColumns_(sh),dest=cols[mtsRoomsNormalize_('МТС: просмотр записи')];
+  const notes=cols[mtsRoomsNormalize_('Комментарий')];
+  const count=sh.getLastRow()-1;
+  if (!dest||!notes||count<1)return;
+  const data=sh.getRange(2,notes,count,1).getDisplayValues();
+  const values=data.map(row=>{
+    const found=/^Онлайн-запись:\s*(https:\/\/\S+)/i.exec(row[0]);
+    return [found?mtsRecViewLink_(found[1]):''];
+  });
+  sh.getRange(2,dest,count,1).setValues(values);
 }
 function mtsRecColumns_(sh) {
   const headings = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
@@ -337,9 +402,13 @@ function mtsRecContext_(sh, row) {
       return sh.getRange(row, col).getDisplayValue().trim();
     },
     set(name, val) {
-      const col = cols[mtsRoomsNormalize_(name)];
+      const key = mtsRoomsNormalize_(name);
+      const col = cols[key];
       if (!col) throw new Error('Нет столбца «' + name + '».');
       sh.getRange(row, col).setValue(val);
+      const pair = MTS_REC_MB_PAIRS.find(x=>mtsRoomsNormalize_(x[0])===key);
+      const mbCol = pair && cols[mtsRoomsNormalize_(pair[1])];
+      if (mbCol) sh.getRange(row, mbCol).setValue(mtsRecMegabytes_(val));
     }
   };
 }
@@ -351,6 +420,46 @@ function mtsRecSelected_() {
   const row = mtsRoomsSelectedRow_();
   mtsRecSheet_(); // Add newly introduced journal columns in older workbooks.
   return mtsRecContext_(sh, row);
+}
+/** Refresh genuine online viewer links for selected records, including historical rows.
+ * Read-only MTS request restricted to one numeric record ID and its recording date.
+ * Never modifies sharing rights on MTS Link.
+ */
+function mtsRecRefreshViewerLinksSelected() {
+  try {
+    const sh=mtsRecSheet_();
+    mtsYdEnsureColumns_(sh); // Backfill private Yandex links from verified old rows.
+    if (SpreadsheetApp.getActiveSheet().getName() !== MTS_REC.sheetName)
+      throw new Error('Откройте «МТС Записи» и выделите строки записей.');
+    const rows=mtsBulkRows_(sh,'selected');
+    if (rows.length>10)throw new Error('За одну проверку можно выбрать не более 10 записей.');
+    let updated=0,missing=0;
+    const errors=[];
+    for (const row of rows) {
+      const c=mtsRecContext_(sh,row);
+      const id=c.get('ID записи'),session=c.get('ID сессии');
+      const date=/^(\d{4}-\d{2}-\d{2})/.exec(c.get('Дата записи'));
+      if (!/^\d+$/.test(id)||!/^\d+$/.test(session)||!date) {
+        errors.push('Строка '+row+': нужен ID записи, ID сессии и дата записи.');
+        continue;
+      }
+      try {
+        const query='records?from='+encodeURIComponent(date[1]+' 00:00:00')+
+          '&id='+encodeURIComponent(id)+'&limit=10';
+        const data=mtsRoomsItems_(mtsRoomsApi_('get',query));
+        const match=data.find(item=>String(item.id)===id&&
+          String(item.eventSession&&item.eventSession.id)===session);
+        const url=mtsRecViewLink_(match&&match.link);
+        if (!url){missing++;continue;}
+        c.set('МТС: просмотр записи',url);
+        updated++;
+      }catch(e){errors.push('Строка '+row+': '+String(e.message||e).slice(0,120));}
+    }
+    SpreadsheetApp.getUi().alert('Ссылки на онлайн-записи МТС Линк\n'+
+      'Обновлено: '+updated+'\nБез ссылки в API: '+missing+
+      (errors.length?'\nОшибки:\n'+errors.join('\n').slice(0,1200):'')+
+      '\nДоступ к самим записям не изменялся.');
+  }catch(e){mtsRoomsError_(e);}
 }
 function mtsRecExistingIds_(sh) {
   const ids = new Set();
@@ -369,6 +478,11 @@ function mtsRecAppend_(sh, record) {
     const col = cols[mtsRoomsNormalize_(heading)];
     if (!col) throw new Error('Отсутствует столбец «' + heading + '».');
     values[col - 1] = value;
+  }
+  for (const [raw,display] of MTS_REC_MB_PAIRS) {
+    const mbCol = cols[mtsRoomsNormalize_(display)];
+    if (mbCol && Object.hasOwn(record,raw))
+      values[mbCol-1] = mtsRecMegabytes_(record[raw]);
   }
   sh.appendRow(values);
 }
