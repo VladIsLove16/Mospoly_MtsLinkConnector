@@ -462,6 +462,7 @@ function mtsBulkDiscover_(scope) {
               'Дата записи':String(record.createAt||record.createdAt||''),
               'Название записи':String(record.name||d.title),
               'Статус конвертации':'Найдена, не конвертирована',
+              ...mtsRecSourceFields_(record),
               'Комментарий':record.link?'Онлайн-запись: '+record.link:''
             });
             existing.add(String(record.id)); stats['Добавлено в журнал']++;
@@ -532,8 +533,13 @@ function mtsBulkConvert_(scope) {
     const stats={'Новых запусков':0, 'Пропущено':0};
     const issues=[...selected.issues];
     if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues);return;}
+    const sizes=selected.rows.map(row=>mtsRecContext_(selected.sh,row))
+      .map(c=>Number(c.get('Размер исходной записи, байт'))).filter(n=>Number.isFinite(n)&&n>0);
+    const knownBytes=sizes.reduce((sum,n)=>sum+n,0);
     if (!mtsBulkConfirm_('Запустить массовую конвертацию',
       'Проверить '+selected.rows.length+' записей и запустить не более '+MTS_BULK.maxConvert+' новых конвертаций?\n'+
+      'Исходный размер известен для '+sizes.length+' записей: '+mtsRecSizeText_(knownBytes)+' суммарно.\n'+
+      'Размер MP4 будет известен после обработки.\n'+
       'Не более одной новой конвертации на владельца за запуск.')) return;
     const endless=mtsRoomsListAll_('eventsessions/endless');
     const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
@@ -561,6 +567,9 @@ function mtsBulkConvert_(scope) {
         if(prior && prior.id!=null) {
           c.set('ID конвертации',String(prior.id));
           c.set('Статус конвертации',String(prior.state||'waiting').toLowerCase());
+          const progress=Number(prior.progress);
+          if(prior.progress!=null&&prior.progress!==''&&Number.isFinite(progress)&&progress>=0&&progress<=100)
+            c.set('Прогресс конвертации, %',progress);
           c.set('Комментарий','Конвертация обнаружена в МТС Линк; повтор не запускался.');
           stats['Пропущено']++;
           continue;
@@ -568,6 +577,7 @@ function mtsBulkConvert_(scope) {
         if(!/^\d+$/.test(recordId)||!owner||c.get('ID конвертации')||
             !/^Найдена, не конвертирована$/i.test(c.get('Статус конвертации'))||
             busyOwners.has(owner)||usedOwners.has(owner)) {stats['Пропущено']++;continue;}
+        mtsRecFillSourceInfo_(c); // Best effort: original bytes/duration before conversion.
         c.set('Статус конвертации','Запрос отправлен — проверить');
         SpreadsheetApp.flush();
         try {
@@ -606,11 +616,14 @@ function mtsBulkCheck_(scope) {
     const issues=[...selected.issues];
     const began=Date.now();
     mtsBulkLock_(() => {
+      const contexts=selected.rows.slice(0,MTS_BULK.maxCheck).map(row=>mtsRecContext_(selected.sh,row))
+        .filter(c=>c.get('ID конвертации'));
+      const progress=mtsRecProgressIndex_(contexts);
       for(const row of selected.rows) {
         if(stats['Проверено']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
         const c=mtsRecContext_(selected.sh,row);
         if(!c.get('ID конвертации')||/^completed$/i.test(c.get('Статус конвертации')))continue;
-        try {const s=mtsRecRefresh_(c);stats['Проверено']++;if(s==='completed')stats['Готовых MP4']++;}
+        try {const s=mtsRecRefresh_(c,progress);stats['Проверено']++;if(s==='completed')stats['Готовых MP4']++;}
         catch(e) {issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,120));}
       }
     });

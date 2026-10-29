@@ -64,6 +64,7 @@ function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=cou
     mtsRecFromDate_:()=> '2026-01-01 00:00:00',
     mtsRecSheet_:()=>({name:'МТС Записи'}),
     mtsRecExistingIds_:()=>new Set(records.map(r=>r['ID записи'])),
+    mtsRecSourceFields_:()=>({'Размер исходной записи, байт':'','Длительность записи, с':''}),
     mtsRecAppend_:(_sh,record)=>records.push(record),
     mtsRecAllRecords_:(_from,owner)=>{
       apiCalls.push(owner);tick+=apiTime;

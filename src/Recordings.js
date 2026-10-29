@@ -52,6 +52,7 @@ function mtsRecDiscoverForMeeting() {
         'Дата записи': String(record.createAt || record.createdAt || ''),
         'Название записи': String(record.name || sourceData.title),
         'Статус конвертации': 'Найдена, не конвертирована',
+        ...mtsRecSourceFields_(record),
         'Комментарий': record.link ? 'Онлайн-запись: ' + record.link : ''
       };
       mtsRecAppend_(dest, obj);
@@ -87,9 +88,13 @@ function mtsRecStartConversion() {
         'Сначала проверьте конвертации в кабинете МТС Линк: ' +
         'возможно, запрос выполнился, но ответ не был сохранён.');
     }
+    const source = mtsRecFillSourceInfo_(c);
     const answer = SpreadsheetApp.getUi().alert(
       'Конвертация записи №' + recordId,
       'Создать MP4 для «' + c.get('Дисциплина') + '»?\n' +
+      'Длительность: ' + mtsRecDurationText_(source.duration) + '\n' +
+      'Размер исходной записи: ' + mtsRecSizeText_(source.size) + '\n' +
+      'Размер будущего MP4 заранее неизвестен.\n' +
       'Качество 720p, отображение чата. Запись до 24 часов.',
       SpreadsheetApp.getUi().ButtonSet.YES_NO
     );
@@ -132,8 +137,10 @@ function mtsRecStartConversion() {
 function mtsRecCheckConversion() {
   try {
     const c = mtsRecSelected_();
-    const status = mtsRecRefresh_(c);
+    const progress = mtsRecProgressIndex_([c]);
+    const status = mtsRecRefresh_(c, progress);
     SpreadsheetApp.getUi().alert('Статус конвертации: ' + status +
+      (c.get('Прогресс конвертации, %') ? '\nПрогресс: ' + c.get('Прогресс конвертации, %') + '%' : '') +
       (c.get('MP4 ссылка') ? '\nСсылка на MP4 сохранена.' : ''));
   } catch (e) { mtsRoomsError_(e); }
 }
@@ -145,10 +152,15 @@ function mtsRecCheckTen() {
     const start = SpreadsheetApp.getActiveRange().getRow();
     let checked = 0;
     const errors = [];
-    for (let row = start; row <= sh.getLastRow() && checked < 10; row++) {
-      const c = mtsRecContext_(sh, row);
-      if (!c.get('ID конвертации')) continue;
-      try { mtsRecRefresh_(c); }
+    const targets = [];
+    for (let row = start; row <= sh.getLastRow() && targets.length < 10; row++) {
+      const item = mtsRecContext_(sh, row);
+      if (item.get('ID конвертации')) targets.push(item);
+    }
+    const progress = mtsRecProgressIndex_(targets);
+    for (const c of targets) {
+      const row = c.row;
+      try { mtsRecRefresh_(c, progress); }
       catch (e) {
         c.set('Комментарий', String(e.message || e).slice(0, 450));
         errors.push('Строка ' + row + ': ' + String(e.message || e));
@@ -162,7 +174,73 @@ function mtsRecCheckTen() {
 
 /** Открыть окно с кликабельной ссылкой для сохранения MP4 на компьютер. */
 // ===== Внутренние функции модуля записей =====
-function mtsRecRefresh_(c) {
+/** Source metadata is the original online recording, NOT the converted MP4. */
+function mtsRecSourceFields_(record) {
+  const file = record && typeof record === 'object' ? record : {};
+  const nested = file.record && typeof file.record === 'object' ? file.record : {};
+  const size = Number(file.size != null ? file.size : nested.size);
+  const duration = Number(file.duration != null ? file.duration : nested.duration);
+  return {
+    'Размер исходной записи, байт': Number.isFinite(size) && size > 0 ? Math.round(size) : '',
+    'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : ''
+  };
+}
+function mtsRecDurationText_(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return 'нет данных';
+  const total = Math.round(s);
+  return [Math.floor(total / 3600), Math.floor(total % 3600 / 60), total % 60]
+    .map(x => String(x).padStart(2, '0')).join(':');
+}
+function mtsRecSizeText_(bytes) {
+  const n = Number(bytes);
+  return Number.isFinite(n) && n > 0 ? (n / (1024 * 1024)).toFixed(2) + ' МиБ' : 'нет данных';
+}
+/** Optional metadata read; an unavailable file must never block a conversion. */
+function mtsRecFillSourceInfo_(c) {
+  let duration = Number(c.get('Длительность записи, с')) || 0;
+  let size = Number(c.get('Размер исходной записи, байт')) || 0;
+  const id = c.get('ID записи');
+  if ((!duration || !size) && /^\d+$/.test(id)) {
+    try {
+      const fields = mtsRecSourceFields_(mtsRoomsApi_('get', 'fileSystem/file/' + encodeURIComponent(id)));
+      if (!duration && fields['Длительность записи, с']) {
+        duration = fields['Длительность записи, с'];
+        c.set('Длительность записи, с', duration);
+      }
+      if (!size && fields['Размер исходной записи, байт']) {
+        size = fields['Размер исходной записи, байт'];
+        c.set('Размер исходной записи, байт', size);
+      }
+    } catch (_) { /* Metadata is informative, not required for conversion. */ }
+  }
+  return {duration, size};
+}
+/** Optional progress snapshot from GET /converted-records.
+ * Bounded pagination and fallback: a failure never interrupts status checking.
+ */
+function mtsRecProgressIndex_(contexts) {
+  const ids = new Set((contexts || []).map(c => String(c.get('ID конвертации') || ''))
+    .filter(x => /^\d+$/.test(x)));
+  const index = new Map();
+  if (!ids.size) return index;
+  const from = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+  try {
+    for (let page = 1; page <= 3; page++) {
+      const response = mtsRoomsApi_('get', 'converted-records?from=' + from +
+        '&isUncompleted=true&perPage=500&page=' + page);
+      const items = mtsRoomsItems_(response);
+      for (const item of items) {
+        if (!item || !ids.has(String(item.id))) continue;
+        index.set(String(item.id), item);
+      }
+      if (items.length < 500 || index.size === ids.size) break;
+    }
+  } catch (_) { /* We can still read authoritative state via /records/conversions. */ }
+  return index;
+}
+
+function mtsRecRefresh_(c, progressIndex) {
   const id = c.get('ID конвертации');
   if (!/^\d+$/.test(id)) throw new Error('У выбранной записи нет ID конвертации.');
   const info = mtsRoomsApi_('get',
@@ -170,6 +248,12 @@ function mtsRecRefresh_(c) {
   const status = String(info.state || '').toLowerCase();
   if (!status) throw new Error('API не вернул статус конвертации.');
   c.set('Статус конвертации', status);
+  const snapshot = progressIndex && progressIndex.get(String(id));
+  const raw = snapshot && snapshot.progress != null ? snapshot.progress : info.progress;
+  const number = Number(raw);
+  if (status === 'completed') c.set('Прогресс конвертации, %', 100);
+  else if (raw != null && raw !== '' && Number.isFinite(number) && number >= 0 && number <= 100)
+    c.set('Прогресс конвертации, %', number);
   if (status === 'completed') {
     const file = mtsRoomsApi_('get',
       'fileSystem/file/' + encodeURIComponent(id));
@@ -265,6 +349,7 @@ function mtsRecSelected_() {
     throw new Error('Выберите строку на листе «МТС Записи».');
   }
   const row = mtsRoomsSelectedRow_();
+  mtsRecSheet_(); // Add newly introduced journal columns in older workbooks.
   return mtsRecContext_(sh, row);
 }
 function mtsRecExistingIds_(sh) {

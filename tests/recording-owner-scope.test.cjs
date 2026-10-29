@@ -37,6 +37,7 @@ function fixture({counts=[50,50],missingOwner=false}={}){
         id:Number(x.sessionId)+100000,eventSession:{id:Number(x.sessionId)},name:'Встреча'
       }));
     },
+    mtsRecSourceFields_:()=>({'Размер исходной записи, байт':'','Длительность записи, с':''}),
     mtsRecAppend_:(_sheet,row)=>records.push(row)
   });
   vm.runInContext(source,ctx);
