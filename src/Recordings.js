@@ -432,7 +432,7 @@ function mtsRecRefreshViewerLinksSelected() {
     if(SpreadsheetApp.getActiveSheet().getName()!==MTS_REC.sheetName)
       throw Error('Откройте «МТС Записи» и выделите строки записей.');
     const rows=mtsBulkRows_(sh,'selected');
-    const first=rows.slice(0,MTS_REC_RECONCILE_LIMIT);
+    const first=rows.slice(0,10);
     const rest=rows.length-first.length;
     let filled=0;
     const issues=[];
