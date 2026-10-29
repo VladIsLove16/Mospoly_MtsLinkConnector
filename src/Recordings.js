@@ -428,37 +428,27 @@ function mtsRecSelected_() {
 function mtsRecRefreshViewerLinksSelected() {
   try {
     const sh=mtsRecSheet_();
-    mtsYdEnsureColumns_(sh); // Backfill private Yandex links from verified old rows.
-    if (SpreadsheetApp.getActiveSheet().getName() !== MTS_REC.sheetName)
-      throw new Error('Откройте «МТС Записи» и выделите строки записей.');
+    mtsYdEnsureColumns_(sh);
+    if(SpreadsheetApp.getActiveSheet().getName()!==MTS_REC.sheetName)
+      throw Error('Откройте «МТС Записи» и выделите строки записей.');
     const rows=mtsBulkRows_(sh,'selected');
-    if (rows.length>10)throw new Error('За одну проверку можно выбрать не более 10 записей.');
-    let updated=0,missing=0;
-    const errors=[];
-    for (const row of rows) {
-      const c=mtsRecContext_(sh,row);
-      const id=c.get('ID записи'),session=c.get('ID сессии');
-      const date=/^(\d{4}-\d{2}-\d{2})/.exec(c.get('Дата записи'));
-      if (!/^\d+$/.test(id)||!/^\d+$/.test(session)||!date) {
-        errors.push('Строка '+row+': нужен ID записи, ID сессии и дата записи.');
-        continue;
+    const first=rows.slice(0,MTS_REC_RECONCILE_LIMIT);
+    const rest=rows.length-first.length;
+    let filled=0;
+    const issues=[];
+    mtsBulkLock_(()=>{
+      for(const row of first){
+        const c=mtsRecContext_(sh,row);
+        const r=mtsRecReconcileOne_(c);
+        filled+=r.filled;
+        r.errors.concat(r.missing).forEach(msg=>issues.push('Строка '+row+': '+msg));
       }
-      try {
-        const query='records?from='+encodeURIComponent(date[1]+' 00:00:00')+
-          '&id='+encodeURIComponent(id)+'&limit=10';
-        const data=mtsRoomsItems_(mtsRoomsApi_('get',query));
-        const match=data.find(item=>String(item.id)===id&&
-          String(item.eventSession&&item.eventSession.id)===session);
-        const url=mtsRecViewLink_(match&&match.link);
-        if (!url){missing++;continue;}
-        c.set('МТС: просмотр записи',url);
-        updated++;
-      }catch(e){errors.push('Строка '+row+': '+String(e.message||e).slice(0,120));}
-    }
-    SpreadsheetApp.getUi().alert('Ссылки на онлайн-записи МТС Линк\n'+
-      'Обновлено: '+updated+'\nБез ссылки в API: '+missing+
-      (errors.length?'\nОшибки:\n'+errors.join('\n').slice(0,1200):'')+
-      '\nДоступ к самим записям не изменялся.');
+    });
+    SpreadsheetApp.getUi().alert('Проверка и дозаполнение полей записей\n'+
+      'Обработано строк: '+first.length+'\nЗаполнено пустых полей: '+filled+
+      '\nОсталось за пределом 10 строк: '+rest+
+      (issues.length?'\nТребуют внимания:\n'+issues.slice(0,12).join('\n').slice(0,1400):'')+
+      '\nЗагрузка, публикация и удаление не запускались.');
   }catch(e){mtsRoomsError_(e);}
 }
 function mtsRecExistingIds_(sh) {
