@@ -70,7 +70,7 @@ function setup(){
 }
 test('reorders actual columns and preserves every cell, hyperlink, formula and note',()=>{
   const f=setup();
-  const initial=f.sh.columns.slice();
+  const initial=f.sh.columns.map(x=>({...x}));
   const result=f.ctx.mtsRecLayoutArrange_(f.sh);
   assert.ok(result.moved>0);
   const final=f.sh.columns;
@@ -79,7 +79,8 @@ test('reorders actual columns and preserves every cell, hyperlink, formula and n
   for(const original of initial){
     const after=final.find(x=>x.heading===original.heading && x.recordA===original.recordA);
     assert.ok(after,'column with unchanged values still exists');
-    assert.deepEqual(after,original,'notes, formulas and hyperlink metadata remain in the moved column');
+    for(const field of ['heading','recordA','recordB','note','hyperlink'])
+      assert.equal(after[field],original[field],field+' must survive column movement');
   }
   assert.equal(f.sh.frozenColumns,2);
   assert.equal(f.sh.frozenRows,1);
@@ -102,6 +103,15 @@ test('duplicate headings are rejected before moving any columns',()=>{
   assert.throws(()=>f.ctx.mtsRecLayoutArrange_(f.sh),/Повторяющийся заголовок/);
   assert.equal(f.sh.moves.length,0);
   assert.equal(f.sh.frozenColumns,2);
+});
+test('declining confirmation leaves layout and columns untouched',()=>{
+  const f=setup();
+  const before=f.sh.columns.map(c=>c.heading);
+  f.ui.alert=(...args)=>{f.ui.alerts.push(args);return 'NO';};
+  f.ctx.mtsRecLayoutSetupFromMenu();
+  assert.equal(f.added,0);
+  assert.deepEqual(f.sh.columns.map(c=>c.heading),before);
+  assert.equal(f.sh.moves.length,0);
 });
 test('menu action uses confirmation and does not call external recording or disk APIs',()=>{
   const f=setup();
