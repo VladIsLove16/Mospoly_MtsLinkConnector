@@ -29,6 +29,7 @@ function onOpen() {
     .addItem('Открыть журнал записей', 'mtsRecOpenRegister')
     .addItem('Найти — выделенные строки', 'mtsBulkDiscoverSelected')
     .addItem('Найти — весь лист', 'mtsBulkDiscoverAll')
+    .addItem('Обновить ссылки на записи — выделенные', 'mtsRecRefreshViewerLinksSelected')
     .addSeparator()
     .addItem('Конвертировать — выделенные строки', 'mtsBulkConvertSelected')
     .addItem('Конвертировать — весь лист', 'mtsBulkConvertAll')
