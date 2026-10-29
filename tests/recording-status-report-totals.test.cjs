@@ -53,6 +53,10 @@ function fixture(entries,selection,opts={}) {
   };
   const ctx=vm.createContext(sandbox);
   vm.runInContext(source,ctx);
+  // The source declares these helpers as functions, so replace their
+  // implementation AFTER evaluation to use the in-memory test sheet.
+  ctx.mtsBulkRecordingRows_=sandbox.mtsBulkRecordingRows_;
+  ctx.mtsBulkLock_=sandbox.mtsBulkLock_;
   return {ctx,sh,rows,alerts,refreshCalls,checkCalls};
 }
 
