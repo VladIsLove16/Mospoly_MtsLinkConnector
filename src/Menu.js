@@ -75,7 +75,10 @@ function onOpen() {
     .addItem('Передать ссылки партнёрам — выделенные', 'mtsPartnerDeliverSelected')
     .addItem('Передать ссылки партнёрам — весь лист', 'mtsPartnerDeliverAll')
     .addSeparator()
-    .addItem('Подготовить ежедневное расписание (выключено)', 'mtsCyclePrepareSchedule');
+    .addItem('Настроить расписание записей (2 раза/день + каждые 10 мин)', 'mtsRecordingScheduleInstallFromMenu')
+    .addItem('Отключить расписание записей', 'mtsRecordingScheduleDisableFromMenu')
+    .addSeparator()
+    .addItem('Подготовить ежедневное расписание полного цикла (выключено)', 'mtsCyclePrepareSchedule');
 
   ui.createMenu('МТС Линк')
     .addSubMenu(meetings)
