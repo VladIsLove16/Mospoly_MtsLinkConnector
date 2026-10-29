@@ -174,6 +174,15 @@ function mtsRecCheckTen() {
 
 /** Открыть окно с кликабельной ссылкой для сохранения MP4 на компьютер. */
 // ===== Внутренние функции модуля записей =====
+/** Only the online-record viewer URL provided by MTS Link is accepted.
+ * Never construct it from a record ID or use a temporary MP4 downloadUrl.
+ */
+function mtsRecViewLink_(url) {
+  const value=String(url||'').trim();
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)*(?:webinar\.ru|mts-link\.ru)\/[^\s<>"']+$/i.test(value))
+    return '';
+  return value;
+}
 /** Source metadata is the original online recording, NOT the converted MP4. */
 function mtsRecSourceFields_(record) {
   const file = record && typeof record === 'object' ? record : {};
@@ -182,7 +191,8 @@ function mtsRecSourceFields_(record) {
   const duration = Number(file.duration != null ? file.duration : nested.duration);
   return {
     'Размер исходной записи, байт': Number.isFinite(size) && size > 0 ? Math.round(size) : '',
-    'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : ''
+    'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : '',
+    'МТС: просмотр записи': mtsRecViewLink_(file.link || nested.link)
   };
 }
 function mtsRecDurationText_(seconds) {
@@ -357,7 +367,22 @@ function mtsRecSheet_() {
     }
   }
   mtsRecPrepareSizeDisplay_(sh,newColumns);
+  if (newColumns.has(mtsRoomsNormalize_('МТС: просмотр записи')))
+    mtsRecBackfillViewerLinks_(sh);
   return sh;
+}
+/** Backfill previously saved link values only. No network request or permission change. */
+function mtsRecBackfillViewerLinks_(sh) {
+  const cols=mtsRecColumns_(sh),dest=cols[mtsRoomsNormalize_('МТС: просмотр записи')];
+  const notes=cols[mtsRoomsNormalize_('Комментарий')];
+  const count=sh.getLastRow()-1;
+  if (!dest||!notes||count<1)return;
+  const data=sh.getRange(2,notes,count,1).getDisplayValues();
+  const values=data.map(row=>{
+    const found=/^Онлайн-запись:\s*(https:\/\/\S+)/i.exec(row[0]);
+    return [found?mtsRecViewLink_(found[1]):''];
+  });
+  sh.getRange(2,dest,count,1).setValues(values);
 }
 function mtsRecColumns_(sh) {
   const headings = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
@@ -393,6 +418,45 @@ function mtsRecSelected_() {
   const row = mtsRoomsSelectedRow_();
   mtsRecSheet_(); // Add newly introduced journal columns in older workbooks.
   return mtsRecContext_(sh, row);
+}
+/** Refresh genuine online viewer links for selected records, including historical rows.
+ * Read-only MTS request restricted to one numeric record ID and its recording date.
+ * Never modifies sharing rights on MTS Link.
+ */
+function mtsRecRefreshViewerLinksSelected() {
+  try {
+    const sh=mtsRecSheet_();
+    if (SpreadsheetApp.getActiveSheet().getName() !== MTS_REC.sheetName)
+      throw new Error('Откройте «МТС Записи» и выделите строки записей.');
+    const rows=mtsBulkRows_(sh,'selected');
+    if (rows.length>10)throw new Error('За одну проверку можно выбрать не более 10 записей.');
+    let updated=0,missing=0;
+    const errors=[];
+    for (const row of rows) {
+      const c=mtsRecContext_(sh,row);
+      const id=c.get('ID записи'),session=c.get('ID сессии');
+      const date=/^(\d{4}-\d{2}-\d{2})/.exec(c.get('Дата записи'));
+      if (!/^\d+$/.test(id)||!/^\d+$/.test(session)||!date) {
+        errors.push('Строка '+row+': нужен ID записи, ID сессии и дата записи.');
+        continue;
+      }
+      try {
+        const query='records?from='+encodeURIComponent(date[1]+' 00:00:00')+
+          '&id='+encodeURIComponent(id)+'&limit=10';
+        const data=mtsRoomsItems_(mtsRoomsApi_('get',query));
+        const match=data.find(item=>String(item.id)===id&&
+          String(item.eventSession&&item.eventSession.id)===session);
+        const url=mtsRecViewLink_(match&&match.link);
+        if (!url){missing++;continue;}
+        c.set('МТС: просмотр записи',url);
+        updated++;
+      }catch(e){errors.push('Строка '+row+': '+String(e.message||e).slice(0,120));}
+    }
+    SpreadsheetApp.getUi().alert('Ссылки на онлайн-записи МТС Линк\n'+
+      'Обновлено: '+updated+'\nБез ссылки в API: '+missing+
+      (errors.length?'\nОшибки:\n'+errors.join('\n').slice(0,1200):'')+
+      '\nДоступ к самим записям не изменялся.');
+  }catch(e){mtsRoomsError_(e);}
 }
 function mtsRecExistingIds_(sh) {
   const ids = new Set();
