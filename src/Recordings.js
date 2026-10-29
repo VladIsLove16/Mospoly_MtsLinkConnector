@@ -194,7 +194,7 @@ function mtsRecDurationText_(seconds) {
 }
 function mtsRecSizeText_(bytes) {
   const n = Number(bytes);
-  return Number.isFinite(n) && n > 0 ? (n / (1024 * 1024)).toFixed(2) + ' МиБ' : 'нет данных';
+  return Number.isFinite(n) && n > 0 ? (n / 1000000).toFixed(2) + ' МБ' : 'нет данных';
 }
 /** Optional metadata read; an unavailable file must never block a conversion. */
 function mtsRecFillSourceInfo_(c) {
@@ -298,14 +298,50 @@ function mtsRecAllRecords_(from, ownerId) {
     'Укажите более позднюю дату в MTS_RECORDS_FROM и повторите.');
 }
 
+/** Display decimal megabytes (1 MB = 1,000,000 bytes).
+ * Exact byte counters remain stored internally for strict upload verification.
+ */
+const MTS_REC_MB_PAIRS = Object.freeze([
+  ['Размер исходной записи, байт', 'Размер исходной записи, МБ'],
+  ['Размер MP4, байт', 'Размер MP4, МБ'],
+  ['Яндекс: размер, байт', 'Яндекс: размер, МБ']
+]);
+function mtsRecMegabytes_(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n / 1000000 : '';
+}
+/** One-time backfill of existing rows when an MB column is created.
+ * Subsequent writes maintain the mirrored display column; no byte precision is lost.
+ */
+function mtsRecPrepareSizeDisplay_(sh, newColumns) {
+  const cols = mtsRecColumns_(sh);
+  for (const [raw,display] of MTS_REC_MB_PAIRS) {
+    const rawCol = cols[mtsRoomsNormalize_(raw)];
+    const mbCol = cols[mtsRoomsNormalize_(display)];
+    if (!rawCol || !mbCol) continue;
+    if (newColumns.has(mtsRoomsNormalize_(display))) {
+      const count = sh.getLastRow() - 1;
+      if (count > 0) {
+        const bytes = sh.getRange(2,rawCol,count,1).getValues();
+        sh.getRange(2,mbCol,count,1).setValues(bytes.map(x=>[mtsRecMegabytes_(x[0])]));
+      }
+      if (sh.getMaxRows() > 1)
+        sh.getRange(2,mbCol,sh.getMaxRows()-1,1).setNumberFormat('0.00');
+    }
+    // Existing scripts and API checks still use the exact bytes in this column.
+    if (typeof sh.hideColumns === 'function') sh.hideColumns(rawCol);
+  }
+}
 function mtsRecSheet_() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
   let sh = book.getSheetByName(MTS_REC.sheetName);
+  const newColumns = new Set();
   if (!sh) {
     sh = book.insertSheet(MTS_REC.sheetName);
     sh.getRange(1, 1, 1, MTS_REC.headers.length).setValues([MTS_REC.headers]);
     sh.setFrozenRows(1);
     sh.getRange(1, 1, 1, MTS_REC.headers.length).setFontWeight('bold');
+    MTS_REC.headers.forEach(name=>newColumns.add(mtsRoomsNormalize_(name)));
   } else {
     const existing = sh.getLastColumn() >= 1
       ? sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0]
@@ -316,9 +352,11 @@ function mtsRecSheet_() {
         if (pos > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
         sh.getRange(1, pos).setValue(heading);
         existing.push(heading);
+        newColumns.add(mtsRoomsNormalize_(heading));
       }
     }
   }
+  mtsRecPrepareSizeDisplay_(sh,newColumns);
   return sh;
 }
 function mtsRecColumns_(sh) {
@@ -337,9 +375,13 @@ function mtsRecContext_(sh, row) {
       return sh.getRange(row, col).getDisplayValue().trim();
     },
     set(name, val) {
-      const col = cols[mtsRoomsNormalize_(name)];
+      const key = mtsRoomsNormalize_(name);
+      const col = cols[key];
       if (!col) throw new Error('Нет столбца «' + name + '».');
       sh.getRange(row, col).setValue(val);
+      const pair = MTS_REC_MB_PAIRS.find(x=>mtsRoomsNormalize_(x[0])===key);
+      const mbCol = pair && cols[mtsRoomsNormalize_(pair[1])];
+      if (mbCol) sh.getRange(row, mbCol).setValue(mtsRecMegabytes_(val));
     }
   };
 }
@@ -369,6 +411,11 @@ function mtsRecAppend_(sh, record) {
     const col = cols[mtsRoomsNormalize_(heading)];
     if (!col) throw new Error('Отсутствует столбец «' + heading + '».');
     values[col - 1] = value;
+  }
+  for (const [raw,display] of MTS_REC_MB_PAIRS) {
+    const mbCol = cols[mtsRoomsNormalize_(display)];
+    if (mbCol && Object.hasOwn(record,raw))
+      values[mbCol-1] = mtsRecMegabytes_(record[raw]);
   }
   sh.appendRow(values);
 }
