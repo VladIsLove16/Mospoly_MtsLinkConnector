@@ -27,6 +27,7 @@ function onOpen() {
 
   const recordings = ui.createMenu('Записи')
     .addItem('Открыть журнал записей', 'mtsRecOpenRegister')
+    .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsRecLayoutSetupFromMenu')
     .addItem('Найти — выделенные строки', 'mtsBulkDiscoverSelected')
     .addItem('Найти — весь лист', 'mtsBulkDiscoverAll')
     .addItem('Обновить ссылки на записи — выделенные', 'mtsRecRefreshViewerLinksSelected')
