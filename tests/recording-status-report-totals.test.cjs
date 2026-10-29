@@ -55,8 +55,8 @@ function fixture(entries,selection,opts={}) {
   vm.runInContext(source,ctx);
   // The source declares these helpers as functions, so replace their
   // implementation AFTER evaluation to use the in-memory test sheet.
-  ctx.mtsBulkRecordingRows_=sandbox.mtsBulkRecordingRows_;
-  ctx.mtsBulkLock_=sandbox.mtsBulkLock_;
+  ctx.mtsBulkRecordingRows_=()=>({sh,rows:selection,issues:[]});
+  ctx.mtsBulkLock_=fn=>fn();
   return {ctx,sh,rows,alerts,refreshCalls,checkCalls};
 }
 
