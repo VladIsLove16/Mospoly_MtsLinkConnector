@@ -181,6 +181,8 @@ function mtsRecViewLink_(url) {
   const value=String(url||'').trim();
   if (!/^https:\/\/(?:[a-z0-9-]+\.)*(?:webinar\.ru|mts-link\.ru)\/[^\s<>"']+$/i.test(value))
     return '';
+  if (/^https:\/\/events-storage\./i.test(value) ||
+      /\/api-storage\/download\//i.test(value))return '';
   return value;
 }
 /** Source metadata is the original online recording, NOT the converted MP4. */
