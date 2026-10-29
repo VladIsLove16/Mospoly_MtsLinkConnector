@@ -190,7 +190,7 @@ function mtsYdContext_() {
  */
 function mtsYdPrivateLink_(path) {
   const value=String(path||'').trim();
-  if (!/^disk:\/[^?#\s]+$/.test(value)||value.includes('//')||
+  if (!/^disk:\/[^?#\x00-\x1F]+$/.test(value)||value.includes('//')||
       value.split('/').some(x=>x==='.'||x==='..'))return '';
   const pieces=value.slice('disk:/'.length).split('/');
   if (!pieces.length||pieces.some(x=>!x))return '';
