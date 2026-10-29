@@ -9,8 +9,8 @@ function fixture({weekday='2026-10-29',hour=10,active=true,enabled=true,autoUplo
     properties.set(key,'true');
   if(autoUpload)properties.set('MTS_RECORD_AUTO_UPLOAD','true');
   const headers=['Статус конвертации','ID конвертации','Яндекс: путь',
-    'Яндекс: статус','Яндекс: ошибка','Яндекс: ссылка'];
-  const rows=active?[['waiting','25','','','','']]:[['completed','','','Загружено','','']];
+    'Яндекс: статус','Яндекс: ошибка','Яндекс: ссылка','ID записи','ID сессии'];
+  const rows=active?[['waiting','25','','','','','15','100']]:[['completed','','','Загружено','','','15','100']];
   const sh={
     getLastRow:()=>rows.length+1,getLastColumn:()=>headers.length,
     getRange:()=>({getDisplayValues:()=>rows.map(row=>row.slice())})
@@ -68,6 +68,13 @@ test('idle polling never loads meeting index or calls MTS API',()=>{
   assert.equal(result.skipped,true);
   assert.match(result.reason,/Нет активных/);
   assert.equal(f.calls.length,0);
+});
+test('backlog with valid record ID polls, malformed ID does not',()=>{
+  const f=fixture({active:false});
+  f.rows[0]=['Найдена, не конвертирована','','','','','','16','100'];
+  assert.equal(f.ctx.mtsRecordingSchedulePending_(),true);
+  f.rows[0][6]='INVALID';
+  assert.equal(f.ctx.mtsRecordingSchedulePending_(),false);
 });
 test('daily discovery calls only recording operations, no partner sync',()=>{
   const f=fixture();
