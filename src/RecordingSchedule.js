@@ -34,6 +34,7 @@ function mtsRecordingSchedulePending_(){
   if(!sh||sh.getLastRow()<2)return false;
   const map=mtsRecColumns_(sh),key=k=>map[mtsRoomsNormalize_(k)]||0;
   const id=key('ID конвертации'),status=key('Статус конвертации');
+  const recordId=key('ID записи'),sessionId=key('ID сессии');
   const ypath=key('Яндекс: путь'),ystatus=key('Яндекс: статус');
   const yerror=key('Яндекс: ошибка'),yurl=key('Яндекс: ссылка');
   if(!status)return false;
@@ -43,7 +44,8 @@ function mtsRecordingSchedulePending_(){
     const at=k=>k?String(r[k-1]||'').trim():'';
     const state=at(status).toLowerCase();
     if(id&&at(id)&&!['completed','failed','canceled','cancelled'].includes(state))return true;
-    if(state==='найдена, не конвертирована')return true; // other owner's slot may become free
+    if(state==='найдена, не конвертирована'&&/^\d+$/.test(at(recordId))&&at(sessionId))
+      return true; // other owner's slot may become free
     if(ypath&&at(ypath)&&ystatus&&
        !['Загружено','Ошибка загрузки'].includes(at(ystatus)))return true;
     if(autoUpload&&state==='completed'&&!at(ypath)&&!at(ystatus)&&
