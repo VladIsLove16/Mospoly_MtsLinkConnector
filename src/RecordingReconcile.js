@@ -1,4 +1,3 @@
-const MTS_REC_RECONCILE_LIMIT=10;
 /**
  * Safe, missing-only reconciliation of MTS recordings with the existing journal.
  * Never changes sharing, starts conversion/upload, or overwrites non-empty fields.
