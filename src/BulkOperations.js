@@ -611,12 +611,40 @@ function mtsBulkConvert_(scope) {
   } catch(e) {mtsBulkError_(e);}
 }
 
+/** Counts existing row states without remote API requests.
+ * These are journal counts, not a fresh assertion about external storage.
+ * Read only the two status columns, so a wide sheet stays inexpensive.
+ */
+function mtsBulkRecordingStatusTotals_(selected) {
+  const totals={completed:0,uploaded:0,unconverted:0};
+  const sh=selected.sh;
+  const n=sh.getLastRow()-1;
+  if(n<1||!selected.rows.length)return totals;
+  const map=mtsRecColumns_(sh);
+  const statusCol=map[mtsRoomsNormalize_('Статус конвертации')];
+  const yandexCol=map[mtsRoomsNormalize_('Яндекс: статус')];
+  if(!statusCol||!yandexCol)
+    throw new Error('В журнале отсутствуют столбцы статусов конвертации или Яндекс Диска.');
+  const conversions=sh.getRange(2,statusCol,n,1).getDisplayValues();
+  const uploads=sh.getRange(2,yandexCol,n,1).getDisplayValues();
+  for(const row of selected.rows){
+    const i=row-2;
+    if(i<0||i>=n)continue;
+    const state=String(conversions[i][0]||'').trim().toLowerCase();
+    const yd=String(uploads[i][0]||'').trim().toLowerCase();
+    if(state==='completed')totals.completed++;
+    if(state==='найдена, не конвертирована')totals.unconverted++;
+    if(yd==='загружено')totals.uploaded++;
+  }
+  return totals;
+}
+
 function mtsBulkCheckSelected() { return mtsBulkCheck_('selected'); }
 function mtsBulkCheckAll() { return mtsBulkCheck_('all'); }
 function mtsBulkCheck_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
-    const stats={'Проверено':0,'Готовых MP4':0};
+    const stats={'Проверено незавершённых':0,'Новых готовых MP4':0};
     const issues=[...selected.issues];
     const began=Date.now();
     mtsBulkLock_(() => {
@@ -624,13 +652,16 @@ function mtsBulkCheck_(scope) {
         .filter(c=>c.get('ID конвертации'));
       const progress=mtsRecProgressIndex_(contexts);
       for(const row of selected.rows) {
-        if(stats['Проверено']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
+        if(stats['Проверено незавершённых']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
         const c=mtsRecContext_(selected.sh,row);
         if(!c.get('ID конвертации')||/^completed$/i.test(c.get('Статус конвертации')))continue;
-        try {const s=mtsRecRefresh_(c,progress);stats['Проверено']++;if(s==='completed')stats['Готовых MP4']++;}
+        try {const s=mtsRecRefresh_(c,progress);stats['Проверено незавершённых']++;if(s==='completed')stats['Новых готовых MP4']++;}
         catch(e) {issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,120));}
       }
     });
+    const totals=mtsBulkRecordingStatusTotals_(selected);
+    stats['Всего готовых MP4 в выборке (по таблице)']=totals.completed;
+    stats['Ожидают конвертации в выборке (по таблице)']=totals.unconverted;
     mtsBulkReport_('Проверка конвертации',stats,issues);
   } catch(e) {mtsBulkError_(e);}
 }
@@ -695,18 +726,21 @@ function mtsBulkCheckYandex_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
-    const stats={'Проверено':0,'Загружено':0};
+    const stats={'Проверено незавершённых загрузок':0,'Новых подтверждений загрузки':0};
     const issues=[...selected.issues];
     const began=Date.now();
     mtsBulkLock_(() => {
       for(const row of selected.rows) {
-        if(stats['Проверено']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
+        if(stats['Проверено незавершённых загрузок']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
         const c=mtsRecContext_(selected.sh,row);
         if(!c.get('Яндекс: путь')||c.get('Яндекс: статус')==='Загружено')continue;
-        try {const state=mtsYdCheck_(c);stats['Проверено']++;if(state==='Загружено')stats['Загружено']++;}
+        try {const state=mtsYdCheck_(c);stats['Проверено незавершённых загрузок']++;if(state==='Загружено')stats['Новых подтверждений загрузки']++;}
         catch(e){issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,130));}
       }
     });
+    const totals=mtsBulkRecordingStatusTotals_(selected);
+    stats['Всего загружено на Яндекс в выборке (по таблице)']=totals.uploaded;
+    stats['Всего готовых MP4 в выборке (по таблице)']=totals.completed;
     mtsBulkReport_('Проверка Яндекс Диска',stats,issues);
   } catch(e){mtsBulkError_(e);}
 }
