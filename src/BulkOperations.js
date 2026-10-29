@@ -48,8 +48,12 @@ function mtsBulkLock_(fn) {
   if (!lock.tryLock(30000)) throw new Error('Другая массовая операция выполняется.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
-function mtsBulkReport_(label, stats, errors) {
+function mtsBulkReport_(label, stats, errors, skipped) {
   const pieces = Object.keys(stats).map(k => k + ': ' + stats[k]);
+  if (skipped && skipped.length)
+    pieces.push('Причины пропуска:\n' + skipped.slice(0, 20).join('\n'));
+  if (skipped && skipped.length > 20)
+    pieces.push('Остальных пропущенных строк: ' + (skipped.length - 20));
   if (errors.length) pieces.push('Требуют внимания:\n' + errors.slice(0, 20).join('\n'));
   if (errors.length > 20) pieces.push('Остальных проблем: ' + (errors.length - 20));
   mtsBulkUi_(label, pieces.join('\n'));
@@ -631,6 +635,25 @@ function mtsBulkCheck_(scope) {
   } catch(e) {mtsBulkError_(e);}
 }
 
+/** Diagnostic only. Never print OAuth data, temporary MP4 URL or Yandex operation ID. */
+function mtsBulkYandexSkipReason_(c) {
+  if (!/^completed$/i.test(c.get('Статус конвертации')))
+    return 'конвертация ещё не завершена (нужен completed)';
+  if (c.get('Яндекс: операция'))
+    return 'уже сохранён ID операции Яндекс Диска; используйте «Проверить загрузку»';
+  const state=c.get('Яндекс: статус');
+  if (state) {
+    if (state==='Загружено') return 'файл уже помечен как загруженный; повторная отправка не нужна';
+    if (state==='В процессе'||/^Запрос отправлен/i.test(state))
+      return 'загрузка ранее начата; используйте «Проверить загрузку»';
+    if (state==='Ошибка загрузки')
+      return 'предыдущая загрузка не удалась; требуется безопасная проверка перед повтором';
+    return 'поле «Яндекс: статус» заполнено; нужна проверка перед повторной отправкой';
+  }
+  if (c.get('Яндекс: ссылка'))
+    return 'уже сохранена ссылка Яндекс Диска; проверьте существование файла';
+  return '';
+}
 function mtsBulkUploadSelected() { return mtsBulkUpload_('selected'); }
 function mtsBulkUploadAll() { return mtsBulkUpload_('all'); }
 function mtsBulkUpload_(scope) {
@@ -638,6 +661,7 @@ function mtsBulkUpload_(scope) {
     const selected=mtsBulkRecordingRows_(scope);
     const stats={'Отправлено на Диск':0,'Пропущено':0};
     const issues=[...selected.issues];
+    const skipped=[];
     if(!selected.rows.length){mtsBulkReport_('Яндекс Диск',stats,issues);return;}
     if(!mtsBulkConfirm_('Отправка на Яндекс Диск',
       'Запустить до '+MTS_BULK.maxUpload+' передач MP4 для выбранных записей?\n'+
@@ -648,9 +672,12 @@ function mtsBulkUpload_(scope) {
       for (const row of selected.rows) {
         if (stats['Отправлено на Диск']>=MTS_BULK.maxUpload || Date.now()-began>MTS_BULK.maxRunMs) break;
         const c=mtsRecContext_(selected.sh,row);
-        if(!/^completed$/i.test(c.get('Статус конвертации'))||
-            c.get('Яндекс: операция')||c.get('Яндекс: статус')||c.get('Яндекс: ссылка')){
-          stats['Пропущено']++; continue;
+        const skip=mtsBulkYandexSkipReason_(c);
+        if(skip){
+          stats['Пропущено']++;
+          const recordId=c.get('ID записи');
+          skipped.push('Строка '+row+', запись '+(/^[0-9]+$/.test(recordId)?recordId:'без ID')+': '+skip);
+          continue;
         }
         try {
           mtsYdSubmit_(c, true);
@@ -658,7 +685,7 @@ function mtsBulkUpload_(scope) {
         }catch(e){issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,130));}
       }
     });
-    mtsBulkReport_('Загрузка MP4',stats,issues);
+    mtsBulkReport_('Загрузка MP4',stats,issues,skipped);
   } catch(e) {mtsBulkError_(e);}
 }
 
