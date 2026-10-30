@@ -56,6 +56,15 @@ function mtsRecordingSchedulePending_(){
 function mtsRecordingScheduleRun_(mode){
   if(!mtsRecordingScheduleEnabled_())return {skipped:true,reason:'Автоматизация записей выключена'};
   if(!mtsRecordingScheduleWindow_())return {skipped:true,reason:'Вне рабочего времени'};
+  // The full-cycle runner owns partner/meeting updates and may also work on
+  // recordings. Avoid simultaneous independent recording API operations.
+  if(mode==='poll'){
+    let lease=null;
+    try{lease=JSON.parse(mtsRecordingScheduleProps_().getProperty('MTS_CYCLE_LEASE_V1')||'null');}
+    catch(_){}
+    if(lease&&Number(lease.until)>Date.now())
+      return {skipped:true,reason:'Выполняется полный цикл'};
+  }
   if(mode==='poll'&&!mtsRecordingSchedulePending_())
     return {skipped:true,reason:'Нет активных конвертаций или загрузок'};
   if(!['discover','poll'].includes(mode))throw Error('Неизвестный режим обработки записей.');
