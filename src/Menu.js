@@ -39,6 +39,8 @@ function onOpen() {
     .addSeparator()
     .addItem('Скачать MP4 на компьютер', 'mtsRecDownloadToComputer')
     .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsRecUploadSmallToDrive')
+    .addItem('Удалить исходную онлайн-запись МТС — одна строка', 'mtsRecDeleteSelected')
+    .addSeparator()
     .addSubMenu(ui.createMenu('Яндекс Диск')
       .addItem('Загрузить — выделенные строки', 'mtsBulkUploadSelected')
       .addItem('Загрузить — весь лист', 'mtsBulkUploadAll')

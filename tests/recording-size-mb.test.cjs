@@ -84,8 +84,9 @@ test('new values update MB mirrors without rounding internal bytes',()=>{
 });
 test('Yandex historical and new upload sizes display MB but verify exact bytes',()=>{
   const {ctx,sh}=fixture();ctx.mtsRecSheet_();
-  sh.rows[0].push('Яндекс: размер, байт');
-  sh.rows[1].push(51234567);
+  const nextCol=sh.getLastColumn();
+  sh.rows[0][nextCol]='Яндекс: размер, байт';
+  sh.rows[1][nextCol]=51234567;
   ctx.mtsYdEnsureColumns_(sh);
   const map=ctx.mtsRecColumns_(sh);
   assert.equal(sh.rows[1][map['яндекс: размер, мб']-1],51.234567);

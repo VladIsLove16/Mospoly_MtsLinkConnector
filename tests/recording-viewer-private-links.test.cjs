@@ -74,8 +74,9 @@ function fixture(){
     }
   };
   const ctx=vm.createContext(sandbox);
-  for(const filename of ['Config.js','Recordings.js','StorageYandex.js'])
+  for(const filename of ['Config.js','Recordings.js','StorageYandex.js','RecordingReconcile.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/'+filename),'utf8'),ctx);
+  ctx.mtsBulkLock_=fn=>fn();
   return {ctx,sh,calls,alerts};
 }
 test('links use MTS viewer from records, never converted MP4 download',()=>{
@@ -109,8 +110,9 @@ test('refresh obtains exact record by id and session, does not enable record sha
   const c=f.ctx.mtsRecColumns_(f.sh),field=c['мтс: просмотр записи']-1;
   assert.match(f.sh.rows[1][field],/record-new\/2132598915$/);
   assert.match(f.sh.rows[2][field],/record-new\/2134732151$/);
-  assert.equal(f.calls.length,2);
-  for(const [method,uri] of f.calls){
+  const recordReads=f.calls.filter(([,uri])=>uri.startsWith('records?'));
+  assert.equal(recordReads.length,2);
+  for(const [method,uri] of recordReads){
     assert.equal(method,'get');
     assert.match(uri,/^records\?from=/);
     assert.match(uri,/&id=\d+&limit=10$/);

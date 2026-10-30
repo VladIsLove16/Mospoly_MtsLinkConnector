@@ -644,26 +644,38 @@ function mtsBulkCheckAll() { return mtsBulkCheck_('all'); }
 function mtsBulkCheck_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
-    const stats={'Проверено незавершённых':0,'Новых готовых MP4':0};
-    const issues=[...selected.issues];
-    const began=Date.now();
-    mtsBulkLock_(() => {
-      const contexts=selected.rows.slice(0,MTS_BULK.maxCheck).map(row=>mtsRecContext_(selected.sh,row))
-        .filter(c=>c.get('ID конвертации'));
+    mtsYdEnsureColumns_(selected.sh);
+    const rows=selected.rows.slice(0,10);
+    const stats={'Обработано строк':0,'Проверено незавершённых':0,
+      'Новых готовых MP4':0,'Дозаполнено полей':0,
+      'Осталось за пределом 10 строк':selected.rows.length-rows.length};
+    const issues=[...selected.issues],began=Date.now();
+    mtsBulkLock_(()=>{
+      const contexts=rows.map(row=>mtsRecContext_(selected.sh,row)).filter(c=>
+        c.get('ID конвертации')&&!/^completed$/i.test(c.get('Статус конвертации')));
       const progress=mtsRecProgressIndex_(contexts);
-      for(const row of selected.rows) {
-        if(stats['Проверено незавершённых']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
+      for(const row of rows){
+        if(Date.now()-began>MTS_BULK.maxRunMs)break;
         const c=mtsRecContext_(selected.sh,row);
-        if(!c.get('ID конвертации')||/^completed$/i.test(c.get('Статус конвертации')))continue;
-        try {const s=mtsRecRefresh_(c,progress);stats['Проверено незавершённых']++;if(s==='completed')stats['Новых готовых MP4']++;}
-        catch(e) {issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,120));}
+        stats['Обработано строк']++;
+        if(c.get('ID конвертации')&&!/^completed$/i.test(c.get('Статус конвертации'))){
+          try{
+            const st=mtsRecRefresh_(c,progress);
+            stats['Проверено незавершённых']++;
+            if(st==='completed')stats['Новых готовых MP4']++;
+          }catch(e){issues.push('Строка '+row+': конвертация: '+String(e.message||e).slice(0,110));}
+        }
+        const repaired=mtsRecReconcileOne_(c);
+        stats['Дозаполнено полей']+=repaired.filled;
+        repaired.errors.concat(repaired.missing).forEach(msg=>issues.push('Строка '+row+': '+msg));
       }
     });
+    stats['Осталось за пределом 10 строк']+=rows.length-stats['Обработано строк'];
     const totals=mtsBulkRecordingStatusTotals_(selected);
     stats['Всего готовых MP4 в выборке (по таблице)']=totals.completed;
     stats['Ожидают конвертации в выборке (по таблице)']=totals.unconverted;
-    mtsBulkReport_('Проверка конвертации',stats,issues);
-  } catch(e) {mtsBulkError_(e);}
+    mtsBulkReport_('Проверка конвертации и полей',stats,issues);
+  }catch(e){mtsBulkError_(e);}
 }
 
 /** Diagnostic only. Never print OAuth data, temporary MP4 URL or Yandex operation ID. */
@@ -726,21 +738,31 @@ function mtsBulkCheckYandex_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
-    const stats={'Проверено незавершённых загрузок':0,'Новых подтверждений загрузки':0};
-    const issues=[...selected.issues];
-    const began=Date.now();
-    mtsBulkLock_(() => {
-      for(const row of selected.rows) {
-        if(stats['Проверено незавершённых загрузок']>=MTS_BULK.maxCheck||Date.now()-began>MTS_BULK.maxRunMs)break;
+    const rows=selected.rows.slice(0,10);
+    const stats={'Обработано строк':0,'Проверено незавершённых загрузок':0,
+      'Новых подтверждений загрузки':0,'Дозаполнено полей':0,
+      'Осталось за пределом 10 строк':selected.rows.length-rows.length};
+    const issues=[...selected.issues],began=Date.now();
+    mtsBulkLock_(()=>{
+      for(const row of rows){
+        if(Date.now()-began>MTS_BULK.maxRunMs)break;
         const c=mtsRecContext_(selected.sh,row);
-        if(!c.get('Яндекс: путь')||c.get('Яндекс: статус')==='Загружено')continue;
-        try {const state=mtsYdCheck_(c);stats['Проверено незавершённых загрузок']++;if(state==='Загружено')stats['Новых подтверждений загрузки']++;}
-        catch(e){issues.push('Запись '+c.get('ID записи')+': '+String(e.message||e).slice(0,130));}
+        const oldStatus=c.get('Яндекс: статус');
+        const hadPath=!!c.get('Яндекс: путь');
+        const repaired=mtsRecReconcileOne_(c);
+        stats['Обработано строк']++;
+        stats['Дозаполнено полей']+=repaired.filled;
+        if(hadPath&&oldStatus!=='Загружено'&&oldStatus!=='Ошибка загрузки')
+          stats['Проверено незавершённых загрузок']++;
+        if(oldStatus!=='Загружено'&&c.get('Яндекс: статус')==='Загружено')
+          stats['Новых подтверждений загрузки']++;
+        repaired.errors.concat(repaired.missing).forEach(msg=>issues.push('Строка '+row+': '+msg));
       }
     });
+    stats['Осталось за пределом 10 строк']+=rows.length-stats['Обработано строк'];
     const totals=mtsBulkRecordingStatusTotals_(selected);
     stats['Всего загружено на Яндекс в выборке (по таблице)']=totals.uploaded;
     stats['Всего готовых MP4 в выборке (по таблице)']=totals.completed;
-    mtsBulkReport_('Проверка Яндекс Диска',stats,issues);
-  } catch(e){mtsBulkError_(e);}
+    mtsBulkReport_('Проверка Яндекс Диска и полей',stats,issues);
+  }catch(e){mtsBulkError_(e);}
 }
