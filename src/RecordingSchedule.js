@@ -54,6 +54,14 @@ function mtsRecordingSchedulePending_(){
   });
 }
 function mtsRecordingScheduleRun_(mode){
+  if(!['discover','poll'].includes(mode))throw Error('Неизвестный режим обработки записей.');
+  // A stable ID joins the poll summary with per-record status transitions.
+  const runId=(mode==='poll'?'poll-':'discover-')+new Date().toISOString();
+  const log=(status,note)=>{
+    if(typeof mtsRecordingAuditPoll_==='function')
+      mtsRecordingAuditPoll_(status,note,runId,
+        mode==='poll'?'Проверка 10 мин':'Поиск записей');
+  };
   if(!mtsRecordingScheduleEnabled_())return {skipped:true,reason:'Автоматизация записей выключена'};
   if(!mtsRecordingScheduleWindow_())return {skipped:true,reason:'Вне рабочего времени'};
   // The full-cycle runner owns partner/meeting updates and may also work on
@@ -62,14 +70,21 @@ function mtsRecordingScheduleRun_(mode){
     let lease=null;
     try{lease=JSON.parse(mtsRecordingScheduleProps_().getProperty('MTS_CYCLE_LEASE_V1')||'null');}
     catch(_){}
-    if(lease&&Number(lease.until)>Date.now())
+    if(lease&&Number(lease.until)>Date.now()){
+      log('пропущено','Выполняется полный цикл');
       return {skipped:true,reason:'Выполняется полный цикл'};
+    }
   }
-  if(mode==='poll'&&!mtsRecordingSchedulePending_())
+  if(mode==='poll'&&!mtsRecordingSchedulePending_()){
+    log('нет задач','Активных конвертаций и загрузок не найдено');
     return {skipped:true,reason:'Нет активных конвертаций или загрузок'};
-  if(!['discover','poll'].includes(mode))throw Error('Неизвестный режим обработки записей.');
+  }
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(1000))return {skipped:true,reason:'Другая обработка записей выполняется'};
+  if(!lock.tryLock(1000)){
+    log('пропущено','Другая обработка записей выполняется');
+    return {skipped:true,reason:'Другая обработка записей выполняется'};
+  }
+  const previous=typeof mtsAuditRun_==='function'?mtsAuditRun_(runId):'';
   try{
     const ctx={index:mtsAutoIndex_(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
     const report={mode,at:new Date().toISOString()};
@@ -81,8 +96,20 @@ function mtsRecordingScheduleRun_(mode){
        Date.now()<ctx.deadline)report.upload=mtsAutoUpload_(ctx);
     if(Date.now()<ctx.deadline)report.uploadCheck=mtsAutoCheckUploads_(ctx);
     Logger.log(JSON.stringify(report));
+    log('выполнено','MP4 проверено: '+(report.check?.checked||0)+
+      ', готово: '+(report.check?.done||0)+
+      ', запущено конвертаций: '+(report.convert?.started||0)+
+      ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
+      ', проверено загрузок: '+(report.uploadCheck?.checked||0)+
+      ', подтверждено загрузок: '+(report.uploadCheck?.done||0));
     return report;
-  }finally{lock.releaseLock();}
+  }catch(e){
+    log('ошибка',String(e.message||e).slice(0,400));
+    throw e;
+  }finally{
+    if(typeof mtsAuditRun_==='function')mtsAuditRun_(previous);
+    lock.releaseLock();
+  }
 }
 function mtsRecordingScheduleMorning(){return mtsRecordingScheduleRun_('discover');}
 function mtsRecordingScheduleAfternoon(){return mtsRecordingScheduleRun_('discover');}
