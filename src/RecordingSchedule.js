@@ -104,7 +104,9 @@ function mtsRecordingScheduleRun_(mode){
       ', подтверждено загрузок: '+(report.uploadCheck?.done||0));
     return report;
   }catch(e){
-    log('ошибка',String(e.message||e).slice(0,400));
+    // Keep API error details in restricted Apps Script Executions; never
+    // inadvertently copy OAuth-bearing URLs or headers to the sheet.
+    log('ошибка','Ошибка проверки записей. Подробности: Apps Script → Выполнения');
     throw e;
   }finally{
     if(typeof mtsAuditRun_==='function')mtsAuditRun_(previous);
