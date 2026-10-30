@@ -6,10 +6,11 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 class Sheet {
   constructor(columns){
     this.columns=columns.map(c=>({...c,hidden:!!c.hidden}));
-    this.moves=[];this.frozenColumns=2;this.frozenRows=1;this.widths=new Map();
+    this.moves=[];this.frozenColumns=2;this.frozenRows=1;this.widths=new Map();this.formats=new Map();
   }
   getLastColumn(){return this.columns.length;}
   getLastRow(){return 3;}
+  getMaxRows(){return 30;}
   getFrozenColumns(){return this.frozenColumns;}
   setFrozenColumns(n){this.frozenColumns=n;}
   setFrozenRows(n){this.frozenRows=n;}
@@ -21,7 +22,8 @@ class Sheet {
     return {
       col,
       getDisplayValues:()=>[this.columns.map(x=>x.heading)],
-      setFontWeight:()=>{}
+      setFontWeight:()=>{},
+      setNumberFormat:format=>{this.formats.set(col,format);}
     };
   }
   moveColumns(range,destination){
@@ -84,6 +86,10 @@ test('reorders actual columns and preserves every cell, hyperlink, formula and n
   }
   assert.equal(f.sh.frozenColumns,2);
   assert.equal(f.sh.frozenRows,1);
+  for(const heading of ['Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: размер, МБ']){
+    const col=final.findIndex(x=>x.heading===heading)+1;
+    assert.equal(f.sh.formats.get(col),'0.00',heading+' must always display decimal MB');
+  }
   f.visible.forEach((_,i)=>assert.equal(final[i].hidden,false));
   f.technical.forEach((_,i)=>assert.equal(final[i+f.visible.length].hidden,true));
   assert.equal(final.at(-1).hidden,initial.find(x=>!x.heading).hidden,'user column visibility remains unchanged');
