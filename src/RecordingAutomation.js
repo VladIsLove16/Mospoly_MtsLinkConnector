@@ -6,7 +6,9 @@
  * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
  * MTS_AUTO_PARTNER_LINKS=true.
  */
-const MTS_AUTO=Object.freeze({discover:80,convert:3,check:20,upload:3,uploadCheck:20,minutes:4});
+// Per-execution API/Apps Script safety budgets, NOT lifetime limits.
+const MTS_AUTO=Object.freeze({discover:80,discoverPages:5,convert:3,check:20,upload:3,
+  uploadCheck:20,reconcile:10,minutes:4,lookbackDays:8});
 function mtsAutoProps_(){return PropertiesService.getScriptProperties();}
 function mtsAutoMaster_(){
   const name=mtsAutoProps_().getProperty('MTS_MASTER_SHEET');
@@ -39,63 +41,128 @@ function mtsAutoIndex_(){
   }
   return bySession;
 }
+/**
+ * Owner-scoped paginated discovery, with a durable cursor saved after every
+ * processed batch. No total count/page ceiling: each continuation resumes
+ * exactly at {ownerIndex,offset}. A completed sweep advances a conservative
+ * watermark, while the next sweep overlaps the preceding 8 days.
+ *
+ * Initial scan deliberately has no arbitrary eight-day cutoff. An operator
+ * may narrow its starting date with MTS_AUTO_FROM / MTS_RECORDS_FROM.
+ */
 function mtsAutoDiscover_(ctx){
-  const now=new Date();
-  const defaultFrom=Utilities.formatDate(new Date(now.getTime()-8*86400000),'Europe/Moscow','yyyy-MM-dd');
-  const date=mtsAutoProps_().getProperty('MTS_AUTO_FROM')||defaultFrom;
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('MTS_AUTO_FROM: нужен формат yyyy-MM-dd.');
-  const index=ctx.index, groups=new Map();
-  for(const meeting of index.values()){
-    if(!meeting.ownerId)throw Error('Для сессии '+meeting.sessionId+' не сохранён ID аккаунта. Сначала привяжите встречу.');
+  const p=mtsAutoProps_(),cursorKey='MTS_AUTO_DISCOVER_CURSOR';
+  const watermarkKey='MTS_AUTO_DISCOVER_WATERMARK';
+  const baseline=p.getProperty('MTS_AUTO_FROM')||
+    p.getProperty('MTS_RECORDS_FROM')||'2000-01-01';
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(baseline))
+    throw Error('MTS_AUTO_FROM: нужен формат yyyy-MM-dd.');
+  const groups=new Map();
+  for(const meeting of ctx.index.values()){
+    if(!meeting.ownerId)throw Error('Для сессии '+meeting.sessionId+
+      ' не сохранён ID аккаунта. Сначала привяжите встречу.');
     const owner=String(meeting.ownerId);
     if(!groups.has(owner))groups.set(owner,new Map());
     groups.get(owner).set(meeting.sessionId,meeting);
   }
   const owners=[...groups.keys()].sort();
-  if(!owners.length)return {owners:0,remote:0,matched:0,added:0,complete:true};
-  const prop=mtsAutoProps_(),key='MTS_AUTO_DISCOVER_CURSOR';
-  const inventory=owners.map(owner=>owner+':'+
-    [...groups.get(owner).keys()].sort().join(',')).join('|');
-  const signature=Utilities.base64EncodeWebSafe(
-    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,inventory));
-  let previous=null;
-  try{previous=JSON.parse(prop.getProperty(key)||'null');}catch(_){}
-  let start=previous&&previous.signature===signature&&
-    Number.isInteger(previous.next)&&previous.next>=0&&previous.next<owners.length?
-    previous.next:0;
-  const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
-  let matched=0,added=0,remote=0,checked=0,next=start;
-  for(let i=start;i<owners.length;i++){
-    if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover)break;
-    const owner=owners[i],sessions=groups.get(owner);
-    // Always apply userId; record ownership is checked again by session ID.
-    const records=mtsRecAllRecords_(date+' 00:00:00',owner);
-    remote+=records.length;
-    let exhausted=true;
-    for(const item of records){
-      if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover){exhausted=false;break;}
-      const sessionId=String(item.eventSession&&item.eventSession.id||'');
-      const row=sessions.get(sessionId),id=String(item.id||'');
-      if(!row||!id)continue;
-      matched++;
-      if(seen.has(id))continue;
-      mtsRecAppend_(sh,{
-        'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
-        'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
-        'Название записи':String(item.name||row.title),
-        'Статус конвертации':'Найдена, не конвертирована',
-        ...mtsRecSourceFields_(item)
-      });
-      seen.add(id);added++;
-    }
-    if(!exhausted){next=i;prop.setProperty(key,JSON.stringify({signature,next:i}));break;}
-    checked++;
-    next=i+1;
-    if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
-    else prop.deleteProperty(key);
+  if(!owners.length){
+    p.deleteProperty(cursorKey);
+    return {owners:0,checked:0,remote:0,matched:0,added:0,complete:true};
   }
-  if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
-  return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
+  const signature=Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    owners.map(owner=>owner+':'+[...groups.get(owner).keys()].sort().join(',')).join('|')));
+  let previous=null;
+  try{previous=JSON.parse(p.getProperty(cursorKey)||'null');}catch(_){}
+  const valid=previous&&previous.signature===signature&&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(previous.from||''))&&
+    Number.isSafeInteger(previous.ownerIndex)&&previous.ownerIndex>=0&&
+    previous.ownerIndex<owners.length&&Number.isSafeInteger(previous.offset)&&
+    previous.offset>=0;
+  let from;
+  if(valid)from=previous.from;
+  else {
+    const watermark=p.getProperty(watermarkKey);
+    let overlap=baseline;
+    if(watermark&&/^\d{4}-\d{2}-\d{2}$/.test(watermark)){
+      const date=new Date(watermark+'T00:00:00Z');
+      date.setUTCDate(date.getUTCDate()-MTS_AUTO.lookbackDays);
+      overlap=date.toISOString().slice(0,10);
+    }
+    from=overlap>baseline?overlap:baseline;
+  }
+  const beganAt=valid&&/^\d{4}-\d{2}-\d{2}$/.test(String(previous.beganAt||''))?
+    previous.beganAt:new Date().toISOString().slice(0,10);
+  const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
+  let added=0,matched=0,remote=0,checked=0,pages=0;
+  let offset=valid?previous.offset:0;
+  let lastFingerprint=valid?String(previous.fingerprint||''):'';
+  function save(ownerIndex){
+    p.setProperty(cursorKey,JSON.stringify({
+      signature,from,beganAt,ownerIndex,offset,fingerprint:lastFingerprint
+    }));
+  }
+  for(let ownerIndex=valid?previous.ownerIndex:0;ownerIndex<owners.length;ownerIndex++){
+    const owner=owners[ownerIndex],sessions=groups.get(owner);
+    if(ownerIndex!==(valid?previous.ownerIndex:0)){offset=0;lastFingerprint='';}
+    for(;;){
+      if(Date.now()>ctx.deadline-10000||pages>=MTS_AUTO.discoverPages||
+         added>=MTS_AUTO.discover){
+        save(ownerIndex);
+        return {owners:owners.length,checked,remote,matched,added,
+          pages,complete:false};
+      }
+      const query='records?from='+encodeURIComponent(from+' 00:00:00')+
+        '&limit='+MTS_REC.listLimit+'&offset='+offset+
+        '&userId='+encodeURIComponent(owner);
+      const batch=mtsRoomsItems_(mtsRoomsApi_('get',query));
+      pages++;
+      if(batch.length>MTS_REC.listLimit)
+        throw Error('МТС API вернул больше элементов, чем limit.');
+      const fingerprint=batch.length?
+        [String(batch[0].id||''),String(batch[batch.length-1].id||''),batch.length].join('|'):'';
+      if(offset>0&&batch.length&&fingerprint===lastFingerprint)
+        throw Error('МТС API повторил ту же страницу записей. Проверка приостановлена.');
+      lastFingerprint=fingerprint;
+      remote+=batch.length;
+      for(const item of batch){
+        const sessionId=String(item.eventSession&&item.eventSession.id||'');
+        const row=sessions.get(sessionId),id=String(item.id||'');
+        if(row&&/^\d+$/.test(id)){
+          matched++;
+          if(!seen.has(id)){
+            mtsRecAppend_(sh,{
+              'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
+              'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
+              'Название записи':String(item.name||row.title),
+              'Статус конвертации':'Найдена, не конвертирована',
+              ...mtsRecSourceFields_(item)
+            });
+            seen.add(id);added++;
+          }
+        }
+        offset++;
+        // Check AFTER committing this row: resume will never replay its write
+        // and the next request may start in the middle of the old page.
+        if(added>=MTS_AUTO.discover||Date.now()>ctx.deadline-10000){
+          save(ownerIndex);
+          return {owners:owners.length,checked,remote,matched,added,
+            pages,complete:false};
+        }
+      }
+      // Keep page progress durable even if the next API request fails.
+      save(ownerIndex);
+      if(batch.length<MTS_REC.listLimit)break;
+    }
+    checked++;offset=0;lastFingerprint='';
+    if(ownerIndex+1<owners.length)save(ownerIndex+1);
+  }
+  // A sweep is complete only after every owner/page was exhausted. No
+  // permanent "first 80" stop or silently truncated historical scans.
+  p.deleteProperty(cursorKey);
+  p.setProperty(watermarkKey,beganAt);
+  return {owners:owners.length,checked,remote,matched,added,pages,complete:true};
 }
 function mtsAutoRecordRows_(sh,filter,max,cursorKey){
   const result=[],n=sh.getLastRow()-1;
@@ -270,6 +337,50 @@ function mtsAutoPartnerLinks_(ctx){
   }
   return {copied};
 }
+/**
+ * Background repair for already-completed rows: a separate cursor rotates
+ * through at most 10 incomplete journal records per full cycle. No re-upload,
+ * conversion request, permission change or original-record deletion.
+ */
+function mtsAutoReconcile_(ctx){
+  const sh=mtsRecSheet_();
+  mtsYdEnsureColumns_(sh);
+  const unfinished=mtsAutoRecordRows_(sh,c=>{
+    const state=c.get('Статус конвертации').toLowerCase();
+    if(state!=='completed')return false;
+    const deleted=c.get('МТС: просмотр записи')==='Удалена'||
+      !!c.get('МТС: удаление');
+    const missingMts=!deleted&&
+      (!c.get('МТС: просмотр записи')||
+       !c.get('Размер исходной записи, байт')||
+       !c.get('Длительность записи, с'));
+    const missingYandex=c.get('Яндекс: статус')==='Загружено'&&
+      (!c.get('Яндекс: открыть файл')||
+       !c.get('Яндекс: размер, байт'));
+    const missingArchive=c.get('Яндекс: статус')!=='Загружено'&&
+      !!c.get('Яндекс: путь');
+    return missingMts||missingYandex||missingArchive||
+      !c.get('Размер MP4, байт')||!c.get('Прогресс конвертации, %')||
+      !c.get('Размер исходной записи, МБ');
+  },MTS_AUTO.reconcile,'MTS_AUTO_RECONCILE_CURSOR');
+  let checked=0,filled=0,errors=0;
+  for(const c of unfinished){
+    if(Date.now()>ctx.deadline-5000)break;
+    try{
+      const result=mtsRecReconcileOne_(c);
+      checked++;filled+=result.filled;
+      errors+=result.errors.length;
+      if(result.errors.length)
+        Logger.log('Дозаполнение записи '+c.get('ID записи')+': '+
+          result.errors.join('; ').slice(0,300));
+    }catch(e){
+      errors++;
+      Logger.log('Не удалось дозаполнить запись '+c.get('ID записи')+': '+
+        String(e.message||e).slice(0,180));
+    }
+  }
+  return {checked,filled,errors,more:checked===MTS_AUTO.reconcile&&filled>0};
+}
 function mtsAutoRecordingsRun_(options){
   options=options||{};
   const lock=LockService.getScriptLock();
@@ -282,11 +393,16 @@ function mtsAutoRecordingsRun_(options){
     if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
     if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
     if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(Date.now()<ctx.deadline)report.reconcile=mtsAutoReconcile_(ctx);
     if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
     if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
+    // Limits are per execution. Any saturated work queue triggers the next
+    // automatic continuation; transient API errors remain logged, not retried
+    // indefinitely in the same invocation.
     report.pending=!report.discover.complete||Date.now()>=ctx.deadline||
       !!(report.conversions&&report.conversions.started>=MTS_AUTO.convert)||
-      !!(report.uploads&&report.uploads.uploaded>=MTS_AUTO.upload);
+      !!(report.uploads&&report.uploads.uploaded>=MTS_AUTO.upload)||
+      !!(report.reconcile&&report.reconcile.more);
     Logger.log(JSON.stringify(report));
     return report;
   }finally{lock.releaseLock();}

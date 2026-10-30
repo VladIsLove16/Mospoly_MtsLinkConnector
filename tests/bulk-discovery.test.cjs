@@ -132,7 +132,7 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
   assert.equal(f.properties.size,0);
 });
-test('menu has four sections and pairs selected with all mode inside each section',()=>{
+test('menu groups operations in six task sections and pairs selected/all inside task submenus',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
   const menus=new Map();
   const createMenu=name=>{
@@ -145,23 +145,29 @@ test('menu has four sections and pairs selected with all mode inside each sectio
     menus.set(name,menu);
     return menu;
   };
-  const context=vm.createContext({SpreadsheetApp:{getUi:()=>({
-    createMenu
-  })}});
+  const context=vm.createContext({SpreadsheetApp:{getUi:()=>({createMenu})}});
   vm.runInContext(menuSource,context);
   context.onOpen();
   assert.equal(menus.get('МТС Линк').subMenus.map(x=>x.name).join(','),
-    'Постоянные встречи,Записи,Автоматизация,Проверка и настройки');
-  for(const name of ['Bind','Create','Discover','Convert','Check','Upload','CheckYandex']){
-    const menu=['Bind','Create'].includes(name)?menus.get('Постоянные встречи'):
-      ['Upload','CheckYandex'].includes(name)?menus.get('Яндекс Диск'):menus.get('Записи');
+    'Автоматизация,Встречи,Записи,Партнёры,Настройки,Диагностика');
+  const targets={
+    Bind:'Создание и привязка',Create:'Создание и привязка',
+    Discover:'Поиск и проверка',Convert:'Конвертация',
+    Check:'Конвертация',Upload:'Архивирование — Яндекс Диск',
+    CheckYandex:'Архивирование — Яндекс Диск'
+  };
+  for(const [name,subName] of Object.entries(targets)){
+    const menu=menus.get(subName);
+    assert.ok(menu,'missing submenu '+subName);
     const entries=menu.items.map(x=>x.callback);
     const selected=entries.indexOf('mtsBulk'+name+'Selected');
     assert.notEqual(selected,-1,name);
     assert.equal(entries[selected+1],'mtsBulk'+name+'All',name);
   }
-  assert.equal(menus.get('Постоянные встречи').items.some(x=>x.callback==='mtsRoomsCreateTen'),false);
+  assert.equal(menus.get('Встречи').items.some(x=>x.callback==='mtsRoomsCreateTen'),false);
   assert.equal(menus.get('Записи').items.some(x=>x.callback==='mtsRecStartConversion'),false);
-  assert.equal(menus.get('Проверка и настройки').items
+  assert.equal(menus.get('Аккаунты и комнаты').items
     .some(x=>x.callback==='mtsAccountsRefreshFromMenu'),true);
+  assert.equal(menus.get('Автоматизация').items.some(x=>
+    x.callback==='mtsUnifiedSetupFromMenu'),true);
 });
