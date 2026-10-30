@@ -69,9 +69,14 @@ function mtsAuditRun_(runId){
   return previous;
 }
 function mtsAuditDate_(at){
-  return typeof Utilities!=='undefined'&&typeof Utilities.formatDate==='function'
+  const iso=typeof Utilities!=='undefined'&&typeof Utilities.formatDate==='function'
     ?Utilities.formatDate(at,'Europe/Moscow','yyyy-MM-dd')
     :at.toISOString().slice(0,10);
+  // Store an actual date value, not a string, so Sheets date-condition filters
+  // ("is before", "is after", "is between") work as expected.
+  return typeof Utilities!=='undefined'&&typeof Utilities.parseDate==='function'
+    ?Utilities.parseDate(iso,'Europe/Moscow','yyyy-MM-dd')
+    :new Date(iso+'T00:00:00Z');
 }
 function mtsAuditPrepare_(book){
   let sh=book.getSheetByName(MTS_CYCLE.sheet);
@@ -98,6 +103,11 @@ function mtsAuditPrepare_(book){
     if(byName.has(name))continue;
     const col=++next;
     sh.getRange(1,col).setValue(name);
+    if(name==='Дата'&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1){
+      const dates=sh.getRange(2,col,sh.getMaxRows()-1,1);
+      if(typeof dates.setNumberFormat==='function')
+        dates.setNumberFormat('yyyy-mm-dd');
+    }
     byName.set(name,col);
   }
   const finalWidth=Math.max(width,next);
