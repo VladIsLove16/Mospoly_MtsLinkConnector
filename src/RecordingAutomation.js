@@ -151,9 +151,12 @@ function mtsAutoDiscover_(ctx){
             pages,complete:false};
         }
       }
+      // Keep page progress durable even if the next API request fails.
+      save(ownerIndex);
       if(batch.length<MTS_REC.listLimit)break;
     }
     checked++;offset=0;lastFingerprint='';
+    if(ownerIndex+1<owners.length)save(ownerIndex+1);
   }
   // A sweep is complete only after every owner/page was exhausted. No
   // permanent "first 80" stop or silently truncated historical scans.
