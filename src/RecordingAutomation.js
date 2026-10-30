@@ -6,7 +6,7 @@
  * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
  * MTS_AUTO_PARTNER_LINKS=true.
  */
-const MTS_AUTO=Object.freeze({discover:80,convert:3,check:20,upload:3,uploadCheck:20,minutes:4});
+const MTS_AUTO=Object.freeze({discover:80,convert:10,check:20,upload:3,uploadCheck:20,minutes:4});
 function mtsAutoProps_(){return PropertiesService.getScriptProperties();}
 function mtsAutoMaster_(){
   const name=mtsAutoProps_().getProperty('MTS_MASTER_SHEET');
@@ -121,11 +121,25 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
 }
 function mtsAutoConvert_(ctx){
   const sh=mtsRecSheet_();
-  const candidates=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации')==='Найдена, не конвертирована'&&
-    /^\d+$/.test(c.get('ID записи'))&&ctx.index.has(c.get('ID сессии')),MTS_AUTO.convert*8,'MTS_AUTO_CONVERT_CURSOR');
+  const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
+  // A candidate cap of convert*8 can starve other owners if the first
+  // hundreds of rows all belong to a busy owner. Scan the whole journal
+  // locally in a single Sheets read and retain only the first eligible
+  // record PER OWNER, beginning at the rotating cursor.
+  const seenOwners=new Set();
+  const candidates=mtsAutoRecordRows_(sh,c=>{
+    const owner=owners.get(c.get('ID сессии'));
+    if(!owner||seenOwners.has(owner)||c.get('Статус конвертации')!=='Найдена, не конвертирована'||
+       !/^\d+$/.test(c.get('ID записи')))return false;
+    seenOwners.add(owner);
+    return true;
+  },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
   if(!candidates.length)return {started:0,existing:0};
+  // Advance fairness even when a complete scan returns to the same cursor.
+  // Otherwise a blocked owner's earliest recording can monopolize future passes.
+  const n=Math.max(1,sh.getLastRow()-1);
+  mtsAutoProps_().setProperty('MTS_AUTO_CONVERT_CURSOR',String((candidates[0].row-1)%n));
   const selected={sh,rows:candidates.map(c=>c.row)};
-  const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,x.ownerId]));
   // Any error accessing remote conversions aborts to prevent duplicate jobs.
   const remote=mtsBulkRemoteConversions_(selected,owners);
   let started=0,existing=0;const usedOwners=new Set();
