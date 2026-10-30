@@ -639,9 +639,120 @@ function mtsBulkRecordingStatusTotals_(selected) {
   return totals;
 }
 
+/**
+ * Entire-sheet checks are a durable queue, not a permanently fixed first ten
+ * rows. Each Apps Script execution processes a safe API budget and schedules
+ * exactly one follow-up. The cursor is saved before scheduling, so any
+ * interruption cannot silently discard remaining rows.
+ * Selected-row commands retain their existing one-shot ten-row semantics.
+ */
+function mtsBulkAllCheckConfig_(kind){
+  if(kind==='conversion')return {
+    key:'MTS_BULK_ALL_CONVERSION_NEXT_ROW',
+    handler:'mtsBulkCheckAllContinue',
+    title:'Проверка конвертаций — весь лист'};
+  if(kind==='yandex')return {
+    key:'MTS_BULK_ALL_YANDEX_NEXT_ROW',
+    handler:'mtsBulkCheckYandexAllContinue',
+    title:'Проверка Яндекс Диска — весь лист'};
+  throw Error('Неизвестный вид проверки журнала.');
+}
+function mtsBulkAllCheckClearTrigger_(handler){
+  for(const t of ScriptApp.getProjectTriggers())
+    if(t.getHandlerFunction()===handler)ScriptApp.deleteTrigger(t);
+}
+function mtsBulkAllCheckSchedule_(handler){
+  if(ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()===handler))return;
+  ScriptApp.newTrigger(handler).timeBased().after(60000).create();
+}
+function mtsBulkAllCheck_(kind,continued){
+  const config=mtsBulkAllCheckConfig_(kind);
+  const props=PropertiesService.getScriptProperties();
+  if(continued){
+    mtsBulkAllCheckClearTrigger_(config.handler);
+    if(!props.getProperty(config.key))return {skipped:true};
+  }
+  try{
+    const sh=mtsRecSheet_();
+    mtsYdEnsureColumns_(sh);
+    const last=sh.getLastRow();
+    let next=Math.max(2,Number(props.getProperty(config.key)||2));
+    if(!Number.isSafeInteger(next))throw Error('Неверный курсор полной проверки.');
+    if(next>last){
+      props.deleteProperty(config.key);
+      return {complete:true,processed:0};
+    }
+    const started=Date.now();
+    const stats={'Обработано строк за порцию':0,
+      'Дозаполнено полей':0,'Новых готовых MP4':0,
+      'Новых подтверждений загрузки':0};
+    const issues=[];
+    mtsBulkLock_(()=>{
+      const limit=Math.min(last,next+MTS_BULK.maxCheck-1);
+      const contexts=[];
+      if(kind==='conversion'){
+        for(let row=next;row<=limit;row++){
+          const c=mtsRecContext_(sh,row);
+          if(c.get('ID конвертации')&&!/^completed$/i.test(c.get('Статус конвертации')))
+            contexts.push(c);
+        }
+      }
+      const progress=kind==='conversion'?mtsRecProgressIndex_(contexts):null;
+      while(next<=last&&stats['Обработано строк за порцию']<MTS_BULK.maxCheck&&
+            Date.now()-started<MTS_BULK.maxRunMs){
+        const row=next,c=mtsRecContext_(sh,row);
+        if(kind==='conversion'&&c.get('ID конвертации')&&
+           !/^completed$/i.test(c.get('Статус конвертации'))){
+          try{
+            if(mtsRecRefresh_(c,progress)==='completed')
+              stats['Новых готовых MP4']++;
+          }catch(e){
+            issues.push('Строка '+row+': конвертация: '+String(e.message||e).slice(0,100));
+          }
+        }
+        const oldYandex=c.get('Яндекс: статус');
+        try{
+          const repaired=mtsRecReconcileOne_(c);
+          stats['Дозаполнено полей']+=repaired.filled;
+          repaired.errors.concat(repaired.missing).forEach(msg=>
+            issues.push('Строка '+row+': '+msg));
+        }catch(e){
+          issues.push('Строка '+row+': проверка: '+String(e.message||e).slice(0,100));
+        }
+        if(kind==='yandex'&&oldYandex!=='Загружено'&&
+           c.get('Яндекс: статус')==='Загружено')
+          stats['Новых подтверждений загрузки']++;
+        stats['Обработано строк за порцию']++;
+        next++;
+      }
+    });
+    const complete=next>last;
+    if(complete){
+      props.deleteProperty(config.key);
+      mtsBulkAllCheckClearTrigger_(config.handler);
+    }else{
+      props.setProperty(config.key,String(next));
+      mtsBulkAllCheckSchedule_(config.handler);
+    }
+    stats['Осталось строк до конца листа']=complete?0:last-next+1;
+    if(continued){
+      Logger.log(JSON.stringify({check:kind,...stats,issues:issues.slice(0,15)}));
+    }else{
+      mtsBulkReport_(config.title,stats,issues);
+    }
+    return {complete,processed:stats['Обработано строк за порцию'],next};
+  }catch(e){
+    if(continued){Logger.log(config.title+': '+String(e.message||e));throw e;}
+    mtsBulkError_(e);
+  }
+}
+function mtsBulkCheckAllContinue(){return mtsBulkAllCheck_('conversion',true);}
+function mtsBulkCheckYandexAllContinue(){return mtsBulkAllCheck_('yandex',true);}
+
 function mtsBulkCheckSelected() { return mtsBulkCheck_('selected'); }
 function mtsBulkCheckAll() { return mtsBulkCheck_('all'); }
 function mtsBulkCheck_(scope) {
+  if(scope==='all')return mtsBulkAllCheck_('conversion',false);
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
@@ -735,6 +846,7 @@ function mtsBulkUpload_(scope) {
 function mtsBulkCheckYandexSelected() { return mtsBulkCheckYandex_('selected'); }
 function mtsBulkCheckYandexAll() { return mtsBulkCheckYandex_('all'); }
 function mtsBulkCheckYandex_(scope) {
+  if(scope==='all')return mtsBulkAllCheck_('yandex',false);
   try {
     const selected=mtsBulkRecordingRows_(scope);
     mtsYdEnsureColumns_(selected.sh);
