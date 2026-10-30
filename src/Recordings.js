@@ -268,14 +268,14 @@ function mtsRecRefresh_(c, progressIndex) {
   else if (raw != null && raw !== '' && Number.isFinite(number) && number >= 0 && number <= 100)
     c.set('Прогресс конвертации, %', number);
   if (status === 'completed') {
+    if(!wasCompleted&&typeof mtsRecordingAuditEvent_==='function')
+      mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
+        'МТС подтвердил готовность MP4');
     const file = mtsRoomsApi_('get',
       'fileSystem/file/' + encodeURIComponent(id));
     mtsRecRequireHttps_(file.downloadUrl);
     c.set('MP4 ссылка', file.downloadUrl);
     if (Number(file.size) > 0) c.set('Размер MP4, байт', Number(file.size));
-    if(!wasCompleted&&typeof mtsRecordingAuditEvent_==='function')
-      mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
-        'МТС подтвердил готовность MP4');
   }
   return status;
 }
