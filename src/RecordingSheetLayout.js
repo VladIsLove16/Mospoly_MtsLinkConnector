@@ -85,6 +85,15 @@ function mtsRecLayoutArrange_(sh) {
   sh.setFrozenRows(1);
   if(typeof sh.setFrozenColumns==='function')sh.setFrozenColumns(2);
   sh.getRange(1,1,1,wanted.length).setFontWeight('bold');
+  // Force all user-facing sizes (including ORIGINAL recording size) to MB
+  // with two displayed decimals. Stored bytes and underlying MB numbers
+  // remain untouched for exact upload checks and future calculations.
+  if(typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1){
+    for(const heading of ['Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: размер, МБ']){
+      sh.getRange(2,map[mtsRoomsNormalize_(heading)],sh.getMaxRows()-1,1)
+        .setNumberFormat('0.00');
+    }
+  }
   // Only visible presentation columns: never change numeric precision/values.
   if(typeof sh.setColumnWidth==='function'){
     const widths=[250,195,165,300,115,190,140,150,165,170,135,160,190,145,260];
