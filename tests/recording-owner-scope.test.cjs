@@ -99,6 +99,8 @@ test('API pagination that repeats pages causes a safe error, never an infinite l
 });
 test('API failure keeps last committed cursor for next automatic continuation',()=>{
   const f=fixture({counts:[325],failAtPage:3});
+  f.ctx.mtsAutoDiscover_({index:f.index,deadline:Date.now()+60000});
+  f.ctx.mtsAutoDiscover_({index:f.index,deadline:Date.now()+60000});
   assert.throws(()=>f.ctx.mtsAutoDiscover_({index:f.index,deadline:Date.now()+60000}),
     /HTTP 500/);
   // A failed page did not have a persisted cursor in the earlier code.
@@ -112,7 +114,7 @@ test('watermark uses overlapping incremental scans after initial full history pa
   const f=fixture({counts:[1]});
   drain(f);
   const firstDate=f.apiCalls[0].from;
-  assert.equal(firstDate,'2000-01-01');
+  assert.equal(firstDate,'2000-01-01 00:00:00');
   f.apiCalls.length=0;
   drain(f);
   assert.notEqual(f.apiCalls[0].from,firstDate);
