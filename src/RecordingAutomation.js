@@ -270,6 +270,50 @@ function mtsAutoPartnerLinks_(ctx){
   }
   return {copied};
 }
+/**
+ * Background repair for already-completed rows: a separate cursor rotates
+ * through at most 10 incomplete journal records per full cycle. No re-upload,
+ * conversion request, permission change or original-record deletion.
+ */
+function mtsAutoReconcile_(ctx){
+  const sh=mtsRecSheet_();
+  mtsYdEnsureColumns_(sh);
+  const unfinished=mtsAutoRecordRows_(sh,c=>{
+    const state=c.get('Статус конвертации').toLowerCase();
+    if(state!=='completed')return false;
+    const deleted=c.get('МТС: просмотр записи')==='Удалена'||
+      !!c.get('МТС: удаление');
+    const missingMts=!deleted&&
+      (!c.get('МТС: просмотр записи')||
+       !c.get('Размер исходной записи, байт')||
+       !c.get('Длительность записи, с'));
+    const missingYandex=c.get('Яндекс: статус')==='Загружено'&&
+      (!c.get('Яндекс: открыть файл')||
+       !c.get('Яндекс: размер, байт'));
+    const missingArchive=c.get('Яндекс: статус')!=='Загружено'&&
+      !!c.get('Яндекс: путь');
+    return missingMts||missingYandex||missingArchive||
+      !c.get('Размер MP4, байт')||!c.get('Прогресс конвертации, %')||
+      !c.get('Размер исходной записи, МБ');
+  },10,'MTS_AUTO_RECONCILE_CURSOR');
+  let checked=0,filled=0,errors=0;
+  for(const c of unfinished){
+    if(Date.now()>ctx.deadline-5000)break;
+    try{
+      const result=mtsRecReconcileOne_(c);
+      checked++;filled+=result.filled;
+      errors+=result.errors.length;
+      if(result.errors.length)
+        Logger.log('Дозаполнение записи '+c.get('ID записи')+': '+
+          result.errors.join('; ').slice(0,300));
+    }catch(e){
+      errors++;
+      Logger.log('Не удалось дозаполнить запись '+c.get('ID записи')+': '+
+        String(e.message||e).slice(0,180));
+    }
+  }
+  return {checked,filled,errors};
+}
 function mtsAutoRecordingsRun_(options){
   options=options||{};
   const lock=LockService.getScriptLock();
@@ -282,6 +326,7 @@ function mtsAutoRecordingsRun_(options){
     if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
     if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
     if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(Date.now()<ctx.deadline)report.reconcile=mtsAutoReconcile_(ctx);
     if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
     if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
     report.pending=!report.discover.complete||Date.now()>=ctx.deadline||

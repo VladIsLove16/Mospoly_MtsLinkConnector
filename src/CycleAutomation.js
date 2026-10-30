@@ -202,6 +202,13 @@ function mtsCycleContinue(){
   const state=mtsCycleReadState_();
   if(!state||state.stage===MTS_CYCLE.stages.length)return {skipped:true};
   if(state.mode==='scheduled'&&!mtsCycleScheduleAllowed_())return {skipped:true};
+  // During the unified weekday schedule, never continue scheduled work at
+  // night or on a weekend. The next morning/afternoon trigger resumes cursor.
+  if(state.mode==='scheduled'&&
+     mtsCycleProps_().getProperty('MTS_RECORD_SCHEDULE_ENABLED')==='true'&&
+     typeof mtsRecordingScheduleWindow_==='function'&&
+     !mtsRecordingScheduleWindow_())
+    return {skipped:true,reason:'Следующее рабочее окно по Москве'};
   return mtsCycleRun_({mode:state.mode});
 }
 function mtsCycleRunFromMenu(){
