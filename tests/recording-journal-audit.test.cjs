@@ -87,6 +87,15 @@ function fixture({oldFilter=true,appendFails=false}={}){
   vm.runInContext(source('RecordingSchedule.js'),ctx);
   vm.runInContext(source('Recordings.js'),ctx);
   vm.runInContext(source('StorageYandex.js'),ctx);
+  // Replace the real Yandex network and folder implementation after the VM
+  // defines the production functions. This validates logging, not live OAuth.
+  ctx.mtsYdFolder_=()=> 'disk:/Private';
+  ctx.mtsYdEnsureFolder_=()=>{};
+  ctx.mtsYdGetResource_=()=>null;
+  ctx.mtsYdSource_=()=> 'https://example.org/file.mp4';
+  ctx.mtsYdRequest_=()=>({
+    href:'https://cloud-api.yandex.net/v1/disk/operations/abc'
+  });
   ctx.mtsRecordingSchedulePending_=()=>true;
   return {ctx,headings:()=>headings,rows,logs,created:()=>created,
     removed:()=>removed,filter:()=>basicFilter,previousCriteria};
