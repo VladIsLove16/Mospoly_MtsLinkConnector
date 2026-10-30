@@ -102,6 +102,10 @@ function mtsAuditPrepare_(book){
   for(const name of MTS_AUDIT_EXTRA){
     if(byName.has(name))continue;
     const col=++next;
+    if(typeof sh.getMaxColumns==='function'&&typeof sh.insertColumnsAfter==='function'){
+      const current=sh.getMaxColumns();
+      if(current<col)sh.insertColumnsAfter(current,col-current);
+    }
     sh.getRange(1,col).setValue(name);
     if(name==='Дата'&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1){
       const dates=sh.getRange(2,col,sh.getMaxRows()-1,1);
