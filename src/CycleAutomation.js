@@ -112,7 +112,7 @@ function mtsAuditPrepare_(book){
       if(old&&old.getRange){
         const range=old.getRange();
         if(range.getRow()===1&&range.getColumn()===1&&
-           range.getLastColumn()<finalWidth){
+           (range.getLastColumn()<finalWidth||range.getLastRow()<sh.getMaxRows())){
           if(old.getColumnFilterCriteria)
             for(let col=1;col<=range.getLastColumn();col++)
               criteria.push([col,old.getColumnFilterCriteria(col)]);
@@ -258,7 +258,11 @@ function mtsCycleRun_(opts){
     const steps=[];
     while(state.stage<MTS_CYCLE.stages.length&&Date.now()<deadline-25000){
       const stage=MTS_CYCLE.stages[state.stage];
-      const result=mtsCycleStage_(stage,deadline);
+      const previousAudit=MTS_AUDIT_RUN_ID;
+      if(stage==='recordings')mtsAuditRun_(state.id);
+      let result;
+      try{result=mtsCycleStage_(stage,deadline);}
+      finally{if(stage==='recordings')mtsAuditRun_(previousAudit);}
       steps.push({stage,...result});
       if(result.complete)state.stage++;
       state.status=state.stage===MTS_CYCLE.stages.length?'complete':'pending';
