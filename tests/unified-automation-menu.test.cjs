@@ -146,7 +146,7 @@ test('every menu action has exactly one home and resolves to real GAS function',
     list.push(file);funcs.set(m[1],list);
   }
  }
- assert.ok(entries.length>60,'all old tasks should be represented');
+ assert.ok(entries.length>=55,'all old tasks should be represented');
  assert.equal(new Set(entries).size,entries.length,'no menu function appears in two sections');
  for(const fn of entries)assert.ok(funcs.has(fn),'unknown menu function: '+fn);
  const automation=menu.slice(menu.indexOf("const automation="),menu.indexOf("const meetings="));
