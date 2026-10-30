@@ -105,7 +105,7 @@ test('existing МТС Журнал keeps five legacy columns, adds typed filter 
   assert.deepEqual(f.headings().slice(5),
     ['Дата','Тип операции','ID записи','Аккаунт','Источник']);
   assert.equal(f.rows.length,2);
-  assert.equal(cell(f,f.rows[1],'Дата'),'2026-10-30');
+  assert.equal(cell(f,f.rows[1],'Дата').toISOString().slice(0,10),'2026-10-30');
   assert.equal(cell(f,f.rows[1],'Тип операции'),'Проверка 10 мин');
   assert.equal(cell(f,f.rows[1],'ID записи'),'471');
   assert.equal(cell(f,f.rows[1],'Аккаунт'),'room@example.org');
