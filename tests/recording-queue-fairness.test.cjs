@@ -85,6 +85,7 @@ function checksFixture(total=63){
   const sh={getLastRow:()=>total+1};
   const ctx=vm.createContext({
     PropertiesService:{getScriptProperties:()=>propApi},ScriptApp:api,
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     Logger:{log:line=>logs.push(line)},
     mtsRecSheet_:()=>sh,mtsYdEnsureColumns_:()=>{},
     mtsRecContext_:(_sh,row)=>({
