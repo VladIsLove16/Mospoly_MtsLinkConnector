@@ -55,31 +55,143 @@ function mtsCycleRelease_(lease){
   }finally{lock.releaseLock();}
 }
 
-/** Private spreadsheet log: stage transitions and errors, never tokens. */
-function mtsCycleLog_(state,stage,status,note){
-  const message=String(note||'').slice(0,700);
-  Logger.log(JSON.stringify({run:state.id,stage,status,message}));
-  try{
-    const book=SpreadsheetApp.getActiveSpreadsheet();
-    let sh=book.getSheetByName(MTS_CYCLE.sheet);
-    const headings=['Время','ID запуска','Этап','Результат','Сообщение'];
-    if(!sh){
-      sh=book.insertSheet(MTS_CYCLE.sheet);
-      sh.getRange(1,1,1,headings.length).setValues([headings]);
-      sh.setFrozenRows(1);
-    }else{
-      const actual=sh.getRange(1,1,1,headings.length).getDisplayValues()[0];
-      if(headings.some((h,i)=>actual[i]!==h))
-        throw Error('Неподходящие заголовки на листе «'+MTS_CYCLE.sheet+'».');
+/**
+ * Shared, private audit in the EXISTING "МТС Журнал".
+ * The first five historic columns are never renamed or moved. New filterable
+ * columns are appended, not overlaid on any user-created columns.
+ * Audit failures never repeat or abort a committed MTS/Yandex API operation.
+ */
+const MTS_AUDIT_EXTRA=['Дата','Тип операции','ID записи','Аккаунт','Источник'];
+var MTS_AUDIT_RUN_ID='';
+function mtsAuditRun_(runId){
+  const previous=MTS_AUDIT_RUN_ID;
+  MTS_AUDIT_RUN_ID=String(runId||'');
+  return previous;
+}
+function mtsAuditDate_(at){
+  const iso=typeof Utilities!=='undefined'&&typeof Utilities.formatDate==='function'
+    ?Utilities.formatDate(at,'Europe/Moscow','yyyy-MM-dd')
+    :at.toISOString().slice(0,10);
+  // Store an actual date value, not a string, so Sheets date-condition filters
+  // ("is before", "is after", "is between") work as expected.
+  return typeof Utilities!=='undefined'&&typeof Utilities.parseDate==='function'
+    ?Utilities.parseDate(iso,'Europe/Moscow','yyyy-MM-dd')
+    :new Date(iso+'T00:00:00Z');
+}
+function mtsAuditPrepare_(book){
+  let sh=book.getSheetByName(MTS_CYCLE.sheet);
+  const base=['Время','ID запуска','Этап','Результат','Сообщение'];
+  if(!sh){
+    sh=book.insertSheet(MTS_CYCLE.sheet);
+    sh.getRange(1,1,1,base.length+MTS_AUDIT_EXTRA.length)
+      .setValues([base.concat(MTS_AUDIT_EXTRA)]);
+    sh.setFrozenRows(1);
+  }else{
+    const actual=sh.getRange(1,1,1,base.length).getDisplayValues()[0];
+    if(base.some((h,i)=>actual[i]!==h))
+      throw Error('Неподходящие заголовки на листе «'+MTS_CYCLE.sheet+'».');
+  }
+  // Some existing tests provide a five-column mock. Real Sheets always
+  // implement getLastColumn; retaining the old layout is safe for that mock.
+  if(typeof sh.getLastColumn!=='function')return {sh,cols:null,width:5};
+  const width=Math.max(5,sh.getLastColumn());
+  const headings=sh.getRange(1,1,1,width).getDisplayValues()[0];
+  const byName=new Map();
+  headings.forEach((name,i)=>{if(name&&!byName.has(name))byName.set(name,i+1);});
+  let next=width;
+  for(const name of MTS_AUDIT_EXTRA){
+    if(byName.has(name))continue;
+    const col=++next;
+    if(typeof sh.getMaxColumns==='function'&&typeof sh.insertColumnsAfter==='function'){
+      const current=sh.getMaxColumns();
+      if(current<col)sh.insertColumnsAfter(current,col-current);
     }
-    sh.appendRow([new Date(),state.id,stage,status,message]);
+    sh.getRange(1,col).setValue(name);
+    if(name==='Дата'&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1){
+      const dates=sh.getRange(2,col,sh.getMaxRows()-1,1);
+      if(typeof dates.setNumberFormat==='function')
+        dates.setNumberFormat('yyyy-mm-dd');
+    }
+    byName.set(name,col);
+  }
+  const finalWidth=Math.max(width,next);
+  // Install an ordinary filter covering all structured columns. If an older
+  // basic filter covers only five columns, preserve its existing criteria
+  // while expanding the filter. Never touch saved filter views.
+  try{
+    if(typeof sh.getFilter==='function'&&typeof sh.getMaxRows==='function'){
+      const old=sh.getFilter();
+      let rebuild=!old;
+      let criteria=[];
+      if(old&&old.getRange){
+        const range=old.getRange();
+        if(range.getRow()===1&&range.getColumn()===1&&
+           (range.getLastColumn()<finalWidth||range.getLastRow()<sh.getMaxRows())){
+          if(old.getColumnFilterCriteria)
+            for(let col=1;col<=range.getLastColumn();col++)
+              criteria.push([col,old.getColumnFilterCriteria(col)]);
+          old.remove();
+          rebuild=true;
+        }
+      }
+      if(rebuild){
+        const created=sh.getRange(1,1,sh.getMaxRows(),finalWidth).createFilter();
+        for(const [col,filter] of criteria)
+          if(filter)created.setColumnFilterCriteria(col,filter);
+      }
+    }
+  }catch(e){Logger.log('Не удалось настроить фильтры журнала: '+String(e.message||e));}
+  return {sh,cols:byName,width:finalWidth};
+}
+function mtsAuditWrite_(at,runId,stage,status,note,operation,recordId,account,source){
+  const message=String(note||'').slice(0,700);
+  try{
+    const target=mtsAuditPrepare_(SpreadsheetApp.getActiveSpreadsheet());
+    const row=new Array(target.width).fill('');
+    row[0]=at;row[1]=String(runId||'').slice(0,100);
+    row[2]=String(stage||'').slice(0,80);
+    row[3]=String(status||'').slice(0,80);
+    row[4]=message;
+    if(target.cols){
+      const fields={'Дата':mtsAuditDate_(at),
+        'Тип операции':String(operation||'').slice(0,90),
+        'ID записи':String(recordId||'').slice(0,90),
+        'Аккаунт':String(account||'').slice(0,150),
+        'Источник':String(source||'').slice(0,80)};
+      for(const [name,value] of Object.entries(fields))
+        row[target.cols.get(name)-1]=value;
+    }
+    target.sh.appendRow(row);
     return true;
   }catch(e){
-    // Failure of the audit sheet must not redo an already committed API write.
     Logger.log('Ошибка записи централизованного журнала: '+String(e.message||e));
     return false;
   }
 }
+/** Existing cycle events remain compatible with the first five columns. */
+function mtsCycleLog_(state,stage,status,note){
+  const message=String(note||'').slice(0,700);
+  Logger.log(JSON.stringify({run:state.id,stage,status,message}));
+  return mtsAuditWrite_(new Date(),state.id,stage,status,message,
+    'Полный цикл','','','автоматизация');
+}
+/** Record ID and account are metadata, never temporary MP4 URLs or tokens. */
+function mtsRecordingAuditEvent_(operation,c,status,note){
+  const get=name=>{try{return c.get(name);}catch(_){return '';}};
+  const recordId=get('ID записи');
+  const account=get('Аккаунт');
+  const message='Запись '+recordId+(note?'; '+String(note).slice(0,400):'');
+  Logger.log(JSON.stringify({audit:operation,id:recordId,status}));
+  return mtsAuditWrite_(new Date(),MTS_AUDIT_RUN_ID,'записи',status,message,
+    operation,recordId,account,'МТС/Яндекс');
+}
+/** One summary for every in-hours poll, including idle and skipped runs. */
+function mtsRecordingAuditPoll_(status,note,runId,operation){
+  Logger.log(JSON.stringify({audit:'poll',status,message:note}));
+  return mtsAuditWrite_(new Date(),runId||MTS_AUDIT_RUN_ID,'автопроверка',
+    status,note,operation||'Проверка 10 мин','','','расписание');
+}
+
 function mtsCyclePreflight_(){
   const sh=mtsAutoMaster_();
   const map=mtsRoomsHeaderMap_(sh);
@@ -160,7 +272,11 @@ function mtsCycleRun_(opts){
     const steps=[];
     while(state.stage<MTS_CYCLE.stages.length&&Date.now()<deadline-25000){
       const stage=MTS_CYCLE.stages[state.stage];
-      const result=mtsCycleStage_(stage,deadline);
+      const previousAudit=MTS_AUDIT_RUN_ID;
+      if(stage==='recordings')mtsAuditRun_(state.id);
+      let result;
+      try{result=mtsCycleStage_(stage,deadline);}
+      finally{if(stage==='recordings')mtsAuditRun_(previousAudit);}
       steps.push({stage,...result});
       if(result.complete)state.stage++;
       state.status=state.stage===MTS_CYCLE.stages.length?'complete':'pending';

@@ -253,6 +253,7 @@ function mtsRecProgressIndex_(contexts) {
 }
 
 function mtsRecRefresh_(c, progressIndex) {
+  const wasCompleted=c.get('Статус конвертации').toLowerCase()==='completed';
   const id = c.get('ID конвертации');
   if (!/^\d+$/.test(id)) throw new Error('У выбранной записи нет ID конвертации.');
   const info = mtsRoomsApi_('get',
@@ -267,6 +268,9 @@ function mtsRecRefresh_(c, progressIndex) {
   else if (raw != null && raw !== '' && Number.isFinite(number) && number >= 0 && number <= 100)
     c.set('Прогресс конвертации, %', number);
   if (status === 'completed') {
+    if(!wasCompleted&&typeof mtsRecordingAuditEvent_==='function')
+      mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
+        'МТС подтвердил готовность MP4');
     const file = mtsRoomsApi_('get',
       'fileSystem/file/' + encodeURIComponent(id));
     mtsRecRequireHttps_(file.downloadUrl);

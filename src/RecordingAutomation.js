@@ -153,6 +153,10 @@ function mtsAutoConvert_(ctx){
       const pct=Number(old.progress);
       if(old.progress!=null&&old.progress!==''&&Number.isFinite(pct)&&pct>=0&&pct<=100)
         c.set('Прогресс конвертации, %',pct);
+      if(String(old.state||'').toLowerCase()==='completed'&&
+         typeof mtsRecordingAuditEvent_==='function')
+        mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
+          'Ранее выполненная конвертация обнаружена в МТС Линк');
       existing++;continue;
     }
     if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
@@ -165,6 +169,9 @@ function mtsAutoConvert_(ctx){
       if(!result||!result.id)throw Error('API не вернул ID конвертации.');
       c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
       usedOwners.add(owner);remote.busy.add(owner);started++;
+      if(typeof mtsRecordingAuditEvent_==='function')
+        mtsRecordingAuditEvent_('Конвертация MP4',c,'запущено',
+          'МТС принял запрос на создание MP4');
     }catch(e){
       c.set('Статус конвертации','Ошибка запуска — проверить вручную');
       c.set('Комментарий',String(e.message||e).slice(0,300));

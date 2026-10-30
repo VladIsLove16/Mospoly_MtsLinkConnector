@@ -369,6 +369,9 @@ function mtsYdSubmit_(c, quiet) {
     // Иногда API отвечает 201 без операции; проверим существование позднее.
     c.set('Яндекс: статус', 'Запрос отправлен — проверить');
   }
+  if(typeof mtsRecordingAuditEvent_==='function')
+    mtsRecordingAuditEvent_('Загрузка Яндекс',c,'отправлено',
+      'Запрос передачи MP4 принят Яндекс Диском');
   if (!quiet) SpreadsheetApp.getUi().alert('Передача MP4 запущена на стороне Яндекс Диска.\n' +
     'Позже выполните «Проверить загрузку».');
 }
@@ -402,6 +405,7 @@ function mtsYdCheck_(c) {
 }
 
 function mtsYdConfirmFile_(c, resource) {
+  const wasUploaded=c.get('Яндекс: статус')==='Загружено';
   if (resource.type !== 'file') throw new Error('Вместо файла на Диске найден другой ресурс.');
   const actual = Number(resource.size);
   if (!Number.isFinite(actual) || actual <= 0) {
@@ -416,4 +420,7 @@ function mtsYdConfirmFile_(c, resource) {
   c.set('Яндекс: статус', 'Загружено');
   c.set('Яндекс: открыть файл', mtsYdPrivateLink_(c.get('Яндекс: путь')));
   c.set('Яндекс: ошибка', '');
+  if(!wasUploaded&&typeof mtsRecordingAuditEvent_==='function')
+    mtsRecordingAuditEvent_('Загрузка Яндекс',c,'подтверждено',
+      'Файл найден на Яндекс Диске, размер проверен');
 }
