@@ -33,11 +33,22 @@ function mtsUnifiedSnapshot_() {
   const duplicate=MTS_UNIFIED_SCHEDULE.expected.filter(name=>counts[name]>1);
   const legacy=MTS_UNIFIED_SCHEDULE.legacy.filter(name=>counts[name]);
   const missingFlags=MTS_UNIFIED_SCHEDULE.flags.filter(key=>props.getProperty(key)!=='true');
+  const missingPrerequisites=['MTS_MASTER_SHEET','MTS_TOKEN','MTS_YANDEX_TOKEN']
+    .filter(key=>!props.getProperty(key));
+  const master=props.getProperty('MTS_MASTER_SHEET');
+  if(master){
+    try{
+      const book=SpreadsheetApp.getActiveSpreadsheet();
+      if(!book||!book.getSheetByName(master))missingPrerequisites.push('основной лист: '+master);
+    }catch(_){missingPrerequisites.push('доступ к основной таблице');}
+  }
   const paused=props.getProperty(MTS_CYCLE.pauseKey)==='true';
   const publicSharing=props.getProperty('MTS_AUTO_PUBLIC_YANDEX')==='true';
-  return {triggers,counts,present,missing,duplicate,legacy,missingFlags,paused,
-    publicSharing,configured:missing.length===0&&duplicate.length===0&&
-      legacy.length===0&&missingFlags.length===0&&!paused&&!publicSharing};
+  return {triggers,counts,present,missing,duplicate,legacy,missingFlags,
+    missingPrerequisites,paused,publicSharing,
+    configured:missing.length===0&&duplicate.length===0&&
+      legacy.length===0&&missingFlags.length===0&&
+      missingPrerequisites.length===0&&!paused&&!publicSharing};
 }
 function mtsUnifiedStatusFromMenu(){
   try {
@@ -50,6 +61,7 @@ function mtsUnifiedStatusFromMenu(){
       'Старые/конфликтующие: '+(s.legacy.join(', ')||'нет'),
       'Дубли триггеров: '+(s.duplicate.join(', ')||'нет'),
       'Отключённые переключатели: '+(s.missingFlags.join(', ')||'нет'),
+      'Отсутствующие параметры: '+(s.missingPrerequisites.join(', ')||'нет'),
       'Пауза полного цикла: '+(s.paused?'ДА':'нет'),
       'Публичные ссылки Яндекса: '+(s.publicSharing?'ВКЛЮЧЕНЫ — проверьте настройки':'выключены'),
       'Удаление записей: только вручную, никогда по расписанию.'];
