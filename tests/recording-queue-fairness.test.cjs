@@ -98,6 +98,9 @@ function checksFixture(total=63){
     mtsBulkLock_:fn=>fn(),mtsBulkReport_:()=>{},mtsRoomsError_:e=>{throw e;}
   });
   vm.runInContext(file('BulkOperations.js'),ctx);
+  // Override the module's own UI reporter after VM evaluation. Background
+  // continuations are verified through the script logger instead.
+  ctx.mtsBulkReport_=()=>{};
   return {ctx,recs,touched,created,deleted,state,triggers,logs};
 }
 test('check conversions — whole sheet visits all 63 rows using three automatic runs',()=>{
