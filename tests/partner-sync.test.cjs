@@ -41,6 +41,8 @@ function fixture() {
       'https://meet.example/42','Партнёр А']]);
   const partner=new Sheet('Партнёр',[header,
     ['Математика','Иванов','teacher@example.edu','manager@example.edu','']]);
+  const partnerSecond=new Sheet('Другой лист',[header,
+    ['Физика','Петров','other@example.edu','manager@example.edu','https://meet.example/42']]);
   const registry=new Sheet('МТС Партнёры',[
     ['таблица','лист','активен','ID партнёра','Партнёр'],
     ['partner-test','Партнёр','да','partner-id-1','Партнёр А']]);
@@ -52,7 +54,7 @@ function fixture() {
   const sandbox={
     SpreadsheetApp:{
       getActiveSpreadsheet:()=>ownBook,
-      openById:id=>{assert.equal(id,'partner-test');return {getSheetByName:n=>n==='Партнёр'?partner:null};},
+      openById:id=>{assert.equal(id,'partner-test');return {getSheetByName:n=>n==='Партнёр'?partner:n==='Другой лист'?partnerSecond:null};},
       getActiveSheet:()=>main,
       getUi:()=>ui,
       newDataValidation:()=>({requireValueInRange(){return this;},
@@ -75,7 +77,7 @@ function fixture() {
   const c=vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerSync.js'),'utf8'),c);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerImport.js'),'utf8'),c);
-  return {c,main,partner,registry,prompts};
+  return {c,main,partner,partnerSecond,registry,prompts};
 }
 test('unlinked partner row is a warning, not an implicit match or a write',()=>{
   const f=fixture(),before=JSON.stringify([f.main.rows,f.partner.rows]);
@@ -360,4 +362,34 @@ test('unrelated text in partner URL column does not block delivery to a free row
   assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
   assert.equal(f.partner.rows[1][4],'https://meet.example/42');
   assert.equal(f.partner.rows[2][4],'Преподаватель не согласован');
+});
+
+test('two partner registry rows may refer to the same spreadsheet URL but different sheets',()=>{
+  const f=fixture();
+  f.registry.rows.push(['partner-test','Другой лист','да','partner-id-2','Партнёр Б']);
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.main.rows.push(['Физика','Петров','other@example.edu','manager@example.edu',
+    'https://meet.example/42','Партнёр Б']);
+  const entries=f.c.mtsPartnerEntries_({getSheetByName:n=>n==='МТС Партнёры'?f.registry:null});
+  assert.equal(entries.length,2);
+  assert.equal(entries[0].tableId,entries[1].tableId,'shared source document is allowed');
+  assert.notEqual(entries[0].sheetName,entries[1].sheetName);
+  const synced=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(synced.conflicts.length,0,'same meeting URL across partner sheets is allowed');
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('import does not merge identical meeting URLs from different partner sheets',()=>{
+  const f=fixture();
+  f.registry.rows.push(['partner-test','Другой лист','да','partner-id-2','Партнёр Б']);
+  f.partner.rows[1][4]='https://meet.example/42';
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.equal(plan.conflicts.length,0);
+  assert.equal(plan.candidates.length,1,'second partner has its own master row');
+  assert.equal(plan.candidates[0].fields['Партнёр'],'Партнёр Б');
+  assert.equal(f.c.mtsPartnerImportApply_(plan).imported,1);
+  assert.equal(f.main.rows[2][4],'https://meet.example/42');
+  assert.equal(f.main.rows[2][5],'Партнёр Б');
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0,'repeat is idempotent');
+  assert.equal(f.c.mtsPartnerRun_({dryRun:true,scope:'all'}).conflicts.length,0);
 });
