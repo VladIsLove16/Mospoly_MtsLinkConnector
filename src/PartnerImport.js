@@ -18,7 +18,8 @@ function mtsPartnerImportPlan_(opts){
     if(!mh[key])throw Error('На основном листе отсутствует столбец «'+key+'».');
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
   const diagnostics={sourcesRead:0,sourceFailures:0,sourceRows:0,
-    rowsWithData:0,missingColumns:0,existingMasterRows:0};
+    rowsWithData:0,missingColumns:0,existingMasterRows:0,mergedValuesExpanded:0,
+    skippedIncomplete:0};
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
@@ -48,6 +49,7 @@ function mtsPartnerImportPlan_(opts){
       warnings.push(ref.partnerName+': не удалось прочитать источник: '+String(e.message||e));continue;}
     diagnostics.sourcesRead++;
     diagnostics.sourceRows+=source.rows.length;
+    diagnostics.mergedValuesExpanded+=Number(source.mergedValuesExpanded||0);
     warnings.push(...source.warnings);
     const h=source.h;
     if(!h['дисциплина']||!h['преподаватель']||!h['ссылка']){
@@ -101,12 +103,14 @@ function mtsPartnerImportPlan_(opts){
             conflicts.push('Ссылка '+link+' относится к другому партнёру в нашем листе.');
           continue;
         }
-        if(!title){warnings.push(ref.partnerName+', строка '+p.row+
+        if(!title){diagnostics.skippedIncomplete++;
+          warnings.push(ref.partnerName+', строка '+p.row+
           ': нет дисциплины, импорт пропущен.');continue;}
         candidates.push({ref,partnerRow:p.row,fields,link:rawLink});
         continue;
       }
       if(!signature){
+        diagnostics.skippedIncomplete++;
         warnings.push(ref.partnerName+', строка '+p.row+
           ': для импорта без ссылки нужны преподаватель и дисциплина.');
         continue;
