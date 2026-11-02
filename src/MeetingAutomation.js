@@ -23,7 +23,15 @@ function mtsAutoCreateMeetingsBatch_(){
   const count=Math.max(0,sh.getLastRow()-1);
   if(!count)return {created:0,scanned:0};
   const all=new Set(),duplicated=new Set();
-  const partnerCol=map['партнер']&&map['партнер'][0];
+  // mtsRoomsHeaderMap_ contains only MTS_ROOMS.columns, so the partner
+  // column must also be looked up in the sheet's actual headings.
+  let partnerCol=map['партнер']&&map['партнер'][0];
+  if(!partnerCol){
+    try{
+      const headings=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
+      partnerCol=headings.findIndex(h=>mtsRoomsNormalize_(h)==='партнер')+1;
+    }catch(_){partnerCol=0;}
+  }
   const identity=row=>{
     const d=mtsRoomsRow_(sh,row,map);
     const partner=partnerCol?sh.getRange(row,partnerCol).getDisplayValue():'';
