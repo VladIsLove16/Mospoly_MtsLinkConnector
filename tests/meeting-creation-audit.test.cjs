@@ -26,7 +26,7 @@ const data=(title,email,manager='manager@example.edu',partner='Кодерлай�
  title,description:'Иванов',teacherEmails:email?[email]:[],managerEmails:manager?[manager]:[],
  link:'',partner
 });
-const map={'ссылка':[5],'аккаунт':[6],'партнер':[7]};
+const map={'ссылка':[5],'аккаунт':[6],'партнер':[7],'дата создания':[8]};
 test('creation audit writes exact row, partner and reason only to shared journal',()=>{
  const calls=[],sh=master([['Физика','Иванов','','','','','Кодерлайн']]);
  const c=load(['MeetingCreateAudit.js'],{
@@ -49,6 +49,7 @@ test('manual bulk create audits missing emails and successful row, without block
  const log=[],created=[],reports=[];
  const c=load(['MeetingCreateAudit.js','BulkOperations.js'],{
    Logger:{log:()=>{}},
+   MTS_ROOMS:{outputColumns:['ссылка','дата создания','аккаунт']},
    mtsAuditWrite_:(...args)=>{log.push(args);return true;},
    mtsBulkSource_:()=>({sh,map,rows:[2,3]}),
    mtsBulkConfirm_:()=>true,mtsBulkLock_:fn=>fn(),
