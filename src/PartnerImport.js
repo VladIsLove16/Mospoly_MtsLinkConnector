@@ -17,14 +17,17 @@ function mtsPartnerImportPlan_(opts){
     mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
     if(!mh[key])throw Error('На основном листе отсутствует столбец «'+key+'».');
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
-  const byLink=new Map(),claimedMaster=new Set();
+  const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
     if(!text)continue;
     try{
       const link=mtsPartnerLink_(text);
-      if(byLink.has(link))conflicts.push('Повтор ссылки на основном листе: '+link);
-      else byLink.set(link,m);
+      const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
+      if(!owner){unassignedLinks.add(link);continue;}
+      const key=mtsPartnerScopedLink_(owner,link);
+      if(byLink.has(key))conflicts.push('Повтор ссылки у партнёра '+owner+' на основном листе: '+link);
+      else byLink.set(key,m);
     }catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));}
   }
   const linksSeen=new Set();
@@ -68,11 +71,16 @@ function mtsPartnerImportPlan_(opts){
         try{link=mtsPartnerLink_(rawLink);}catch(e){
           warnings.push(ref.partnerName+', строка '+p.row+': '+String(e.message||e));continue;
         }
-        if(linksSeen.has(link)){
-          conflicts.push('Повтор ссылки у партнёров: '+link);continue;
+        const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
+        if(linksSeen.has(scopeKey)){
+          conflicts.push('Повтор ссылки в листе партнёра '+ref.partnerName+': '+link);continue;
         }
-        linksSeen.add(link);
-        const existing=byLink.get(link);
+        linksSeen.add(scopeKey);
+        const existing=byLink.get(scopeKey);
+        if(!existing&&unassignedLinks.has(link)){
+          conflicts.push('Ссылка '+link+' присутствует в основном листе без партнёра; сначала укажите партнёра.');
+          continue;
+        }
         if(existing){
           claimedMaster.add(existing.row);
           const owner=mtsPartnerNorm_(mtsPartnerGet_(existing,mh,MTS_PARTNERS.partnerName));
