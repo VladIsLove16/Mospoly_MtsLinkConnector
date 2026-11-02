@@ -6,7 +6,8 @@
  */
 const MTS_PARTNER_IMPORT=Object.freeze({batch:120});
 
-function mtsPartnerImportPlan_(){
+function mtsPartnerImportPlan_(opts){
+  opts=opts||{};
   const book=SpreadsheetApp.getActiveSpreadsheet();
   const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
   const main=mainName&&book.getSheetByName(mainName);
@@ -27,7 +28,9 @@ function mtsPartnerImportPlan_(){
     }catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));}
   }
   const linksSeen=new Set();
-  for(const ref of mtsPartnerEntries_(book)){
+  const entries=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
+  if(opts.partnerId&&!entries.length)throw Error('Партнёр не найден или отключён в реестре.');
+  for(const ref of entries){
     let source;
     try{source=mtsPartnerSource_(ref);}
     catch(e){warnings.push(ref.partnerName+': '+String(e.message||e));continue;}
@@ -105,11 +108,11 @@ function mtsPartnerImportPlan_(){
     warnings,conflicts,masterLastRow:main.getLastRow()};
 }
 
-function mtsPartnerImportApply_(previous){
+function mtsPartnerImportApply_(previous,opts){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Импорт: другая операция выполняется.');
   try{
-    const plan=mtsPartnerImportPlan_();
+    const plan=mtsPartnerImportPlan_(opts);
     const fingerprint=p=>JSON.stringify(p.candidates.map(x=>
       [x.ref.partnerId,x.partnerRow,x.fields,x.link]));
     if(plan.masterLastRow!==previous.masterLastRow||
