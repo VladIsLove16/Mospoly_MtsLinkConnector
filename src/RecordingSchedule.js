@@ -53,10 +53,23 @@ function mtsRecordingSchedulePending_(){
     return false;
   });
 }
+/**
+ * Human-readable, millisecond-precision audit ID in the same Moscow timezone
+ * as the connector schedule. IDs are created once at run start and reused for
+ * that run's summary and all individual recording events.
+ *
+ * Never rewrite historical run IDs: they are durable audit correlation keys.
+ */
+function mtsRecordingRunId_(mode,at){
+  if(!['poll','discover'].includes(mode))
+    throw Error('Неизвестный режим обработки записей.');
+  return mode+'-'+Utilities.formatDate(at,MTS_RECORD_SCHEDULE.zone,
+    'dd.MM.yyyy_HH-mm-ss-SSS');
+}
 function mtsRecordingScheduleRun_(mode){
   if(!['discover','poll'].includes(mode))throw Error('Неизвестный режим обработки записей.');
   // A stable ID joins the poll summary with per-record status transitions.
-  const runId=(mode==='poll'?'poll-':'discover-')+new Date().toISOString();
+  const runId=mtsRecordingRunId_(mode,new Date());
   const log=(status,note)=>{
     if(typeof mtsRecordingAuditPoll_==='function')
       mtsRecordingAuditPoll_(status,note,runId,
