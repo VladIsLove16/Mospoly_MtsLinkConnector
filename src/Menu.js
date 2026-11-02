@@ -69,7 +69,6 @@ function onOpen(){
 
   const partners=ui.createMenu('Партнёры')
     .addItem('Обработать нового партнёра', 'mtsPartnerOnboardFromMenu')
-    .addItem('Статус обработки партнёра', 'mtsPartnerOnboardStatusFromMenu')
     .addItem('Остановить обработку партнёра', 'mtsPartnerOnboardPauseFromMenu')
     .addSeparator()
     .addSubMenu(ui.createMenu('Синхронизация')
