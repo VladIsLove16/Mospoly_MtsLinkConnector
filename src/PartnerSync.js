@@ -163,6 +163,12 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
       columnMap[mtsPartnerNorm_(key)]=resolved[i];
     }
   });
+  const mergeFields=new Set(['дисциплина','преподаватель','почта преподавателя',
+    'почта менеджеров преподавателя','менеджер','менеджеры']);
+  const mergeCols=new Set(keys.map((key,i)=>
+    mergeFields.has(mtsPartnerNorm_(key))?resolved[i]-1:-1).filter(c=>c>=0));
+  const expanded=readOnly&&typeof mtsXlsmExpandMergedColumns_==='function'
+    ?mtsXlsmExpandMergedColumns_(records,mergeCols):0;
   const rows=records.map(source=>{
     const values=resolved.map(col=>col?String(source.values[col-1]||'').trim():'');
     const item={sh,row:source.row,values,key:'',link:''};
@@ -174,7 +180,8 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
     item.key=mtsPartnerKey_(item,h);
     return item;
   });
-  return {sh,h,rows,readOnly,warnings,columnMap};
+  return {sh,h,rows,readOnly,warnings,columnMap,
+    mergedValuesExpanded:expanded};
 }
 /** Common read adapter: Excel matrix is read-only; link writes use a separate writer. */
 function mtsPartnerSource_(ref){
@@ -183,7 +190,9 @@ function mtsPartnerSource_(ref){
       const grid=mtsPartnerXlsmMatrixRows_(ref.tableId,ref.sheetName);
       const head=grid.find(r=>r.row===1);
       if(!head)throw Error('Нет строки заголовков Excel у '+ref.partnerName);
-      return mtsPartnerMappedSource_(ref,head.values,grid.filter(r=>r.row>1),null,true);
+      const data=grid.filter(r=>r.row>1);
+      data.mergedRanges=grid.mergedRanges||[];
+      return mtsPartnerMappedSource_(ref,head.values,data,null,true);
     }
     const h={'дисциплина':1,'преподаватель':2,'почта преподавателя':3,'ссылка':4};
     const rows=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName).map(x=>{
@@ -191,7 +200,8 @@ function mtsPartnerSource_(ref){
       const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails};
       r.key=mtsPartnerKey_(r,h);return r;
     });
-    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h};
+    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h,
+      mergedValuesExpanded:rows.mergedValuesExpanded||0};
   }
   const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
   if(!sh)throw Error('Нет листа '+ref.sheetName);
