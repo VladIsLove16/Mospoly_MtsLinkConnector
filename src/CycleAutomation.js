@@ -204,14 +204,31 @@ function mtsCyclePreflight_(){
   const autoAdd=!!configured&&configured!=='МТС Тест';
   if(autoAdd)mtsAccountsEnsureSheet_();
   const accounts=mtsAccountsSelected_(mtsRoomsListAll_('organization/members'),autoAdd);
-  const preview=mtsPartnerRun_({dryRun:true,scope:'all'});
-  if(preview.conflicts.length)
+  const importEnabled=PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true';
+  const pendingImport=importEnabled?mtsPartnerImportPlan_():null;
+  if(pendingImport&&pendingImport.conflicts.length)
+    throw Error('Конфликты импорта: '+pendingImport.conflicts.slice(0,3).join('; '));
+  // An existing link in a newly arrived partner row is legitimately absent
+  // from master until the import phase runs. Recheck sync conflicts after import.
+  const preview=(!pendingImport||!pendingImport.candidates.length)
+    ?mtsPartnerRun_({dryRun:true,scope:'all'}):null;
+  if(preview&&preview.conflicts.length)
     throw Error('Сначала устраните конфликты партнёров: '+preview.conflicts.slice(0,3).join('; '));
   return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),
-    partners:preview.total,accounts:accounts.length};
+    partners:preview?preview.total:pendingImport.candidates.length,accounts:accounts.length};
 }
 function mtsCycleStage_(stage,deadline){
   if(stage==='partners'){
+    if(PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true'){
+      const plan=mtsPartnerImportPlan_();
+      if(plan.conflicts.length)
+        throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
+      if(plan.candidates.length){
+        const imported=mtsPartnerImportApply_(plan);
+        return {complete:false,detail:'Импортировано новых строк: '+imported.imported+
+          '; осталось после порции: '+imported.remaining};
+      }
+    }
     const report=mtsPartnerRun_({scope:'all',dryRun:false});
     if(report.conflicts.length)throw Error(report.conflicts.slice(0,5).join('; '));
     return {complete:report.next==null,detail:'Изменено: '+report.applied+

@@ -15,6 +15,8 @@ const MTS_PARTNERS=Object.freeze({
   batch:120,maxMs:210000
 });
 function mtsPartnerNorm_(v){return String(v==null?'':v).replace(/\u00a0/g,' ').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
+/** Meeting URLs are unique within a partner sheet, not globally across partners. */
+function mtsPartnerScopedLink_(partnerName,link){return mtsPartnerNorm_(partnerName)+'|'+link;}
 /** Compare the whole HTTPS meeting link without optional query/fragment/trailing slash. */
 function mtsPartnerLink_(value){
   const raw=String(value||'').trim();
@@ -463,13 +465,16 @@ function mtsPartnerPlan_(opts){
     'ссылка',MTS_PARTNERS.partnerName])
     if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field+
       '. При необходимости выполните «Настроить список партнёров».');
-  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),conflicts=[],warnings=[];
+  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),unassignedLinks=new Set(),conflicts=[],warnings=[];
   for(const m of masters){
     try{m.link=mtsPartnerLink_(mtsPartnerGet_(m,mh,'ссылка'));}
     catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));continue;}
     if(m.link){
-      if(byLink.has(m.link))conflicts.push('Одинаковая ссылка в основном листе: '+m.link);
-      else byLink.set(m.link,m);
+      const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
+      if(!owner){unassignedLinks.add(m.link);continue;}
+      const key=mtsPartnerScopedLink_(owner,m.link);
+      if(byLink.has(key))conflicts.push('Повтор ссылки у одного партнёра в основном листе: '+owner+' / '+m.link);
+      else byLink.set(key,m);
     }
   }
   const selected=new Set();
@@ -501,11 +506,16 @@ function mtsPartnerPlan_(opts){
         continue;
       }
       const unique=ref.partnerId+'|'+r.row;
+      const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
       if(link){
-        if(partnerLinks.has(link))conflicts.push('Одна ссылка в нескольких партнёрских строках: '+link);
-        else partnerLinks.set(link,unique);
+        if(partnerLinks.has(scopeKey))conflicts.push('Одна ссылка повторяется в листе партнёра '+ref.partnerName+': '+link);
+        else partnerLinks.set(scopeKey,unique);
       }
-      let m=link?byLink.get(link)||null:null;
+      let m=link?byLink.get(scopeKey)||null:null;
+      if(link&&!m&&unassignedLinks.has(link)){
+        conflicts.push('Ссылка '+link+' есть в основном листе без указанного партнёра. Сначала заполните «Партнёр».');
+        continue;
+      }
       if(link&&!m){
         conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+
           ': ссылка не найдена в основной таблице — проверьте привязку вручную.');

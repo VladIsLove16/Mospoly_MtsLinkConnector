@@ -6,7 +6,8 @@
  */
 const MTS_PARTNER_IMPORT=Object.freeze({batch:120});
 
-function mtsPartnerImportPlan_(){
+function mtsPartnerImportPlan_(opts){
+  opts=opts||{};
   const book=SpreadsheetApp.getActiveSpreadsheet();
   const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
   const main=mainName&&book.getSheetByName(mainName);
@@ -16,18 +17,23 @@ function mtsPartnerImportPlan_(){
     mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
     if(!mh[key])throw Error('На основном листе отсутствует столбец «'+key+'».');
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
-  const byLink=new Map(),claimedMaster=new Set();
+  const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
     if(!text)continue;
     try{
       const link=mtsPartnerLink_(text);
-      if(byLink.has(link))conflicts.push('Повтор ссылки на основном листе: '+link);
-      else byLink.set(link,m);
+      const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
+      if(!owner){unassignedLinks.add(link);continue;}
+      const key=mtsPartnerScopedLink_(owner,link);
+      if(byLink.has(key))conflicts.push('Повтор ссылки у партнёра '+owner+' на основном листе: '+link);
+      else byLink.set(key,m);
     }catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));}
   }
   const linksSeen=new Set();
-  for(const ref of mtsPartnerEntries_(book)){
+  const entries=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
+  if(opts.partnerId&&!entries.length)throw Error('Партнёр не найден или отключён в реестре.');
+  for(const ref of entries){
     let source;
     try{source=mtsPartnerSource_(ref);}
     catch(e){warnings.push(ref.partnerName+': '+String(e.message||e));continue;}
@@ -65,11 +71,16 @@ function mtsPartnerImportPlan_(){
         try{link=mtsPartnerLink_(rawLink);}catch(e){
           warnings.push(ref.partnerName+', строка '+p.row+': '+String(e.message||e));continue;
         }
-        if(linksSeen.has(link)){
-          conflicts.push('Повтор ссылки у партнёров: '+link);continue;
+        const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
+        if(linksSeen.has(scopeKey)){
+          conflicts.push('Повтор ссылки в листе партнёра '+ref.partnerName+': '+link);continue;
         }
-        linksSeen.add(link);
-        const existing=byLink.get(link);
+        linksSeen.add(scopeKey);
+        const existing=byLink.get(scopeKey);
+        if(!existing&&unassignedLinks.has(link)){
+          conflicts.push('Ссылка '+link+' присутствует в основном листе без партнёра; сначала укажите партнёра.');
+          continue;
+        }
         if(existing){
           claimedMaster.add(existing.row);
           const owner=mtsPartnerNorm_(mtsPartnerGet_(existing,mh,MTS_PARTNERS.partnerName));
@@ -105,11 +116,11 @@ function mtsPartnerImportPlan_(){
     warnings,conflicts,masterLastRow:main.getLastRow()};
 }
 
-function mtsPartnerImportApply_(previous){
+function mtsPartnerImportApply_(previous,opts){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Импорт: другая операция выполняется.');
   try{
-    const plan=mtsPartnerImportPlan_();
+    const plan=mtsPartnerImportPlan_(opts);
     const fingerprint=p=>JSON.stringify(p.candidates.map(x=>
       [x.ref.partnerId,x.partnerRow,x.fields,x.link]));
     if(plan.masterLastRow!==previous.masterLastRow||

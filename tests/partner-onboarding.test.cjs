@@ -1,0 +1,97 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const path=require('node:path');
+
+function scenario() {
+  const props=new Map(),calls=[],triggers=[];
+  const sandbox={
+    Logger:{log(){}},
+    Utilities:{getUuid:()=>String(calls.length+1)},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    PropertiesService:{getScriptProperties:()=>({
+      getProperty:k=>props.get(k)||'',
+      setProperty:(k,v)=>props.set(k,v),
+      deleteProperty:k=>props.delete(k)
+    })},
+    ScriptApp:{
+      getProjectTriggers:()=>triggers.slice(),
+      deleteTrigger:t=>{const i=triggers.indexOf(t);if(i>=0)triggers.splice(i,1);},
+      newTrigger:handler=>({timeBased(){return this;},after(){return this;},
+        create(){const t={getHandlerFunction:()=>handler};triggers.push(t);return t;}})
+    },
+    mtsPartnerImportPlan_:opts=>{
+      assert.equal(opts.partnerId,'partner-id');
+      calls.push('plan');
+      return {conflicts:[],warnings:[],candidates:calls.filter(c=>c==='apply').length?[]:[{partnerRow:2}]};
+    },
+    mtsPartnerImportApply_:(_plan,opts)=>{
+      assert.equal(opts.partnerId,'partner-id');calls.push('apply');
+      return {imported:1,warnings:[]};
+    },
+    mtsPartnerOnboardCreateBatch_:(name,row)=>{
+      assert.equal(name,'Example');assert.equal(row,2);
+      calls.push('create');return {created:2,nextRow:5,done:true,issues:[]};
+    },
+    mtsPartnerOnboardDeliverBatch_:(name,row)=>{
+      assert.equal(name,'Example');assert.equal(row,2);
+      calls.push('deliver');return {checked:2,nextRow:5,done:true,issues:[]};
+    }
+  };
+  const createStub=sandbox.mtsPartnerOnboardCreateBatch_;
+  const deliveryStub=sandbox.mtsPartnerOnboardDeliverBatch_;
+  const c=vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerOnboarding.js'),'utf8'),c);
+  // The module declares its real handlers; replace them with isolated unit-test stubs.
+  c.mtsPartnerOnboardCreateBatch_=createStub;
+  c.mtsPartnerOnboardDeliverBatch_=deliveryStub;
+  c.mtsPartnerOnboardSave_({partnerId:'partner-id',partnerName:'Example',
+    phase:'import',status:'pending',imported:0,created:0,verified:0,
+    createRow:2,deliverRow:2,issues:[]});
+  return {c,props,triggers,calls};
+}
+
+test('one partner: import, create, verify delivery are separated and resumable',()=>{
+  const s=scenario();
+  let result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'import');
+  assert.equal(result.imported,1);
+  assert.equal(s.triggers.length,1);
+  result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'create');
+  assert.equal(result.created,0);
+  result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'deliver');
+  assert.equal(result.created,2);
+  result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.status,'complete');
+  assert.equal(result.verified,2);
+  assert.equal(s.triggers.length,0);
+  assert.equal(s.calls.filter(c=>c==='apply').length,1);
+  assert.equal(s.calls.filter(c=>c==='create').length,1);
+  assert.equal(s.calls.filter(c=>c==='deliver').length,1);
+  const replay=s.c.mtsPartnerOnboardContinue();
+  assert.equal(replay.skipped,true);
+  assert.equal(s.calls.filter(c=>c==='create').length,1);
+});
+
+test('paused onboarding never imports or creates meetings',()=>{
+  const s=scenario();
+  const state=s.c.mtsPartnerOnboardRead_();
+  state.status='paused';
+  s.c.mtsPartnerOnboardSave_(state);
+  const result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.skipped,true);
+  assert.equal(s.calls.length,0);
+});
+
+test('a conflict stops before import or meeting API',()=>{
+  const s=scenario();
+  s.c.mtsPartnerImportPlan_=()=>({conflicts:['duplicate link'],candidates:[]});
+  assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/Конфликты импорта/);
+  assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
+  assert.equal(s.calls.filter(c=>c==='apply'||c==='create').length,0);
+  assert.equal(s.triggers.length,0);
+});

@@ -3,7 +3,7 @@
  * full-cycle and recordings pipeline; it does NOT create a second sync engine.
  *
  * Full cycle at 09:15 / 16:15 Moscow on weekdays:
- * partners -> create meetings -> update meetings -> discover/convert/archive.
+ * import partner rows -> partner sync -> create meetings -> update -> recordings.
  * Ten-minute poll: only pending recordings and Yandex operations.
  *
  * All triggers require explicit user confirmation and opt-in Script Properties.
@@ -15,7 +15,7 @@ const MTS_UNIFIED_SCHEDULE=Object.freeze({
   legacy:['mtsCycleScheduled','mtsRecordingScheduleMorning',
     'mtsRecordingScheduleAfternoon','mtsAutoDaily',
     'mtsAutoPartnerDaily','mtsAutoMeetingDaily'],
-  flags:['MTS_AUTO_ENABLED','MTS_AUTO_PARTNERS','MTS_AUTO_CREATE_MEETINGS',
+  flags:['MTS_AUTO_ENABLED','MTS_AUTO_IMPORT_PARTNERS','MTS_AUTO_PARTNERS','MTS_AUTO_CREATE_MEETINGS',
     'MTS_AUTO_UPDATE_MEETINGS','MTS_AUTO_RECORDINGS',
     'MTS_CYCLE_SCHEDULE_ENABLED','MTS_RECORD_SCHEDULE_ENABLED',
     'MTS_RECORD_AUTO_UPLOAD']
@@ -140,7 +140,7 @@ function mtsUnifiedSetupFromMenu(){
     if(ui.alert('Единая автоматизация МТС Линк',
       'Включить два полных цикла (~09:15 и ~16:15 МСК по будням) и проверку '+
       'ожидающих записей каждые 10 минут?\n\n'+
-      'Это включает синхронизацию партнёров, создание и обновление встреч '+
+      'Это включает импорт новых строк партнёров, синхронизацию, создание и обновление встреч '+
       '(возможны уведомления участникам), конвертацию и ПРИВАТНУЮ загрузку MP4.\n'+
       'Публичный доступ Яндекса будет отключён; удаление записей не включается.\n'+
       'Продолжить?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
