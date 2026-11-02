@@ -60,6 +60,12 @@ test('manual bulk create audits missing emails and successful row, without block
    mtsRoomsChooseOwner_:()=>({id:100}),
    mtsRoomsCreateRow_:(_sh,d)=>{created.push(d.title);return true;}
  });
+ // BulkOperations declares UI helpers; install the isolated mocks after load.
+ c.mtsBulkSource_=()=>({sh,map,rows:[2,3]});
+ c.mtsBulkConfirm_=()=>true;
+ c.mtsBulkLock_=fn=>fn();
+ c.mtsBulkReport_=(...args)=>reports.push(args);
+ c.mtsBulkError_=e=>{throw e;};
  c.mtsBulkCreate_('all');
  assert.deepEqual(created,['Геометрия']);
  assert.deepEqual(log.map(x=>x[3]),['пропущено','создано']);
