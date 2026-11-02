@@ -62,6 +62,15 @@ function mtsPartnerOnboardAudit_(job,stage,status,note){
     return false;
   }
 }
+/** A missing/unreadable source must not be reported as a successful zero-row import. */
+function mtsPartnerOnboardValidateImport_(plan){
+  const d=plan.diagnostics;
+  if(!d)return; // Compatibility with existing test stubs.
+  if(d.sourceFailures||d.missingColumns||!d.sourcesRead)
+    throw Error('Невозможно продолжить импорт: источники прочитаны '+d.sourcesRead+
+      ', ошибки чтения '+d.sourceFailures+', отсутствуют обязательные столбцы '+
+      d.missingColumns+'. '+plan.warnings.slice(0,3).join('; '));
+}
 function mtsPartnerOnboardIssue_(state,message){
   state.issues=state.issues||[];
   if(state.issues.length<20)state.issues.push(String(message).slice(0,350));
@@ -158,12 +167,30 @@ function mtsPartnerOnboardContinue(){
     if(job.phase==='import'){
       const plan=mtsPartnerImportPlan_({partnerId:job.partnerId});
       if(plan.conflicts.length)throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
+      mtsPartnerOnboardValidateImport_(plan);
+      const d=plan.diagnostics||{};
+      job.sourceDiagnostics=d;
+      for(const warning of plan.warnings.slice(0,5)){
+        mtsPartnerOnboardIssue_(job,warning);
+        mtsPartnerOnboardAudit_(job,'импорт','предупреждение',warning);
+      }
+      if(d.sourcesRead&&d.sourceRows===0)
+        mtsPartnerOnboardIssue_(job,'Источник прочитан, но содержит 0 строк данных.');
+      else if(d.sourceRows&&d.rowsWithData===0)
+        mtsPartnerOnboardIssue_(job,'Источник содержит строки, но ни в одной не найдено дисциплины, преподавателя или ссылки.');
       if(plan.candidates.length){
         const result=mtsPartnerImportApply_(plan,{partnerId:job.partnerId});
         job.imported+=result.imported;
-        detail='Импортировано '+result.imported+' строк; всего '+job.imported;
+        detail='Импортировано '+result.imported+' строк; всего '+job.imported+
+          '; прочитано строк источника '+(d.sourceRows??'?')+
+          '; строк с данными '+(d.rowsWithData??'?');
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
-      }else{job.phase='create';detail='Импорт завершён';}
+      }else{
+        job.phase='create';
+        detail='Импорт завершён: новых строк 0; строк источника '+(d.sourceRows??'?')+
+          '; с данными '+(d.rowsWithData??'?')+
+          '; уже в основном листе '+(d.existingMasterRows??'?');
+      }
     }else if(job.phase==='create'){
       const result=mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
@@ -213,6 +240,7 @@ function mtsPartnerOnboardFromMenu(){
       throw Error('Сначала завершите или остановите подключение партнёра «'+prior.partnerName+'».');
     const plan=mtsPartnerImportPlan_({partnerId:ref.partnerId});
     if(plan.conflicts.length)throw Error('Импорт блокируют конфликты: '+plan.conflicts.slice(0,5).join('; '));
+    mtsPartnerOnboardValidateImport_(plan);
     const continuing=prior&&prior.partnerId===ref.partnerId&&prior.phase!=='done';
     if(ui.alert('Обработать партнёра: '+ref.partnerName,
       (continuing?'Продолжить существующее подключение?':'Начать подключение?')+
@@ -221,6 +249,8 @@ function mtsPartnerOnboardFromMenu(){
       '\n3. Проверка/повтор передачи ссылок.'+
       '\nНовых строк сейчас: '+plan.candidates.length+
       (plan.remaining?'; далее: '+plan.remaining:'')+
+      '; строк источника: '+(plan.diagnostics?.sourceRows??'?')+
+      '; уже в основном листе: '+(plan.diagnostics?.existingMasterRows??'?')+
       '; предупреждений: '+plan.warnings.length+
       '\nВозможны уведомления преподавателям. Файлы и встречи не удаляются.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
