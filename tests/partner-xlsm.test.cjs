@@ -14,7 +14,7 @@ function el(name,attributes={},children=[],value=''){
   };
 }
 function valueCell(ref,index){return el('c',{r:ref,t:'s'},[el('v',{},[],String(index))]);}
-function xmlFixture({duplicate=false,noLink=false}={}){
+function xmlFixture({duplicate=false,noLink=false,merged=false}={}){
   const strs=['Наименование дисциплины/практики, etc','ППС','Контакт',
     'Постоянная ссылка для проведения занятий в МТС-Линк',
     'Обновлённая физика','Петрова Анна','(999) 111-22-33 first@partner.edu; second@partner.edu',
@@ -25,6 +25,7 @@ function xmlFixture({duplicate=false,noLink=false}={}){
   const row2=el('row',{r:'2'},[
     cell('A2',strs[4]),cell('B2',strs[5]),cell('C2',strs[6]),cell('D2',strs[7])]);
   const rows=[header,row2];
+  if(merged)rows.push(el('row',{r:'3'},[cell('A3',strs[8])]));
   if(duplicate)rows.push(el('row',{r:'3'},[
     cell('A3',strs[8]),cell('B3',strs[9]),cell('C3',strs[10]),cell('D3',strs[7])]));
   if(noLink)rows.push(el('row',{r:'4'},[
@@ -38,6 +39,8 @@ function xmlFixture({duplicate=false,noLink=false}={}){
   const hyperlinkRefs=duplicate?['D2','D3']:['D2'];
   const sheet=el('worksheet',{},[
     el('sheetData',{},rows),
+    ...(merged?[el('mergeCells',{},[
+      el('mergeCell',{ref:'B2:B3'}),el('mergeCell',{ref:'C2:C3'})])]:[]),
     el('hyperlinks',{},hyperlinkRefs.map((ref)=>
       el('hyperlink',{ref,id:'rId2'})))
   ]);
@@ -183,4 +186,28 @@ test('Excel column names can be configured in partner registry without custom pa
   assert.equal(report.conflicts.length,0);
   assert.ok(report.warnings.length>0);
   assert.equal(f.main.rows[1][0],'Обновлённая физика');
+});
+
+test('Excel xlsm merged teacher and contact are resolved into lower subject row',()=>{
+  const f=fixture({merged:true});
+  const rows=f.context.mtsPartnerXlsmRows_('1_FGxWJ206k45PwEWJjV-mR322Xog8qKL','Лист1');
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].title,'Математика');
+  assert.equal(rows[1].teacher,'Петрова Анна');
+  assert.equal(rows[1].emails[0],'first@partner.edu');
+  assert.equal(rows[1].link,'','meeting links must never be filled from merges');
+  assert.equal(rows.mergedValuesExpanded,2);
+});
+
+test('Excel mapped source reads vertically merged teacher without editing original bytes',()=>{
+  const f=fixture({merged:true});
+  f.registry.rows[0].push('дисциплина','преподаватель','почта преподавателя','ссылка');
+  f.registry.rows[1].push('Наименование дисциплины/практики, etc','ППС',
+    'Контакт','Постоянная ссылка для проведения занятий в МТС-Линк');
+  const ref=f.context.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0];
+  const source=f.context.mtsPartnerSource_(ref);
+  assert.equal(source.rows[1].values[1],'Петрова Анна');
+  assert.equal(source.rows[1].values[2],'first@partner.edu');
+  assert.equal(source.mergedValuesExpanded,2);
+  assert.equal(f.writes(),0);
 });
