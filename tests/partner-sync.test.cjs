@@ -386,7 +386,7 @@ test('import does not merge identical meeting URLs from different partner sheets
   const plan=f.c.mtsPartnerImportPlan_();
   assert.equal(plan.conflicts.length,0);
   assert.equal(plan.candidates.length,1,'second partner has its own master row');
-  assert.equal(plan.candidates[0].fields['Партнёр'],'Партнёр Б');
+  assert.equal(plan.candidates[0].fields['партнер'],'Партнёр Б');
   assert.equal(f.c.mtsPartnerImportApply_(plan).imported,1);
   assert.equal(f.main.rows[2][4],'https://meet.example/42');
   assert.equal(f.main.rows[2][5],'Партнёр Б');
