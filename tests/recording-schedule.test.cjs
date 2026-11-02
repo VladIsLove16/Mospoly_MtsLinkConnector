@@ -104,3 +104,40 @@ test('installer creates 3 inert triggers, is idempotent and rejects old full cyc
   assert.throws(()=>conflict.ctx.mtsRecordingScheduleInstall_(),/старый триггер/i);
   assert.equal(conflict.triggers.length,1);
 });
+
+test('run identifiers use Moscow-local date and milliseconds, not UTC ISO timestamps',()=>{
+  const f=fixture();
+  const at=new Date('2026-11-02T11:39:05.814Z');
+  const initial=f.ctx.Utilities.formatDate;
+  f.ctx.Utilities.formatDate=(date,zone,pattern)=>{
+    if(pattern==='dd.MM.yyyy_HH-mm-ss-SSS'){
+      assert.equal(date.toISOString(),at.toISOString());
+      assert.equal(zone,'Europe/Moscow');
+      return '02.11.2026_14-39-05-814';
+    }
+    return initial(date,zone,pattern);
+  };
+  assert.equal(f.ctx.mtsRecordingRunId_('poll',at),
+    'poll-02.11.2026_14-39-05-814');
+  assert.equal(f.ctx.mtsRecordingRunId_('discover',at),
+    'discover-02.11.2026_14-39-05-814');
+  assert.throws(()=>f.ctx.mtsRecordingRunId_('unexpected',at),/Неизвестный режим/);
+});
+
+test('10-minute poll reuses the same readable ID for its summary and recording events',()=>{
+  const f=fixture();
+  const started=[],reports=[];
+  f.ctx.Utilities.formatDate=(_at,_zone,pattern)=>
+    pattern==='dd.MM.yyyy_HH-mm-ss-SSS'
+      ?'02.11.2026_14-39-05-814':pattern==='yyyy-MM-dd'?'2026-11-02':'10';
+  f.ctx.mtsAuditRun_=id=>{started.push(id);return 'previous';};
+  f.ctx.mtsRecordingAuditPoll_=(status,note,id,operation)=>
+    reports.push({status,note,id,operation});
+  const result=f.ctx.mtsRecordingSchedulePoll();
+  assert.equal(result.mode,'poll');
+  assert.equal(started[0],'poll-02.11.2026_14-39-05-814');
+  assert.equal(started.at(-1),'previous','restore previous audit scope');
+  assert.equal(reports[0].id,started[0]);
+  assert.equal(reports[0].operation,'Проверка 10 мин');
+  assert.equal(reports[0].status,'выполнено');
+});

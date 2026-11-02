@@ -60,3 +60,28 @@ including out-of-hours skips, use **Apps Script -> Executions**.
 This logging change does not enable scheduling, public sharing, or automatic
 deletion. It is released to TEST Apps Script first and remains separate from
 the unfinished historical queue discovery PR #26.
+
+## Run identifiers and production data migrations
+
+New recording scheduler run IDs use **Moscow local time** with millisecond
+precision so they can be visually compared with the journal time:
+
+```text
+poll-02.11.2026_14-39-05-814
+discover-02.11.2026_14-39-05-814
+```
+
+The `Время` column is a real spreadsheet timestamp of when the event was
+written; the timestamp inside the run ID is when execution started. Seconds
+may differ when an operation lasts several seconds.
+
+**Historical IDs are intentionally immutable.** Existing values such as
+`poll-2026-11-02T11:39:05.814Z` remain valid correlation keys and do not
+need a migration for this display-only change. Full-cycle UUIDs also remain
+unchanged. No extra menu action is introduced.
+
+For future changes to stored business data, use a dedicated reviewed,
+versioned and idempotent migration script with a dry run, snapshot/backup,
+checkpointing, tests and a controlled production execution (not a growing
+collection of menu commands). Never run a data backfill during ordinary
+10-minute polls, and never rewrite audit IDs merely for presentation.
