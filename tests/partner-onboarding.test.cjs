@@ -40,8 +40,13 @@ function scenario() {
       calls.push('deliver');return {checked:2,nextRow:5,done:true,issues:[]};
     }
   };
+  const createStub=sandbox.mtsPartnerOnboardCreateBatch_;
+  const deliveryStub=sandbox.mtsPartnerOnboardDeliverBatch_;
   const c=vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerOnboarding.js'),'utf8'),c);
+  // The module declares its real handlers; replace them with isolated unit-test stubs.
+  c.mtsPartnerOnboardCreateBatch_=createStub;
+  c.mtsPartnerOnboardDeliverBatch_=deliveryStub;
   c.mtsPartnerOnboardSave_({partnerId:'partner-id',partnerName:'Example',
     phase:'import',status:'pending',imported:0,created:0,verified:0,
     createRow:2,deliverRow:2,issues:[]});
