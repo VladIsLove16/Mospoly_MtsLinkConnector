@@ -342,10 +342,16 @@ function mtsBulkCreate_(scope) {
     const errors=[],skipped=[],started=Date.now();
     for(const row of emptyTitles){
       const reason='отсутствует дисциплина; встреча не создана.';
-      skipped.push('Строка '+row+': '+reason);
-      mtsMeetingCreateAudit_(sh,row,'пропущено',reason,'Ручное создание');
+      if(skipped.length<30){
+        skipped.push('Строка '+row+': '+reason);
+        mtsMeetingCreateAudit_(sh,row,'пропущено',reason,'Ручное создание');
+      }
       stats['Пропущено из-за неполных данных']++;
     }
+    if(emptyTitles.length>30)
+      mtsMeetingCreateAudit_(sh,0,'предупреждение',
+        'Дополнительных строк без дисциплины: '+(emptyTitles.length-30)+
+        '. Проверьте основной лист.','Ручное создание');
     mtsBulkLock_(() => {
       for (const col of MTS_ROOMS.outputColumns) {
         if (!map[col].length) throw new Error('Отсутствует столбец «' + col + '».');
@@ -381,12 +387,12 @@ function mtsBulkCreate_(scope) {
         }
       }
     });
-    const processed=stats['Создано']+stats['Пропущено из-за неполных данных'];
-    if (pending.length>stats['Создано']+stats['Пропущено из-за неполных данных'])
-      errors.push('Остались необработанные строки: '+
-        (pending.length-stats['Создано']-
-          (stats['Пропущено из-за неполных данных']-emptyTitles.length))+
-        '. Повторите команду после исправления данных.');
+    const pendingRemaining=Math.max(0,pending.length-
+      stats['Создано']-
+      (stats['Пропущено из-за неполных данных']-emptyTitles.length));
+    if(pendingRemaining)
+      errors.push('Осталось без ссылки: '+pendingRemaining+
+        '. Для неполных строк причина в журнале; при лимите 10 повторите команду.');
     mtsBulkReport_('Создание встреч', stats, errors, skipped);
   } catch(e) {
     if(active)mtsMeetingCreateAudit_(active,0,'ошибка',String(e.message||e),'Ручное создание');
