@@ -105,3 +105,35 @@ test('automatic creation logs blocked row and API failure before stopping cycle'
  assert.deepEqual(logs.map(x=>x[3]),['пропущено','ошибка']);
  assert.match(logs[1][4],/Строка 3/);
 });
+
+test('automatic duplicate detection reads partner heading outside MTS_ROOMS columns',()=>{
+ const ds=[data('Физика','teacher@example.edu','manager@example.edu','Кодерлайн'),
+   data('Физика','teacher@example.edu','manager@example.edu','Другой партнёр')];
+ const sh=master([
+ ['Физика','Иванов','teacher@example.edu','manager@example.edu','','','Кодерлайн'],
+ ['Физика','Иванов','teacher@example.edu','manager@example.edu','','','Другой партнёр']
+ ]);
+ const withoutPartner=Object.fromEntries(['дисциплина','преподаватель',
+   'почта преподавателя','почта менеджеров преподавателя','ссылка',
+   'дата создания','аккаунт'].map((name,i)=>[name,[i+1]]));
+ const logs=[],created=[],props=new Map();
+ const c=load(['MeetingCreateAudit.js','MeetingAutomation.js'],{
+  Logger:{log:()=>{}},mtsAuditWrite_:(...args)=>{logs.push(args);return true;},
+  mtsAutoMaster_:()=>sh,mtsRoomsHeaderMap_:()=>withoutPartner,
+  mtsRoomsRow_:(_sh,row)=>({...ds[row-2],row}),
+  mtsRoomsNormalize_:x=>String(x||'').toLowerCase().trim(),
+  mtsRoomsSnapshot_:()=>({counts:new Map()}),
+  mtsRoomsReadState_:()=>null,
+  mtsRoomsChooseOwner_:()=>({id:100}),
+  mtsRoomsCreateRow_:(_sh,d)=>{created.push(d.row);return true;},
+  PropertiesService:{getScriptProperties:()=>({
+    getProperty:k=>props.get(k)||'',setProperty:(k,v)=>props.set(k,v)
+  })},
+  LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})}
+ });
+ const result=c.mtsAutoCreateMeetingsBatch_();
+ assert.equal(result.created,2);
+ assert.equal(result.warnings.length,0);
+ assert.deepEqual(created,[2,3]);
+ assert.deepEqual(logs.map(x=>x[3]),['создано','создано']);
+});
