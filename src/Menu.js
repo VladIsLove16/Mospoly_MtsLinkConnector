@@ -68,6 +68,10 @@ function onOpen(){
       .addItem('Удалить исходную запись МТС — одна строка', 'mtsRecDeleteSelected'));
 
   const partners=ui.createMenu('Партнёры')
+    .addItem('Обработать нового партнёра', 'mtsPartnerOnboardFromMenu')
+    .addItem('Статус обработки партнёра', 'mtsPartnerOnboardStatusFromMenu')
+    .addItem('Остановить обработку партнёра', 'mtsPartnerOnboardPauseFromMenu')
+    .addSeparator()
     .addSubMenu(ui.createMenu('Синхронизация')
       .addItem('Синхронизировать — выделенные', 'mtsPartnersApplySelected')
       .addItem('Синхронизировать — весь лист', 'mtsPartnersApplyAll')
