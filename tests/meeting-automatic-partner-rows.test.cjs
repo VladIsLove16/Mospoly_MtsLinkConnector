@@ -46,7 +46,7 @@ test('incomplete partner row is skipped but later complete rows are created auto
   assert.equal(result.created,2);
   assert.deepEqual(f.created,[3,4]);
   assert.equal(result.warnings.length,1);
-  assert.match(result.warnings[0],/Строка 2.*почты менеджеров/);
+  assert.match(result.warnings[0],/Строка 2.*почта менеджеров/);
   assert.equal(result.issues.length,0);
   assert.equal(result.scanned,3);
 });
