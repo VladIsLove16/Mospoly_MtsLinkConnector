@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 class Sheet {
-  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();}
+  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();this.merges=[];}
   getName(){return this.name;}
   getSheetId(){return this.name;}
   getLastRow(){return this.rows.length;}
@@ -18,6 +18,7 @@ class Sheet {
   getRange(row,col,n=1,width=1) {
     const sheet=this;
     return {
+      getMergedRanges:()=>sheet.merges.filter(m=>m.row<=row+n-1&&m.lastRow>=row&&m.col<=col+width-1&&m.lastCol>=col).map(m=>({getRow:()=>m.row,getLastRow:()=>m.lastRow,getColumn:()=>m.col,getLastColumn:()=>m.lastCol})),
       getDisplayValues:()=>Array.from({length:n},(_,i)=>
         Array.from({length:width},(_,j)=>String((sheet.rows[row+i-1]||[])[col+j-1]??''))),
       getDisplayValue:()=>String((sheet.rows[row-1]||[])[col-1]??''),
@@ -413,4 +414,54 @@ test('import preview reports readable source and master partner-row counts',()=>
   assert.equal(plan.diagnostics.rowsWithData,1);
   assert.equal(plan.diagnostics.existingMasterRows,1);
   assert.equal(plan.candidates.length,0);
+});
+
+test('vertically merged teacher and teacher email are inherited by subject rows',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Физика','Сидоров','science@example.edu','manager@example.edu','']);
+  f.partner.rows.push(['Химия','','','','']);
+  f.partner.merges=[
+    {row:3,lastRow:4,col:2,lastCol:2},
+    {row:3,lastRow:4,col:3,lastCol:3},
+    {row:3,lastRow:4,col:4,lastCol:4}
+  ];
+  const source=f.c.mtsPartnerSource_(f.c.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0]);
+  assert.equal(source.mergedValuesExpanded,3);
+  assert.equal(source.rows[2].values[1],'Сидоров');
+  assert.equal(source.rows[2].values[2],'science@example.edu');
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.equal(plan.candidates.length,2);
+  const added=f.c.mtsPartnerImportApply_(plan);
+  assert.equal(added.imported,2);
+  assert.equal(f.main.rows[3][0],'Химия');
+  assert.equal(f.main.rows[3][1],'Сидоров');
+  assert.equal(f.main.rows[3][2],'science@example.edu');
+  assert.equal(f.partner.rows[3][1],'','source unchanged');
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0);
+});
+
+test('ordinary blanks are never guessed from preceding partner row',()=>{
+  const f=fixture();
+  f.partner.rows.push(['Физика','Сидоров','science@example.edu','','']);
+  f.partner.rows.push(['Химия','','','','']);
+  const source=f.c.mtsPartnerSource_(f.c.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0]);
+  assert.equal(source.mergedValuesExpanded,0);
+  assert.equal(source.rows[2].values[1],'');
+  assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,1);
+});
+
+test('mapped Google Sheets columns inherit vertically merged source teacher only',()=>{
+  const f=fixture();
+  f.partner.rows[0]=['Предмет','ППС','Контакт','Менеджер','Постоянная ссылка'];
+  f.partner.rows.push(['Физика','Сидоров','science@example.edu','','']);
+  f.partner.rows.push(['Химия','','','','']);
+  f.partner.merges=[{row:3,lastRow:4,col:2,lastCol:2}];
+  f.registry.rows[0].push('дисциплина','преподаватель','почта преподавателя','ссылка');
+  f.registry.rows[1].push('Предмет','ППС','Контакт','Постоянная ссылка');
+  const source=f.c.mtsPartnerSource_(f.c.mtsPartnerEntries_({getSheetByName:()=>f.registry})[0]);
+  assert.equal(source.mergedValuesExpanded,1);
+  assert.equal(source.rows[2].values[1],'Сидоров');
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.equal(plan.candidates.length,2);
+  assert.equal(plan.candidates[1].fields['преподаватель'],'Сидоров');
 });
