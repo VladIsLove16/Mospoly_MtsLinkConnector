@@ -86,6 +86,7 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
   const last=sh.getLastRow(),lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Создание встреч: другая операция выполняется.');
   let created=0,row=Math.max(2,startRow||2),issues=[],snapshot=null;
+  let found=0,withLinks=0;
   const began=Date.now();
   try{
     while(row<=last&&created<MTS_PARTNER_ONBOARD.createBatch&&
@@ -93,10 +94,16 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
       if(mtsRoomsNormalize_(sh.getRange(row,partnerColumn).getDisplayValue())!==mtsRoomsNormalize_(name)){
         row++;continue;
       }
+      found++;
       const d=mtsRoomsRow_(sh,row,map);
-      if(!d.title||d.link){row++;continue;}
-      if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
-        issues.push('Строка '+row+': не хватает дисциплины, преподавателя или email преподавателя/менеджеров.');
+      if(d.link){withLinks++;row++;continue;}
+      if(!d.title||!d.description||!d.teacherEmails.length||!d.managerEmails.length){
+        issues.push('Строка '+row+': невозможно создать встречу, отсутствует '+[
+          !d.title?'дисциплина':null,
+          !d.description?'преподаватель':null,
+          !d.teacherEmails.length?'почта преподавателя':null,
+          !d.managerEmails.length?'почта менеджеров':null
+        ].filter(Boolean).join(', ')+'.');
         row++;continue;
       }
       if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
@@ -109,7 +116,7 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
       created++;row++;
     }
   }finally{lock.releaseLock();}
-  return {created,nextRow:row,done:row>last,issues};
+  return {created,nextRow:row,done:row>last,issues,found,withLinks};
 }
 
 function mtsPartnerOnboardDeliverBatch_(name,startRow){
@@ -201,7 +208,9 @@ function mtsPartnerOnboardContinue(){
     }else if(job.phase==='create'){
       const result=mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
-      detail='Создано '+result.created+' встреч; всего '+job.created;
+      detail='Создано '+result.created+' встреч; всего '+job.created+
+        '; строк партнёра в порции '+(result.found??'?')+
+        '; уже со ссылкой '+(result.withLinks??'?');
       job.createRow=result.nextRow;
       result.issues.forEach(x=>{
         mtsPartnerOnboardIssue_(job,x);
@@ -225,7 +234,7 @@ function mtsPartnerOnboardContinue(){
     mtsPartnerOnboardSave_(job);
     mtsPartnerOnboardTriggers_(job.phase!=='done');
     mtsPartnerOnboardAudit_(job,stage,job.status,detail+
-      '; следующий этап '+job.phase+'; замечаний '+(job.issues||[]).length);
+      '; следующий этап '+job.phase+'; предупреждений в журнале '+(job.issues||[]).length);
     return job;
   }catch(e){
     if(job){
