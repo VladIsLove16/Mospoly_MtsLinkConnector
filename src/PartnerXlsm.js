@@ -56,6 +56,28 @@ function mtsXlsmEmails_(value){
   const found=String(value||'').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi)||[];
   return [...new Set(found.map(e=>e.toLowerCase()))];
 }
+/** Fill only cells inside declared Excel vertical merge regions and only
+ * for caller-approved source columns (NEVER the meeting URL column).
+ * This changes the parsed in-memory matrix, never the Excel workbook.
+ */
+function mtsXlsmExpandMergedColumns_(rows,allowed){
+  if(!rows||!rows.mergedRanges||!rows.mergedRanges.length)return 0;
+  const byRow=new Map(rows.map(r=>[r.row,r]));
+  let expanded=0;
+  for(const m of rows.mergedRanges){
+    if(m.firstRow<2||m.lastRow<=m.firstRow||!allowed.has(m.firstCol))continue;
+    const anchor=byRow.get(m.firstRow);
+    const value=anchor&&String(anchor.values[m.firstCol]||'').trim();
+    if(!value)continue;
+    for(let n=m.firstRow+1;n<=m.lastRow;n++){
+      const target=byRow.get(n);
+      if(target&&!String(target.values[m.firstCol]||'').trim()){
+        target.values[m.firstCol]=value;expanded++;
+      }
+    }
+  }
+  return expanded;
+}
 /** Parse only the named worksheet, shared strings and hyperlinks, not macros. */
 function mtsXlsmMatrix_(blobs,sheetName){
   const files=new Map(),size={unpacked:0};
@@ -101,6 +123,19 @@ function mtsXlsmMatrix_(blobs,sheetName){
     }
     rows.push({row:number,values});
   }
+  const merged=root.getChild('mergeCells',ns);
+  const ranges=merged?merged.getChildren('mergeCell',ns):[];
+  if(ranges.length>5000)throw Error('Слишком много объединённых диапазонов Excel.');
+  rows.mergedRanges=ranges.map(item=>{
+    const ref=mtsXlsmAttr_(item,'ref');
+    const m=/^([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)$/i.exec(ref);
+    if(!m)throw Error('Некорректный объединённый диапазон Excel: '+ref);
+    const firstCol=mtsXlsmColumn_(m[1]),lastCol=mtsXlsmColumn_(m[3]);
+    const firstRow=Number(m[2]),lastRow=Number(m[4]);
+    if(firstCol<0||lastCol<firstCol||firstRow<1||lastRow<firstRow||
+      lastRow>MTS_XLSM.maxRows)throw Error('Недопустимый объединённый диапазон Excel: '+ref);
+    return {firstCol,lastCol,firstRow,lastRow};
+  });
   return rows;
 }
 function mtsXlsmField_(header,pattern,name){
@@ -127,10 +162,13 @@ function mtsPartnerXlsmRows_(fileId,sheetName){
   const teacher=mtsXlsmField_(h,/^ппс$/,'ППС');
   const contact=mtsXlsmField_(h,/^контакт$/,'Контакт');
   const link=mtsXlsmField_(h,/^постоянная ссылка.*мтс.?линк$/,'Постоянная ссылка ... МТС-Линк');
-  return rows.filter(r=>r.row>1).map(r=>({row:r.row,
+  const expanded=mtsXlsmExpandMergedColumns_(rows,new Set([subject,teacher,contact]));
+  const result=rows.filter(r=>r.row>1).map(r=>({row:r.row,
     title:String(r.values[subject]||'').trim(),
     teacher:String(r.values[teacher]||'').trim(),
     emails:mtsXlsmEmails_(r.values[contact]),
     link:String(r.values[link]||'').trim()
   })).filter(r=>r.title||r.teacher||r.link);
+  result.mergedValuesExpanded=expanded;
+  return result;
 }
