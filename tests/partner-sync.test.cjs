@@ -393,3 +393,24 @@ test('import does not merge identical meeting URLs from different partner sheets
   assert.equal(f.c.mtsPartnerImportPlan_().candidates.length,0,'repeat is idempotent');
   assert.equal(f.c.mtsPartnerRun_({dryRun:true,scope:'all'}).conflicts.length,0);
 });
+
+test('import preview exposes unreadable sheet diagnostics rather than a silent zero',()=>{
+  const f=fixture();
+  f.registry.rows[1][1]='Несуществующий лист';
+  const plan=f.c.mtsPartnerImportPlan_({partnerId:'partner-id-1'});
+  assert.equal(plan.candidates.length,0);
+  assert.equal(plan.diagnostics.sourcesRead,0);
+  assert.equal(plan.diagnostics.sourceFailures,1);
+  assert.match(plan.warnings.join(' '),/не удалось прочитать источник/);
+});
+
+test('import preview reports readable source and master partner-row counts',()=>{
+  const f=fixture();
+  const plan=f.c.mtsPartnerImportPlan_({partnerId:'partner-id-1'});
+  assert.equal(plan.diagnostics.sourcesRead,1);
+  assert.equal(plan.diagnostics.sourceFailures,0);
+  assert.equal(plan.diagnostics.sourceRows,1);
+  assert.equal(plan.diagnostics.rowsWithData,1);
+  assert.equal(plan.diagnostics.existingMasterRows,1);
+  assert.equal(plan.candidates.length,0);
+});
