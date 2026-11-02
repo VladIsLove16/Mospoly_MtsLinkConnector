@@ -106,14 +106,25 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
         ].filter(Boolean).join(', ')+'.');
         row++;continue;
       }
-      if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
-      const cell=sh.getRange(row,map['ссылка'][0]);
+      try{
+        if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
+        const cell=sh.getRange(row,map['ссылка'][0]);
       const previous=mtsRoomsReadState_(cell);
       const owner=mtsRoomsChooseOwner_(snapshot,d,previous);
       const added=mtsRoomsCreateRow_(sh,d,map,owner,previous);
-      if(added)snapshot.counts.set(String(owner.id),
-        (snapshot.counts.get(String(owner.id))||0)+1);
-      created++;row++;
+        if(added)snapshot.counts.set(String(owner.id),
+          (snapshot.counts.get(String(owner.id))||0)+1);
+        created++;
+        if(typeof mtsMeetingCreateAudit_==='function')
+          mtsMeetingCreateAudit_(sh,row,'создано','постоянная ссылка сохранена',
+            'Подключение партнёра');
+        row++;
+      }catch(e){
+        if(typeof mtsMeetingCreateAudit_==='function')
+          mtsMeetingCreateAudit_(sh,row,'ошибка',String(e.message||e),
+            'Подключение партнёра');
+        throw Error('Строка '+row+' (партнёр '+name+'): '+String(e.message||e));
+      }
     }
   }finally{lock.releaseLock();}
   return {created,nextRow:row,done:row>last,issues,found,withLinks};
