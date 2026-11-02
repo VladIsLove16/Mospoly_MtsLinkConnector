@@ -19,10 +19,17 @@ function mtsAutoCreateMeetingsBatch_(){
   const count=Math.max(0,sh.getLastRow()-1);
   if(!count)return {created:0,scanned:0};
   const all=new Set(),duplicated=new Set();
+  const partnerCol=map['партнер']&&map['партнер'][0];
+  const identity=row=>{
+    const d=mtsRoomsRow_(sh,row,map);
+    const partner=partnerCol?sh.getRange(row,partnerCol).getDisplayValue():'';
+    return mtsRoomsNormalize_(partner)+'|'+
+      mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
+  };
   for(let row=2;row<=sh.getLastRow();row++){
     const d=mtsRoomsRow_(sh,row,map);
     if(!d.title||!d.description)continue;
-    const k=mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
+    const k=identity(row);
     if(all.has(k))duplicated.add(k);else all.add(k);
   }
   const lock=LockService.getScriptLock();
@@ -33,19 +40,23 @@ function mtsAutoCreateMeetingsBatch_(){
     const start=Math.max(2,Math.min(sh.getLastRow(),Number(props.getProperty(key)||2)));
     const snapshot=mtsRoomsSnapshot_({allowNew:true});
     let visited=0,created=0,skipped=0;
-    const issues=[],began=Date.now();
+    const issues=[],warnings=[],began=Date.now();
     while(visited<count&&created<4&&Date.now()-began<180000){
       const row=2+((start-2+visited)%count);visited++;
       const d=mtsRoomsRow_(sh,row,map);
       if(!d.title||d.link){skipped++;continue;}
-      const k=mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
+      const k=identity(row);
       if(duplicated.has(k)){
-        issues.push('Строка '+row+': неоднозначное имя преподавателя и дисциплина.');
-        visited--;break;
+        warnings.push('Строка '+row+': неоднозначное сочетание партнёра, преподавателя и дисциплины; создание пропущено.');
+        skipped++;continue;
       }
       if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
-        issues.push('Строка '+row+': неполные обязательные данные.');
-        visited--;break;
+        warnings.push('Строка '+row+': нет '+[
+          !d.description?'ФИО преподавателя':null,
+          !d.teacherEmails.length?'почты преподавателя':null,
+          !d.managerEmails.length?'почты менеджеров':null
+        ].filter(Boolean).join(', ')+'; создание пропущено.');
+        skipped++;continue;
       }
       const cell=sh.getRange(row,map['ссылка'][0]);
       const existing=mtsRoomsReadState_(cell);
@@ -64,7 +75,7 @@ function mtsAutoCreateMeetingsBatch_(){
     }
     const next=2+((start-2+visited)%count);
     props.setProperty(key,String(next));
-    return {created,skipped,scanned:visited,issues,nextRow:next};
+    return {created,skipped,scanned:visited,issues,warnings,nextRow:next};
   }finally{lock.releaseLock();}
 }
 function mtsAutoMeetingDaily(){
