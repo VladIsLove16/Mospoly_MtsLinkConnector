@@ -160,7 +160,8 @@ function mtsPartnerOnboardContinue(){
       result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
       if(result.done)job.phase='done';
     }
-    job.status=job.phase==='done'?'complete':'pending';
+    job.status=job.phase==='done'
+      ?(job.issues&&job.issues.length?'complete_with_warnings':'complete'):'pending';
     job.updatedAt=new Date().toISOString();
     mtsPartnerOnboardSave_(job);
     mtsPartnerOnboardTriggers_(job.phase!=='done');
