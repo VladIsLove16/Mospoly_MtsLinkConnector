@@ -170,10 +170,13 @@ function mtsPartnerOnboardContinue(){
       mtsPartnerOnboardValidateImport_(plan);
       const d=plan.diagnostics||{};
       job.sourceDiagnostics=d;
-      for(const warning of plan.warnings.slice(0,5)){
+      for(const warning of plan.warnings.slice(0,20)){
         mtsPartnerOnboardIssue_(job,warning);
         mtsPartnerOnboardAudit_(job,'импорт','предупреждение',warning);
       }
+      if(plan.warnings.length>20)mtsPartnerOnboardAudit_(job,'импорт','предупреждение',
+        'Дополнительных предупреждений: '+(plan.warnings.length-20)+
+        '. Проверьте исходные строки и соответствия столбцов.');
       if(d.sourcesRead&&d.sourceRows===0)
         mtsPartnerOnboardIssue_(job,'Источник прочитан, но содержит 0 строк данных.');
       else if(d.sourceRows&&d.rowsWithData===0)
@@ -183,12 +186,16 @@ function mtsPartnerOnboardContinue(){
         job.imported+=result.imported;
         detail='Импортировано '+result.imported+' строк; всего '+job.imported+
           '; прочитано строк источника '+(d.sourceRows??'?')+
-          '; строк с данными '+(d.rowsWithData??'?');
+          '; строк с данными '+(d.rowsWithData??'?')+
+          '; восстановлено значений объединённых ячеек '+(d.mergedValuesExpanded??'?')+
+          '; пропущено неполных строк '+(d.skippedIncomplete??'?');
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
       }else{
         job.phase='create';
         detail='Импорт завершён: новых строк 0; строк источника '+(d.sourceRows??'?')+
           '; с данными '+(d.rowsWithData??'?')+
+          '; восстановлено значений объединённых ячеек '+(d.mergedValuesExpanded??'?')+
+          '; пропущено неполных '+(d.skippedIncomplete??'?')+
           '; уже в основном листе '+(d.existingMasterRows??'?');
       }
     }else if(job.phase==='create'){
@@ -196,14 +203,20 @@ function mtsPartnerOnboardContinue(){
       job.created+=result.created;
       detail='Создано '+result.created+' встреч; всего '+job.created;
       job.createRow=result.nextRow;
-      result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
+      result.issues.forEach(x=>{
+        mtsPartnerOnboardIssue_(job,x);
+        mtsPartnerOnboardAudit_(job,'создание встреч','пропущено',x);
+      });
       if(result.done)job.phase='deliver';
     }else if(job.phase==='deliver'){
       const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
       detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
       job.deliverRow=result.nextRow;
-      result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
+      result.issues.forEach(x=>{
+        mtsPartnerOnboardIssue_(job,x);
+        mtsPartnerOnboardAudit_(job,'передача ссылок','предупреждение',x);
+      });
       if(result.done)job.phase='done';
     }
     job.status=job.phase==='done'
@@ -250,6 +263,7 @@ function mtsPartnerOnboardFromMenu(){
       '\nНовых строк сейчас: '+plan.candidates.length+
       (plan.remaining?'; далее: '+plan.remaining:'')+
       '; строк источника: '+(plan.diagnostics?.sourceRows??'?')+
+      '; объединённых значений восстановлено: '+(plan.diagnostics?.mergedValuesExpanded??'?')+
       '; уже в основном листе: '+(plan.diagnostics?.existingMasterRows??'?')+
       '; предупреждений: '+plan.warnings.length+
       '\nВозможны уведомления преподавателям. Файлы и встречи не удаляются.',
