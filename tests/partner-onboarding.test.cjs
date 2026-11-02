@@ -6,9 +6,10 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 function scenario() {
-  const props=new Map(),calls=[],triggers=[];
+  const props=new Map(),calls=[],triggers=[],audit=[];
   const sandbox={
     Logger:{log(){}},
+    mtsAuditWrite_:(...args)=>{audit.push(args);return true;},
     Utilities:{getUuid:()=>String(calls.length+1)},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     PropertiesService:{getScriptProperties:()=>({
@@ -50,7 +51,7 @@ function scenario() {
   c.mtsPartnerOnboardSave_({partnerId:'partner-id',partnerName:'Example',
     phase:'import',status:'pending',imported:0,created:0,verified:0,
     createRow:2,deliverRow:2,issues:[]});
-  return {c,props,triggers,calls};
+  return {c,props,triggers,calls,audit};
 }
 
 test('one partner: import, create, verify delivery are separated and resumable',()=>{
@@ -94,4 +95,42 @@ test('a conflict stops before import or meeting API',()=>{
   assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
   assert.equal(s.calls.filter(c=>c==='apply'||c==='create').length,0);
   assert.equal(s.triggers.length,0);
+});
+
+test('unreadable partner sheet is an error, never a clean zero-row completion',()=>{
+  const s=scenario();
+  s.c.mtsPartnerImportPlan_=()=>({
+    candidates:[],conflicts:[],
+    diagnostics:{sourcesRead:0,sourceFailures:1,missingColumns:0,sourceRows:0},
+    warnings:['Example: не удалось прочитать источник: Нет листа']
+  });
+  assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/Невозможно продолжить импорт/);
+  assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
+  assert.equal(s.calls.filter(c=>c==='create').length,0);
+  assert.ok(s.audit.some(entry=>entry[3]==='ошибка'));
+});
+
+test('readable empty partner sheet is reported with warning in the shared audit',()=>{
+  const s=scenario();
+  s.c.mtsPartnerImportPlan_=()=>({
+    candidates:[],conflicts:[],warnings:[],
+    diagnostics:{sourcesRead:1,sourceFailures:0,missingColumns:0,
+      sourceRows:0,rowsWithData:0,existingMasterRows:0}
+  });
+  const result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'create');
+  assert.match(result.issues.join(' '),/0 строк данных/);
+  assert.ok(s.audit.some(entry=>String(entry[4]).includes('строк источника 0')));
+  assert.equal(s.calls.filter(c=>c==='create').length,0);
+});
+
+test('mapping missing required source columns halts onboarding before meetings',()=>{
+  const s=scenario();
+  s.c.mtsPartnerImportPlan_=()=>({
+    candidates:[],conflicts:[],
+    diagnostics:{sourcesRead:1,sourceFailures:0,missingColumns:1,sourceRows:3},
+    warnings:['Example: нет настроенных дисциплины, преподавателя или ссылки.']
+  });
+  assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/обязательные столбцы/);
+  assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
 });

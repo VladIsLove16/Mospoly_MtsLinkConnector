@@ -62,6 +62,15 @@ function mtsPartnerOnboardAudit_(job,stage,status,note){
     return false;
   }
 }
+/** A missing/unreadable source must not be reported as a successful zero-row import. */
+function mtsPartnerOnboardValidateImport_(plan){
+  const d=plan.diagnostics;
+  if(!d)return; // Compatibility with existing test stubs.
+  if(d.sourceFailures||d.missingColumns||!d.sourcesRead)
+    throw Error('Невозможно продолжить импорт: источники прочитаны '+d.sourcesRead+
+      ', ошибки чтения '+d.sourceFailures+', отсутствуют обязательные столбцы '+
+      d.missingColumns+'. '+plan.warnings.slice(0,3).join('; '));
+}
 function mtsPartnerOnboardIssue_(state,message){
   state.issues=state.issues||[];
   if(state.issues.length<20)state.issues.push(String(message).slice(0,350));
@@ -77,6 +86,7 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
   const last=sh.getLastRow(),lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Создание встреч: другая операция выполняется.');
   let created=0,row=Math.max(2,startRow||2),issues=[],snapshot=null;
+  let found=0,withLinks=0;
   const began=Date.now();
   try{
     while(row<=last&&created<MTS_PARTNER_ONBOARD.createBatch&&
@@ -84,10 +94,16 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
       if(mtsRoomsNormalize_(sh.getRange(row,partnerColumn).getDisplayValue())!==mtsRoomsNormalize_(name)){
         row++;continue;
       }
+      found++;
       const d=mtsRoomsRow_(sh,row,map);
-      if(!d.title||d.link){row++;continue;}
-      if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
-        issues.push('Строка '+row+': не хватает дисциплины, преподавателя или email преподавателя/менеджеров.');
+      if(d.link){withLinks++;row++;continue;}
+      if(!d.title||!d.description||!d.teacherEmails.length||!d.managerEmails.length){
+        issues.push('Строка '+row+': невозможно создать встречу, отсутствует '+[
+          !d.title?'дисциплина':null,
+          !d.description?'преподаватель':null,
+          !d.teacherEmails.length?'почта преподавателя':null,
+          !d.managerEmails.length?'почта менеджеров':null
+        ].filter(Boolean).join(', ')+'.');
         row++;continue;
       }
       if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
@@ -100,7 +116,7 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
       created++;row++;
     }
   }finally{lock.releaseLock();}
-  return {created,nextRow:row,done:row>last,issues};
+  return {created,nextRow:row,done:row>last,issues,found,withLinks};
 }
 
 function mtsPartnerOnboardDeliverBatch_(name,startRow){
@@ -158,25 +174,58 @@ function mtsPartnerOnboardContinue(){
     if(job.phase==='import'){
       const plan=mtsPartnerImportPlan_({partnerId:job.partnerId});
       if(plan.conflicts.length)throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
+      mtsPartnerOnboardValidateImport_(plan);
+      const d=plan.diagnostics||{};
+      job.sourceDiagnostics=d;
+      for(const warning of plan.warnings.slice(0,20)){
+        mtsPartnerOnboardIssue_(job,warning);
+        mtsPartnerOnboardAudit_(job,'импорт','предупреждение',warning);
+      }
+      if(plan.warnings.length>20)mtsPartnerOnboardAudit_(job,'импорт','предупреждение',
+        'Дополнительных предупреждений: '+(plan.warnings.length-20)+
+        '. Проверьте исходные строки и соответствия столбцов.');
+      if(d.sourcesRead&&d.sourceRows===0)
+        mtsPartnerOnboardIssue_(job,'Источник прочитан, но содержит 0 строк данных.');
+      else if(d.sourceRows&&d.rowsWithData===0)
+        mtsPartnerOnboardIssue_(job,'Источник содержит строки, но ни в одной не найдено дисциплины, преподавателя или ссылки.');
       if(plan.candidates.length){
         const result=mtsPartnerImportApply_(plan,{partnerId:job.partnerId});
         job.imported+=result.imported;
-        detail='Импортировано '+result.imported+' строк; всего '+job.imported;
+        detail='Импортировано '+result.imported+' строк; всего '+job.imported+
+          '; прочитано строк источника '+(d.sourceRows??'?')+
+          '; строк с данными '+(d.rowsWithData??'?')+
+          '; восстановлено значений объединённых ячеек '+(d.mergedValuesExpanded??'?')+
+          '; пропущено неполных строк '+(d.skippedIncomplete??'?');
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
-      }else{job.phase='create';detail='Импорт завершён';}
+      }else{
+        job.phase='create';
+        detail='Импорт завершён: новых строк 0; строк источника '+(d.sourceRows??'?')+
+          '; с данными '+(d.rowsWithData??'?')+
+          '; восстановлено значений объединённых ячеек '+(d.mergedValuesExpanded??'?')+
+          '; пропущено неполных '+(d.skippedIncomplete??'?')+
+          '; уже в основном листе '+(d.existingMasterRows??'?');
+      }
     }else if(job.phase==='create'){
       const result=mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
-      detail='Создано '+result.created+' встреч; всего '+job.created;
+      detail='Создано '+result.created+' встреч; всего '+job.created+
+        '; строк партнёра в порции '+(result.found??'?')+
+        '; уже со ссылкой '+(result.withLinks??'?');
       job.createRow=result.nextRow;
-      result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
+      result.issues.forEach(x=>{
+        mtsPartnerOnboardIssue_(job,x);
+        mtsPartnerOnboardAudit_(job,'создание встреч','пропущено',x);
+      });
       if(result.done)job.phase='deliver';
     }else if(job.phase==='deliver'){
       const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
       detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
       job.deliverRow=result.nextRow;
-      result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
+      result.issues.forEach(x=>{
+        mtsPartnerOnboardIssue_(job,x);
+        mtsPartnerOnboardAudit_(job,'передача ссылок','предупреждение',x);
+      });
       if(result.done)job.phase='done';
     }
     job.status=job.phase==='done'
@@ -185,7 +234,7 @@ function mtsPartnerOnboardContinue(){
     mtsPartnerOnboardSave_(job);
     mtsPartnerOnboardTriggers_(job.phase!=='done');
     mtsPartnerOnboardAudit_(job,stage,job.status,detail+
-      '; следующий этап '+job.phase+'; замечаний '+(job.issues||[]).length);
+      '; следующий этап '+job.phase+'; предупреждений в журнале '+(job.issues||[]).length);
     return job;
   }catch(e){
     if(job){
@@ -213,6 +262,7 @@ function mtsPartnerOnboardFromMenu(){
       throw Error('Сначала завершите или остановите подключение партнёра «'+prior.partnerName+'».');
     const plan=mtsPartnerImportPlan_({partnerId:ref.partnerId});
     if(plan.conflicts.length)throw Error('Импорт блокируют конфликты: '+plan.conflicts.slice(0,5).join('; '));
+    mtsPartnerOnboardValidateImport_(plan);
     const continuing=prior&&prior.partnerId===ref.partnerId&&prior.phase!=='done';
     if(ui.alert('Обработать партнёра: '+ref.partnerName,
       (continuing?'Продолжить существующее подключение?':'Начать подключение?')+
@@ -221,6 +271,9 @@ function mtsPartnerOnboardFromMenu(){
       '\n3. Проверка/повтор передачи ссылок.'+
       '\nНовых строк сейчас: '+plan.candidates.length+
       (plan.remaining?'; далее: '+plan.remaining:'')+
+      '; строк источника: '+(plan.diagnostics?.sourceRows??'?')+
+      '; объединённых значений восстановлено: '+(plan.diagnostics?.mergedValuesExpanded??'?')+
+      '; уже в основном листе: '+(plan.diagnostics?.existingMasterRows??'?')+
       '; предупреждений: '+plan.warnings.length+
       '\nВозможны уведомления преподавателям. Файлы и встречи не удаляются.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;

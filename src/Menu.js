@@ -79,7 +79,7 @@ function onOpen(){
     .addSubMenu(ui.createMenu('Записи партнёров')
       .addItem('Проверить записи без ссылок', 'mtsPartnerCheckUnlinkedFromMenu')
       .addItem('Проверить новые записи', 'mtsPartnerImportPreview')
-      .addItem('Импортировать новые записи', 'mtsPartnerImportFromMenu'))
+      .addItem('Импортировать новые записи (без встреч)', 'mtsPartnerImportFromMenu'))
     .addSubMenu(ui.createMenu('Передача ссылок')
       .addItem('Передать ссылки — выделенные', 'mtsPartnerDeliverSelected')
       .addItem('Передать ссылки — весь лист', 'mtsPartnerDeliverAll'));

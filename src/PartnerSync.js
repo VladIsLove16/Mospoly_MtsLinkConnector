@@ -51,12 +51,45 @@ function mtsPartnerSignature_(r,h){
   const emails=r.contactEmails||mtsPartnerEmails_(mtsPartnerGet_(r,h,'почта преподавателя'));
   return key+'|'+(emails[0]||'');
 }
-function mtsPartnerRows_(sh,h){
+/** Resolve values inherited ONLY from an actual vertically merged range.
+ * Never guess values for ordinary blank cells, never propagate a meeting link.
+ * Operates on an in-memory copy: partner spreadsheets are not modified.
+ */
+function mtsPartnerExpandMergedValues_(sh,rows,h){
+  if(!rows.length)return 0;
+  const columns=new Set(['дисциплина','преподаватель','почта преподавателя',
+    'почта менеджеров преподавателя','менеджер','менеджеры']
+    .map(k=>h[mtsPartnerNorm_(k)]).filter(Boolean));
+  if(!columns.size)return 0;
+  const range=sh.getRange(2,1,rows.length,sh.getLastColumn());
+  if(typeof range.getMergedRanges!=='function')return 0;
+  let filled=0;
+  for(const merged of range.getMergedRanges()){
+    const first=merged.getRow(),last=merged.getLastRow(),column=merged.getColumn();
+    if(first<2||last<=first||!columns.has(column))continue;
+    const anchor=rows[first-2];
+    const value=anchor&&String(anchor.values[column-1]||'').trim();
+    if(!value)continue;
+    for(let row=first+1;row<=last&&row<rows.length+2;row++){
+      const target=rows[row-2];
+      if(target&&!String(target.values[column-1]||'').trim()){
+        target.values[column-1]=value;filled++;
+      }
+    }
+  }
+  return filled;
+}
+function mtsPartnerRows_(sh,h,opts){
   if(sh.getLastRow()<2)return [];
-  return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
-    .map((values,i)=>({sh,row:i+2,values,key:'',link:''})).map(r=>{
-      r.key=mtsPartnerKey_(r,h);return r;
-    });
+  const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
+    .map((values,i)=>({sh,row:i+2,values,key:'',link:''}));
+  if(opts&&opts.expandMerged){
+    const filled=mtsPartnerExpandMergedValues_(sh,rows,h);
+    // Do not use this only as a warning: it is a useful import diagnostic.
+    rows.mergedValuesExpanded=filled;
+  }
+  for(const r of rows)r.key=mtsPartnerKey_(r,h);
+  return rows;
 }
 function mtsPartnerAddColumn_(sh,h,name){
   const key=mtsPartnerNorm_(name);
@@ -130,6 +163,12 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
       columnMap[mtsPartnerNorm_(key)]=resolved[i];
     }
   });
+  const mergeFields=new Set(['дисциплина','преподаватель','почта преподавателя',
+    'почта менеджеров преподавателя','менеджер','менеджеры']);
+  const mergeCols=new Set(keys.map((key,i)=>
+    mergeFields.has(mtsPartnerNorm_(key))?resolved[i]-1:-1).filter(c=>c>=0));
+  const expanded=readOnly&&typeof mtsXlsmExpandMergedColumns_==='function'
+    ?mtsXlsmExpandMergedColumns_(records,mergeCols):0;
   const rows=records.map(source=>{
     const values=resolved.map(col=>col?String(source.values[col-1]||'').trim():'');
     const item={sh,row:source.row,values,key:'',link:''};
@@ -141,7 +180,8 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
     item.key=mtsPartnerKey_(item,h);
     return item;
   });
-  return {sh,h,rows,readOnly,warnings,columnMap};
+  return {sh,h,rows,readOnly,warnings,columnMap,
+    mergedValuesExpanded:expanded};
 }
 /** Common read adapter: Excel matrix is read-only; link writes use a separate writer. */
 function mtsPartnerSource_(ref){
@@ -150,7 +190,9 @@ function mtsPartnerSource_(ref){
       const grid=mtsPartnerXlsmMatrixRows_(ref.tableId,ref.sheetName);
       const head=grid.find(r=>r.row===1);
       if(!head)throw Error('Нет строки заголовков Excel у '+ref.partnerName);
-      return mtsPartnerMappedSource_(ref,head.values,grid.filter(r=>r.row>1),null,true);
+      const data=grid.filter(r=>r.row>1);
+      data.mergedRanges=grid.mergedRanges||[];
+      return mtsPartnerMappedSource_(ref,head.values,data,null,true);
     }
     const h={'дисциплина':1,'преподаватель':2,'почта преподавателя':3,'ссылка':4};
     const rows=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName).map(x=>{
@@ -158,17 +200,29 @@ function mtsPartnerSource_(ref){
       const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails};
       r.key=mtsPartnerKey_(r,h);return r;
     });
-    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h};
+    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h,
+      mergedValuesExpanded:rows.mergedValuesExpanded||0};
   }
   const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
   if(!sh)throw Error('Нет листа '+ref.sheetName);
   if(Object.keys(ref.mapping||{}).length){
     const headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
-    const records=mtsPartnerRows_(sh,mtsPartnerHeader_(sh));
-    return mtsPartnerMappedSource_(ref,headers,records,sh,false);
+    const originalHeader=mtsPartnerHeader_(sh);
+    // Merge expansion must occur on source columns BEFORE the mapping projection.
+    const sourceH={...originalHeader};
+    for(const [key,label] of Object.entries(ref.mapping||{})){
+      const col=originalHeader[mtsPartnerNorm_(label)];
+      if(col)sourceH[mtsPartnerNorm_(key)]=col;
+    }
+    const records=mtsPartnerRows_(sh,sourceH,{expandMerged:true});
+    const mapped=mtsPartnerMappedSource_(ref,headers,records,sh,false);
+    mapped.mergedValuesExpanded=records.mergedValuesExpanded||0;
+    return mapped;
   }
   const h=mtsPartnerHeader_(sh);
-  return {sh,h,rows:mtsPartnerRows_(sh,h),readOnly:false,warnings:[],columnMap:h};
+  const rows=mtsPartnerRows_(sh,h,{expandMerged:true});
+  return {sh,h,rows,readOnly:false,warnings:[],columnMap:h,
+    mergedValuesExpanded:rows.mergedValuesExpanded||0};
 }
 /** Optional, explicit setup: no partner workbooks are modified. */
 function mtsPartnerSetup_(){
