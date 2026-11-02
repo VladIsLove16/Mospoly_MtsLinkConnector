@@ -48,6 +48,20 @@ function mtsPartnerOnboardTriggers_(enable){
   if(enable)ScriptApp.newTrigger(MTS_PARTNER_ONBOARD.handler).timeBased()
     .after(MTS_PARTNER_ONBOARD.delayMs).create();
 }
+/** Log every completed batch and error in the existing shared «МТС Журнал». */
+function mtsPartnerOnboardAudit_(job,stage,status,note){
+  const event={partner:job.partnerName,stage,status,message:String(note||'').slice(0,450)};
+  Logger.log('Partner onboarding: '+JSON.stringify(event));
+  if(typeof mtsAuditWrite_!=='function')return false;
+  try{
+    return mtsAuditWrite_(new Date(),job.id||('partner-'+job.partnerId),
+      'партнёры: '+stage,status,job.partnerName+'; '+event.message,
+      'Обработка партнёра','','',job.partnerName);
+  }catch(e){
+    Logger.log('Ошибка записи обработки партнёра в журнал: '+String(e.message||e));
+    return false;
+  }
+}
 function mtsPartnerOnboardIssue_(state,message){
   state.issues=state.issues||[];
   if(state.issues.length<20)state.issues.push(String(message).slice(0,350));
@@ -139,23 +153,28 @@ function mtsPartnerOnboardContinue(){
     job=mtsPartnerOnboardRead_();
     if(!job||job.phase==='done'||job.status==='paused')return {skipped:true};
     job.status='running';
+    const stage=job.phase;
+    let detail='';
     if(job.phase==='import'){
       const plan=mtsPartnerImportPlan_({partnerId:job.partnerId});
       if(plan.conflicts.length)throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
       if(plan.candidates.length){
         const result=mtsPartnerImportApply_(plan,{partnerId:job.partnerId});
         job.imported+=result.imported;
+        detail='Импортировано '+result.imported+' строк; всего '+job.imported;
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
-      }else job.phase='create';
+      }else{job.phase='create';detail='Импорт завершён';}
     }else if(job.phase==='create'){
       const result=mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
+      detail='Создано '+result.created+' встреч; всего '+job.created;
       job.createRow=result.nextRow;
       result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
       if(result.done)job.phase='deliver';
     }else if(job.phase==='deliver'){
       const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
+      detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
       job.deliverRow=result.nextRow;
       result.issues.forEach(x=>mtsPartnerOnboardIssue_(job,x));
       if(result.done)job.phase='done';
@@ -165,12 +184,14 @@ function mtsPartnerOnboardContinue(){
     job.updatedAt=new Date().toISOString();
     mtsPartnerOnboardSave_(job);
     mtsPartnerOnboardTriggers_(job.phase!=='done');
-    Logger.log('Partner onboarding: '+JSON.stringify(job));
+    mtsPartnerOnboardAudit_(job,stage,job.status,detail+
+      '; следующий этап '+job.phase+'; замечаний '+(job.issues||[]).length);
     return job;
   }catch(e){
     if(job){
       job.status='error';job.lastError=String(e.message||e).slice(0,1000);
       mtsPartnerOnboardSave_(job);
+      mtsPartnerOnboardAudit_(job,job.phase,'ошибка',job.lastError);
     }
     mtsPartnerOnboardTriggers_(false);
     throw e;
@@ -204,28 +225,20 @@ function mtsPartnerOnboardFromMenu(){
       '\nВозможны уведомления преподавателям. Файлы и встречи не удаляются.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
     const job=continuing?prior:{
-      partnerId:ref.partnerId,partnerName:ref.partnerName,phase:'import',
+      id:'partner-'+Utilities.getUuid(),partnerId:ref.partnerId,partnerName:ref.partnerName,phase:'import',
       status:'pending',imported:0,created:0,verified:0,
       createRow:2,deliverRow:2,issues:[],startedAt:new Date().toISOString()
     };
     job.status='pending';delete job.lastError;
     mtsPartnerOnboardSave_(job);
+    if(!continuing)mtsPartnerOnboardAudit_(job,'подключение','начато',
+      'Запуск вручную; новых строк '+plan.candidates.length);
     const result=mtsPartnerOnboardContinue();
     ui.alert('Обработка партнёра: '+ref.partnerName+
       '\nСтатус: '+(result.status||result.reason||'запущена')+
       '\nДальнейшая обработка — автоматически по порциям.'+
-      '\nПроверка результата: «Статус обработки партнёра».');
+      '\nПодробности и ошибки — на листе «МТС Журнал».');
   }catch(e){mtsRoomsError_(e);}
-}
-function mtsPartnerOnboardStatusFromMenu(){
-  const s=mtsPartnerOnboardRead_();
-  SpreadsheetApp.getUi().alert(s?
-    'Партнёр: '+s.partnerName+'\nЭтап: '+s.phase+'\nСтатус: '+s.status+
-    '\nИмпортировано: '+s.imported+'\nВстреч создано: '+s.created+
-    '\nСсылок подтверждено: '+s.verified+
-    (s.lastError?'\nОшибка: '+s.lastError:'')+
-    '\nЗамечания:\n'+(s.issues||[]).slice(0,12).join('\n'):
-    'Обработка партнёров пока не запускалась.');
 }
 function mtsPartnerOnboardPauseFromMenu(){
   const ui=SpreadsheetApp.getUi(),s=mtsPartnerOnboardRead_();
@@ -235,5 +248,6 @@ function mtsPartnerOnboardPauseFromMenu(){
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   s.status='paused';mtsPartnerOnboardSave_(s);
   mtsPartnerOnboardTriggers_(false);
+  mtsPartnerOnboardAudit_(s,s.phase,'приостановлено','Остановлены будущие продолжения');
   ui.alert('Подключение приостановлено. Для возобновления выберите партнёра в реестре.');
 }
