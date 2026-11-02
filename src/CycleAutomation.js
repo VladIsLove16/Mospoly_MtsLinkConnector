@@ -235,19 +235,12 @@ function mtsCycleStage_(stage,deadline){
       ', добавлено: '+report.created+', просмотрено: '+report.scanned+'/'+report.total};
   }
   if(stage==='create'){
+    // The creation worker audits rows immediately, before a later API
+    // failure can interrupt this stage. Do not repeat its audit here.
     const report=mtsAutoCreateMeetingsBatch_();
-    if(report.issues&&report.issues.length)throw Error(report.issues.slice(0,5).join('; '));
     const warnings=report.warnings||[];
-    if(warnings.length&&typeof mtsAuditWrite_==='function'){
-      const state=mtsCycleReadState_();
-      for(const warning of warnings.slice(0,20))
-        mtsAuditWrite_(new Date(),state&&state.id,'создание встреч','пропущено',
-          warning,'Автоматическое создание','','','полный цикл');
-      if(warnings.length>20)
-        mtsAuditWrite_(new Date(),state&&state.id,'создание встреч','предупреждение',
-          'Дополнительных пропущенных строк: '+(warnings.length-20),
-          'Автоматическое создание','','','полный цикл');
-    }
+    if(report.issues&&report.issues.length)
+      throw Error(report.issues.slice(0,5).join('; '));
     const count=Math.max(0,mtsAutoMaster_().getLastRow()-1);
     return {complete:report.scanned>=count,detail:'Создано: '+report.created+
       ', просмотрено: '+report.scanned+' из '+count+
