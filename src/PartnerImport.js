@@ -17,6 +17,8 @@ function mtsPartnerImportPlan_(opts){
     mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
     if(!mh[key])throw Error('На основном листе отсутствует столбец «'+key+'».');
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
+  const diagnostics={sourcesRead:0,sourceFailures:0,sourceRows:0,
+    rowsWithData:0,missingColumns:0,existingMasterRows:0};
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
@@ -33,13 +35,23 @@ function mtsPartnerImportPlan_(opts){
   const linksSeen=new Set();
   const entries=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
   if(opts.partnerId&&!entries.length)throw Error('Партнёр не найден или отключён в реестре.');
+  if(opts.partnerId){
+    const ref=entries[0];
+    diagnostics.existingMasterRows=masters.filter(m=>
+      mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName))===
+      mtsPartnerNorm_(ref.partnerName)).length;
+  }
   for(const ref of entries){
     let source;
     try{source=mtsPartnerSource_(ref);}
-    catch(e){warnings.push(ref.partnerName+': '+String(e.message||e));continue;}
+    catch(e){diagnostics.sourceFailures++;
+      warnings.push(ref.partnerName+': не удалось прочитать источник: '+String(e.message||e));continue;}
+    diagnostics.sourcesRead++;
+    diagnostics.sourceRows+=source.rows.length;
     warnings.push(...source.warnings);
     const h=source.h;
     if(!h['дисциплина']||!h['преподаватель']||!h['ссылка']){
+      diagnostics.missingColumns++;
       warnings.push(ref.partnerName+': нет настроенных дисциплины, преподавателя или ссылки.');
       continue;
     }
@@ -49,6 +61,7 @@ function mtsPartnerImportPlan_(opts){
       const teacher=mtsPartnerGet_(p,h,'преподаватель');
       const rawLink=mtsPartnerGet_(p,h,'ссылка');
       if(!title&&!teacher&&!rawLink)continue;
+      diagnostics.rowsWithData++;
       const signature=mtsPartnerSignature_(p,h);
       const fields={};
       for(const field of Object.keys(h)){
@@ -113,7 +126,7 @@ function mtsPartnerImportPlan_(opts){
   }
   return {main,mh,candidates:candidates.slice(0,MTS_PARTNER_IMPORT.batch),
     remaining:Math.max(0,candidates.length-MTS_PARTNER_IMPORT.batch),
-    warnings,conflicts,masterLastRow:main.getLastRow()};
+    warnings,conflicts,diagnostics,masterLastRow:main.getLastRow()};
 }
 
 function mtsPartnerImportApply_(previous,opts){
