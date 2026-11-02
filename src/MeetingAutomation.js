@@ -12,6 +12,10 @@ function mtsAutoPartnerDaily(){
   if(r.conflicts.length)throw Error('Партнёрская синхронизация остановлена: '+r.conflicts.slice(0,5).join('; '));
 }
 function mtsAutoCreateMeetingsBatch_(){
+  const audit=(sh,row,status,reason)=>{
+    if(typeof mtsMeetingCreateAudit_==='function')
+      mtsMeetingCreateAudit_(sh,row,status,reason,'Полный цикл / автоматическое создание');
+  };
   const sh=mtsAutoMaster_(),map=mtsRoomsHeaderMap_(sh);
   const required=['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя',
     'ссылка','дата создания','аккаунт'];
@@ -44,31 +48,51 @@ function mtsAutoCreateMeetingsBatch_(){
     while(visited<count&&created<4&&Date.now()-began<180000){
       const row=2+((start-2+visited)%count);visited++;
       const d=mtsRoomsRow_(sh,row,map);
-      if(!d.title||d.link){skipped++;continue;}
+      if(d.link){skipped++;continue;}
+      if(!d.title){
+        if(d.description||d.teacherEmails.length||d.managerEmails.length){
+          const reason='отсутствует дисциплина; встреча не создана.';
+          warnings.push('Строка '+row+': '+reason);
+          audit(sh,row,'пропущено',reason);
+        }
+        skipped++;continue;
+      }
       const k=identity(row);
       if(duplicated.has(k)){
-        warnings.push('Строка '+row+': неоднозначное сочетание партнёра, преподавателя и дисциплины; создание пропущено.');
+        const reason='неоднозначное сочетание партнёра, преподавателя и дисциплины.';
+        warnings.push('Строка '+row+': '+reason);
+        audit(sh,row,'пропущено',reason);
         skipped++;continue;
       }
       if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
-        warnings.push('Строка '+row+': нет '+[
+        const reason='отсутствует '+[
           !d.description?'ФИО преподавателя':null,
-          !d.teacherEmails.length?'почты преподавателя':null,
-          !d.managerEmails.length?'почты менеджеров':null
-        ].filter(Boolean).join(', ')+'; создание пропущено.');
+          !d.teacherEmails.length?'почта преподавателя':null,
+          !d.managerEmails.length?'почта менеджеров':null
+        ].filter(Boolean).join(', ')+'; встреча не создана.';
+        warnings.push('Строка '+row+': '+reason);
+        audit(sh,row,'пропущено',reason);
         skipped++;continue;
       }
       const cell=sh.getRange(row,map['ссылка'][0]);
       const existing=mtsRoomsReadState_(cell);
       let room;
       try{room=mtsRoomsChooseOwner_(snapshot,d,existing);}
-      catch(e){issues.push(String(e.message||e));visited--;break;}
+      catch(e){
+        const reason=String(e.message||e);
+        issues.push('Строка '+row+': '+reason);
+        audit(sh,row,'ошибка',reason);
+        visited--;break;
+      }
       try{
         const added=mtsRoomsCreateRow_(sh,d,map,room,existing);
         if(added)snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id))||0)+1);
         created++;
+        audit(sh,row,'создано','постоянная ссылка сохранена');
       }catch(e){
-        issues.push('Строка '+row+': '+String(e.message||e));
+        const reason=String(e.message||e);
+        issues.push('Строка '+row+': '+reason);
+        audit(sh,row,'ошибка',reason);
         // Retry the SAME row: its saved note protects against duplicate API posts.
         visited--;break;
       }
