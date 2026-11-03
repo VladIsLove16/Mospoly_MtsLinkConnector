@@ -376,6 +376,59 @@ function mtsYdSubmit_(c, quiet) {
     'Позже выполните «Проверить загрузку».');
 }
 
+/**
+ * Preserve only the allowlisted operation error fields. MTS file URLs are
+ * temporary signed secrets, so never persist whole API objects or URLs.
+ */
+function mtsYdSafeFailureText_(value){
+  return String(value==null?'':value).slice(0,1000)
+    .replace(/https?:\/\/[^\s"'<>]+/gi,'[URL скрыт]')
+    .replace(/\b(?:OAuth|Bearer)\s+[a-z0-9._~+\/-]+/gi,'[токен скрыт]')
+    .replace(/\b(?:access_token|token|signature|sig|key|secret)\s*[:=]\s*[^\s;,&]+/gi,'[секрет скрыт]')
+    .replace(/\b[a-f0-9]{64,}\b/gi,'[значение скрыто]')
+    .replace(/[\r\n\t]+/g,' ').trim().slice(0,180);
+}
+function mtsYdOperationFailure_(result){
+  const raw=result&&result.error;
+  const object=raw&&typeof raw==='object'?raw:null;
+  const code=object?(object.code||object.error||result.error_code):
+    (typeof raw==='string'?raw:(result&&result.error_code));
+  const message=object?(object.message||object.description||result.message):
+    (result&&(result.message||result.error_description));
+  const parts=[];
+  const safeCode=mtsYdSafeFailureText_(code);
+  const safeMessage=mtsYdSafeFailureText_(message);
+  if(safeCode)parts.push('код: '+safeCode);
+  if(safeMessage&&safeMessage!==safeCode)parts.push('сообщение: '+safeMessage);
+  return {hasDetails:parts.length>0,
+    text:'Операция Яндекс Диска завершилась с ошибкой (failed)'+
+      (parts.length?'; '+parts.join('; '):
+        '; API не сообщил код и причину. Возможна недоступность MP4-ссылки с серверов Яндекса.')
+  };
+}
+/** Read-only HTTP HEAD probe; never downloads the MP4 and never saves its URL. */
+function mtsYdProbeFailedSource_(c){
+  if(c.get('Яндекс: статус')!=='Ошибка загрузки')return '';
+  let detail='';
+  try{
+    const freshUrl=mtsYdSource_(c);
+    const response=UrlFetchApp.fetch(freshUrl,{
+      method:'head',followRedirects:true,muteHttpExceptions:true
+    });
+    const code=response.getResponseCode();
+    detail='HEAD HTTP '+code+' для свежей ссылки MP4 из Google Apps Script'+
+      (code===200||code===206?
+        ' (ссылка доступна здесь, но это не гарантирует доступ с серверов Яндекса)':
+        ' (HEAD может отличаться от GET; проверьте срок действия и доступность ссылки)');
+  }catch(e){
+    detail='не удалось проверить свежую ссылку MP4: '+
+      mtsYdSafeFailureText_(e.message||e);
+  }
+  const prior=c.get('Яндекс: ошибка').split(' | Проверка источника:')[0];
+  c.set('Яндекс: ошибка',(prior+' | Проверка источника: '+detail).slice(0,400));
+  return detail;
+}
+
 function mtsYdCheck_(c) {
   const path = c.get('Яндекс: путь');
   if (!path) throw new Error('Нет пути Яндекс Диска для этой записи.');
@@ -388,8 +441,36 @@ function mtsYdCheck_(c) {
     const result = mtsYdRequest_('get', '/operations/' + id[1]);
     const state = String(result.status || '').toLowerCase();
     if (state === 'failed') {
+      // An asynchronous operation may fail after the file already appeared.
+      // Verify the remote file and exact MP4 size before claiming failure.
+      const failure=mtsYdOperationFailure_(result);
+      let note=failure.text;
+      try{
+        const existing=mtsYdGetResource_(path);
+        if(existing){
+          try{
+            mtsYdConfirmFile_(c,existing);
+            return 'Загружено';
+          }catch(e){
+            note+='; ресурс найден, но не подтверждён: '+
+              mtsYdSafeFailureText_(e.message||e);
+          }
+        }
+      }catch(e){
+        note+='; проверка файла недоступна: '+mtsYdSafeFailureText_(e.message||e);
+      }
+      const previousStatus=status,previousError=c.get('Яндекс: ошибка');
+      // Do not erase a previously collected manual source diagnosis with
+      // a generic response that contains no Yandex error details.
+      if(!failure.hasDetails&&previousStatus==='Ошибка загрузки'&&
+          previousError&&!previousError.startsWith('Операция Яндекс Диска завершилась с ошибкой.'))
+        note=previousError;
       c.set('Яндекс: статус', 'Ошибка загрузки');
-      c.set('Яндекс: ошибка', 'Операция Яндекс Диска завершилась с ошибкой.');
+      c.set('Яндекс: ошибка', note.slice(0,400));
+      if(typeof mtsRecordingAuditEvent_==='function'&&
+          (previousStatus!=='Ошибка загрузки'||
+           (failure.hasDetails&&previousError==='Операция Яндекс Диска завершилась с ошибкой.')))
+        mtsRecordingAuditEvent_('Загрузка Яндекс',c,'ошибка',note);
       return 'Ошибка загрузки';
     }
     if (state === 'in-progress' || state === 'waiting') {
