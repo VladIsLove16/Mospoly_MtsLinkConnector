@@ -728,7 +728,8 @@ function mtsBulkAllCheck_(kind,continued){
     const started=Date.now();
     const stats={'Обработано строк за порцию':0,
       'Дозаполнено полей':0,'Новых готовых MP4':0,
-      'Новых подтверждений загрузки':0};
+      'Новых подтверждений загрузки':0,
+      'Проверено неудачных загрузок':0};
     const issues=[];
     mtsBulkLock_(()=>{
       const limit=Math.min(last,next+MTS_BULK.maxCheck-1);
@@ -754,6 +755,17 @@ function mtsBulkAllCheck_(kind,continued){
           }
         }
         const oldYandex=c.get('Яндекс: статус');
+        // Reconciliation deliberately skips terminal failed uploads; a
+        // manually initiated Yandex check must still diagnose those rows.
+        if(kind==='yandex'&&oldYandex==='Ошибка загрузки'&&
+           c.get('Яндекс: путь')&&typeof mtsYdCheck_==='function'){
+          stats['Проверено неудачных загрузок']++;
+          try{
+            mtsYdCheck_(c);
+            if(c.get('Яндекс: статус')==='Ошибка загрузки')
+              issues.push('Строка '+row+': '+c.get('Яндекс: ошибка'));
+          }catch(e){issues.push('Строка '+row+': ошибка Яндекс: '+String(e.message||e).slice(0,160));}
+        }
         try{
           const repaired=mtsRecReconcileOne_(c);
           stats['Дозаполнено полей']+=repaired.filled;
@@ -895,6 +907,7 @@ function mtsBulkCheckYandex_(scope) {
     mtsYdEnsureColumns_(selected.sh);
     const rows=selected.rows.slice(0,10);
     const stats={'Обработано строк':0,'Проверено незавершённых загрузок':0,
+      'Проверено неудачных загрузок':0,
       'Новых подтверждений загрузки':0,'Дозаполнено полей':0,
       'Осталось за пределом 10 строк':selected.rows.length-rows.length};
     const issues=[...selected.issues],began=Date.now();
@@ -905,6 +918,22 @@ function mtsBulkCheckYandex_(scope) {
         const oldStatus=c.get('Яндекс: статус');
         const hadPath=!!c.get('Яндекс: путь');
         const repaired=mtsRecReconcileOne_(c);
+        if(oldStatus==='Ошибка загрузки'&&hadPath&&
+           typeof mtsYdCheck_==='function'){
+          stats['Проверено неудачных загрузок']++;
+          try{
+            mtsYdCheck_(c);
+            if(c.get('Яндекс: статус')==='Ошибка загрузки'){
+              // Explicit user-selected check only: HEAD never downloads MP4.
+              if(typeof mtsYdProbeFailedSource_==='function')
+                mtsYdProbeFailedSource_(c);
+              issues.push('Строка '+row+': '+c.get('Яндекс: ошибка'));
+            }
+          }catch(e){
+            issues.push('Строка '+row+': проверка ошибки Яндекса: '+
+              String(e.message||e).slice(0,140));
+          }
+        }
         stats['Обработано строк']++;
         stats['Дозаполнено полей']+=repaired.filled;
         if(hadPath&&oldStatus!=='Загружено'&&oldStatus!=='Ошибка загрузки')
