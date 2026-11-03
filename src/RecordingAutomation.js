@@ -204,7 +204,11 @@ function mtsAutoUpload_(ctx){
 function mtsAutoCheckUploads_(ctx){
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
   let checked=0,done=0;
-  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: путь')&&c.get('Яндекс: статус')!=='Загружено',MTS_AUTO.uploadCheck,'MTS_AUTO_UPLOADCHECK_CURSOR');
+  // Terminal failures require explicit diagnosis and human-approved retry;
+  // do not poll the same failed operation every ten minutes.
+  const cands=mtsAutoRecordRows_(sh,c=>c.get('Яндекс: путь')&&
+    !['Загружено','Ошибка загрузки'].includes(c.get('Яндекс: статус')),
+    MTS_AUTO.uploadCheck,'MTS_AUTO_UPLOADCHECK_CURSOR');
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
     try{if(mtsYdCheck_(c)==='Загружено')done++;checked++;}
