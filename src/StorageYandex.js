@@ -79,7 +79,9 @@ function mtsYdCheckSelected() {
     const c = mtsYdContext_();
     const status = mtsYdCheck_(c);
     SpreadsheetApp.getUi().alert('Загрузка в Яндекс Диск: ' + status +
-      '\nПуть: ' + (c.get('Яндекс: путь') || 'пока не задан'));
+      '\nПуть: ' + (c.get('Яндекс: путь') || 'пока не задан')+
+      (status==='Ошибка загрузки'?'\nПричина: '+c.get('Яндекс: ошибка'):''));
+
   } catch (e) { mtsRoomsError_(e); }
 }
 
