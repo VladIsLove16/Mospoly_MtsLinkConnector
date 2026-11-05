@@ -191,15 +191,31 @@ function mtsAutoCheckConversions_(ctx){
 }
 function mtsAutoUpload_(ctx){
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
-  let uploaded=0;
-  const cands=mtsAutoRecordRows_(sh,c=>c.get('Статус конвертации').toLowerCase()==='completed'&&
-    !c.get('Яндекс: путь')&&!c.get('Яндекс: операция')&&!c.get('Яндекс: статус')&&
-    !c.get('Яндекс: ссылка'),MTS_AUTO.upload,'MTS_AUTO_UPLOAD_CURSOR');
+  let uploaded=0,retried=0,confirmed=0,errors=0;
+  const cands=mtsAutoRecordRows_(sh,c=>
+    c.get('Статус конвертации').toLowerCase()==='completed'&&
+    ((!c.get('Яндекс: путь')&&!c.get('Яндекс: операция')&&
+      !c.get('Яндекс: статус')&&!c.get('Яндекс: ссылка'))||
+      (typeof mtsYdRetryReady_==='function'&&mtsYdRetryReady_(c))),
+    MTS_AUTO.upload,'MTS_AUTO_UPLOAD_CURSOR');
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
-    try{mtsYdSubmit_(c,true);uploaded++;}
-    catch(e){c.set('Яндекс: ошибка',String(e.message||e).slice(0,300));}
-  }return {uploaded};
+    try{
+      if(c.get('Яндекс: статус')==='Ошибка загрузки'){
+        if(typeof mtsYdRetryAutomatically_!=='function')continue;
+        const result=mtsYdRetryAutomatically_(c);
+        if(result.submitted){uploaded++;retried++;}
+        if(result.confirmed)confirmed++;
+      }else{mtsYdSubmit_(c,true);uploaded++;}
+    }catch(e){
+      errors++;
+      const detail=typeof mtsYdSafeFailureText_==='function'?
+        mtsYdSafeFailureText_(e.message||e):String(e.message||e).slice(0,180);
+      c.set('Яндекс: ошибка',detail);
+      if(typeof mtsRecordingAuditEvent_==='function')
+        mtsRecordingAuditEvent_('Загрузка Яндекс',c,'ошибка',detail);
+    }
+  }return {uploaded,retried,confirmed,errors};
 }
 function mtsAutoCheckUploads_(ctx){
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
