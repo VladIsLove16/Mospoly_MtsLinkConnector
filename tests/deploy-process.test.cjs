@@ -30,7 +30,7 @@ test('version dialog shows the actual uploaded revision',()=>{
   ctx.mtsVersionFromMenu();
   assert.match(message,/Тестовая/);
   assert.match(message,/b{40}/);
-  assert.match(read('src/Menu.js'),/\.addItem\('Версия программы', 'mtsVersionFromMenu'\)/);
+  assert.match(read('src/Menu.js'),/\.addItem\('Версия программы', 'mtsLogged_mtsVersionFromMenu'\)/);
 });
 
 test('staging is the only automated test target and production script ID is denied',()=>{
