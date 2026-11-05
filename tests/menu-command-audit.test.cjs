@@ -1,0 +1,91 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+
+const source=fs.readFileSync(path.join(__dirname,'../src/Menu.js'),'utf8');
+function fixture(){
+ const calls=[],audits=[],items=[],menus=[];
+ let counter=0;
+ const ctx=vm.createContext({
+  Utilities:{getUuid:()=>String(++counter)},
+  Logger:{log:s=>calls.push(['log',s])},
+  mtsAuditWrite_:(...args)=>{audits.push(args);return true;},
+  SpreadsheetApp:{getUi:()=>({
+    createMenu(name){
+      const menu={
+        name,addItem(label,handler){items.push({label,handler});return menu;},
+        addSubMenu(child){return menu;},addSeparator(){return menu;},
+        addToUi(){return menu;}
+      };menus.push(menu);return menu;
+    }
+  })},
+  mtsBulkCreateSelected:()=>{calls.push(['create']);return 'created';},
+  mtsTransferOwnerSelected:()=>{calls.push(['transfer']);return undefined;},
+  mtsAccountsRefreshFromMenu:()=>{calls.push(['accounts']);return {updated:3};},
+  mtsCycleOpenJournal:()=>{calls.push(['journal']);},
+  mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
+  mtsUnifiedStatusFromMenu:()=>undefined
+ });
+ vm.runInContext(source,ctx,{filename:'Menu.js'});
+ return {ctx,calls,audits,items,menus};
+}
+
+test('all 62 commands are routed through declared static journal wrappers',()=>{
+ const f=fixture();
+ f.ctx.onOpen();
+ assert.equal(f.items.length,62);
+ const names=new Set();
+ for(const item of f.items){
+   assert.match(item.handler,/^mtsLogged_/);
+   assert.equal(typeof f.ctx[item.handler],'function',item.handler);
+   assert.equal(names.has(item.handler),false,'duplicate menu callback '+item.handler);
+   names.add(item.handler);
+ }
+ assert.ok(f.items.some(item=>item.handler==='mtsLogged_mtsTransferOwnerSelected'));
+ assert.ok(f.items.some(item=>item.handler==='mtsLogged_mtsBulkCreateSelected'));
+});
+
+test('meeting creation and owner transfer have independently filterable operation type and correlation ID',()=>{
+ const f=fixture();
+ assert.equal(f.ctx.mtsLogged_mtsBulkCreateSelected(),'created');
+ f.ctx.mtsLogged_mtsTransferOwnerSelected();
+ assert.deepEqual(f.calls.map(x=>x[0]),['create','transfer']);
+ assert.equal(f.audits.length,4);
+ assert.deepEqual(f.audits.map(x=>x[3]),[
+   'вызвана','обработчик вернулся','вызвана','обработчик вернулся']);
+ assert.equal(f.audits[0][1],f.audits[1][1]);
+ assert.notEqual(f.audits[1][1],f.audits[2][1]);
+ assert.equal(f.audits[0][5],'Создание ссылки');
+ assert.equal(f.audits[2][5],'Перенос владельца');
+ assert.ok(f.audits.every(x=>x[2]==='команда'));
+ assert.ok(f.audits.every(x=>x[8]==='меню МТС Линк'));
+ assert.match(f.audits[1][4],/не подтверждение/);
+});
+
+test('exceptions are journaled and rethrown; no false success status',()=>{
+ const f=fixture();
+ assert.throws(()=>f.ctx.mtsLogged_mtsDeleteAll(),/Delete rejected/);
+ assert.equal(f.audits.length,2);
+ assert.deepEqual(f.audits.map(x=>x[3]),['вызвана','исключение']);
+ assert.equal(f.audits[1][5],'Удаление');
+ assert.match(f.audits[1][4],/Delete rejected/);
+});
+
+test('read-only and setup commands are journaled without creating trigger side effects',()=>{
+ const f=fixture();
+ f.ctx.mtsLogged_mtsUnifiedStatusFromMenu();
+ f.ctx.mtsLogged_mtsAccountsRefreshFromMenu();
+ f.ctx.mtsLogged_mtsCycleOpenJournal();
+ assert.equal(f.audits.length,6);
+ assert.deepEqual(f.calls.map(x=>x[0]),['accounts','journal']);
+ assert.deepEqual(f.audits.filter(x=>x[3]==='вызвана').map(x=>x[5]),
+   ['Автоматизация','Настройки','Автоматизация']);
+});
+
+test('audit sheet failure does not prevent a user command',()=>{
+ const f=fixture();
+ f.ctx.mtsAuditWrite_=()=>{throw Error('Journal temporarily inaccessible');};
+ assert.equal(f.ctx.mtsLogged_mtsBulkCreateSelected(),'created');
+ assert.deepEqual(f.calls.filter(x=>x[0]==='create').length,1);
+});
