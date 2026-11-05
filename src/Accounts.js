@@ -114,6 +114,28 @@ function mtsAccountsCount_(meetings){
   }
   return counts;
 }
+/**
+ * After a confirmed permanent meeting, refresh ONLY its owner's count from
+ * the verified remote endless-session list. Never change the manual
+ * «Использовать» flag or account identity. No nested script lock: meeting
+ * creation already holds its own lock and the row is already committed.
+ */
+function mtsAccountsRefreshCreatedOwner_(room){
+  if(!room||room.id==null||!room.email)return false;
+  const {sh,rows}=mtsAccountsRead_();
+  const matches=rows.filter(r=>r.id===String(room.id)&&
+    r.email===mtsAccountsEmail_(room.email));
+  if(matches.length!==1)throw Error('МТС Аккаунты: созданная встреча принадлежит аккаунту, не найденному однозначно в реестре.');
+  const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
+  const actual=counts.get(String(room.id))||0;
+  const cell=sh.getRange(matches[0].row,5);
+  const prior=Number(cell.getDisplayValue());
+  // The MTS API can be eventually consistent; never replace a newer count
+  // with a lower figure until the explicit full registry refresh is used.
+  if(!Number.isFinite(prior)||actual>prior)cell.setValue(actual);
+  return true;
+}
+
 /** Explicit read-only API refresh + update to account registry only. */
 function mtsAccountsRefresh_(){
   const lock=LockService.getScriptLock();
