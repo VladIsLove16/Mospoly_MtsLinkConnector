@@ -85,7 +85,9 @@ function mtsRoomsRun_(maxCount) {
     const startRow = mtsRoomsSelectedRow_();
     mtsRoomsToken_();
     let map = mtsRoomsHeaderMap_(sh);
-    const missing = MTS_ROOMS.columns.filter(x => map[x].length === 0);
+    // Manager-email column is optional; still map it when present.
+    const missing = MTS_ROOMS.columns.filter(x =>
+      x!=='почта менеджеров преподавателя'&&map[x].length===0);
 
     if (missing.length) {
       const reply = ui.alert('Не найдены столбцы',
@@ -282,8 +284,8 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   if(typeof mtsPartnerPushLinkForRow_==='function'){
     try{
       if(!mtsPartnerPushLinkForRow_(sh,d.row))
-        console.warn('Ссылка не передана партнёру (строка '+d.row+
-          '): Excel доступен только для чтения или партнёр не указан.');
+        console.log('Строка '+d.row+
+          ': ссылка сохранена в основном листе; внешняя передача не предусмотрена или партнёр не указан.');
     }
     catch(e){console.warn('Встреча создана, но ссылка не передана партнёру (строка '+
       d.row+'): '+String(e.message||e)+'. Выполните проверку записей без ссылок.');}
