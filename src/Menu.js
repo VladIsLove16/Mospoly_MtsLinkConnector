@@ -61,7 +61,8 @@ function onOpen(){
       .addItem('Загрузить — весь лист', 'mtsLogged_mtsBulkUploadAll')
       .addItem('Проверить загрузку — выделенные (до 10)', 'mtsLogged_mtsBulkCheckYandexSelected')
       .addItem('Проверить загрузку — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckYandexAll')
-      .addItem('Повторить неудачную загрузку — одна запись', 'mtsLogged_mtsYdRetryFailedSelected'))
+      .addItem('Повторить неудачную загрузку — одна запись', 'mtsLogged_mtsYdRetryFailedSelected')
+      .addItem('Сверить архив после смены Диска (только чтение)', 'mtsLogged_mtsYdArchiveVerifyFromMenu'))
     .addSubMenu(ui.createMenu('Скачать или экспортировать')
       .addItem('Скачать MP4 на компьютер', 'mtsLogged_mtsRecDownloadToComputer')
       .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
@@ -119,7 +120,7 @@ function onOpen(){
  * Status "обработчик вернулся" does NOT claim that the user accepted a dialog
  * or that a nested handler which caught its own error changed anything.
  */
-function mtsMenuAuditRun_(operation,label,handler){
+function mtsMenuAuditRun_(operation,label,handler,quiet){
   const runId='menu-'+Utilities.getUuid();
   const audit=(status,message)=>{
     if(typeof mtsAuditWrite_!=='function')return;
@@ -128,10 +129,10 @@ function mtsMenuAuditRun_(operation,label,handler){
         message,operation,'','','меню МТС Линк');
     }catch(e){Logger.log('Ошибка журнала команды: '+String(e.message||e));}
   };
-  audit('вызвана','Команда «'+label+'» запущена.');
+  if(!quiet)audit('вызвана','Команда «'+label+'» запущена.');
   try{
     const result=handler();
-    audit('обработчик вернулся',
+    if(!quiet)audit('обработчик вернулся',
       'Команда «'+label+'»: обработчик завершился без исключения. '+
       'Это не подтверждение фактического изменения; действие могло быть отменено.');
     return result;
@@ -146,7 +147,7 @@ function mtsMenuAuditRun_(operation,label,handler){
 }
 
 function mtsLogged_mtsUnifiedStatusFromMenu(){
-  return mtsMenuAuditRun_("Автоматизация","Состояние расписаний",()=>mtsUnifiedStatusFromMenu());
+  return mtsMenuAuditRun_("Автоматизация","Состояние расписаний",()=>mtsUnifiedStatusFromMenu(),true);
 }
 function mtsLogged_mtsUnifiedSetupFromMenu(){
   return mtsMenuAuditRun_("Автоматизация","Настроить / включить автоматизацию",()=>mtsUnifiedSetupFromMenu());
@@ -161,7 +162,7 @@ function mtsLogged_mtsCycleShowStatus(){
   return mtsMenuAuditRun_("Автоматизация","Статус полного цикла",()=>mtsCycleShowStatus());
 }
 function mtsLogged_mtsCycleOpenJournal(){
-  return mtsMenuAuditRun_("Автоматизация","Открыть журнал обработки",()=>mtsCycleOpenJournal());
+  return mtsMenuAuditRun_("Автоматизация","Открыть журнал обработки",()=>mtsCycleOpenJournal(),true);
 }
 function mtsLogged_mtsCyclePause(){
   return mtsMenuAuditRun_("Автоматизация","Приостановить продолжения",()=>mtsCyclePause());
@@ -314,7 +315,7 @@ function mtsLogged_mtsPartnerSetupFromMenu(){
   return mtsMenuAuditRun_("Настройки","Настроить список партнёров",()=>mtsPartnerSetupFromMenu());
 }
 function mtsLogged_mtsVersionFromMenu(){
-  return mtsMenuAuditRun_("Диагностика","Версия программы",()=>mtsVersionFromMenu());
+  return mtsMenuAuditRun_("Диагностика","Версия программы",()=>mtsVersionFromMenu(),true);
 }
 function mtsLogged_mtsHealthCheckFromMenu(){
   return mtsMenuAuditRun_("Диагностика","Проверить конфигурацию",()=>mtsHealthCheckFromMenu());
@@ -330,4 +331,10 @@ function mtsLogged_mtsRoomsCheckCapacity(){
 }
 function mtsLogged_mtsRoomsPreviewSelected(){
   return mtsMenuAuditRun_("Диагностика","Показать данные текущей строки",()=>mtsRoomsPreviewSelected());
+}
+
+function mtsLogged_mtsYdArchiveVerifyFromMenu(){
+  return mtsMenuAuditRun_("Яндекс Диск",
+    "Сверить архив после смены Диска (только чтение)",
+    ()=>mtsYdArchiveVerifyFromMenu());
 }
