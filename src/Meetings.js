@@ -117,11 +117,11 @@ function mtsRoomsRun_(maxCount) {
       return;
     }
     const incomplete = selected.filter(d =>
-      !d.description || !d.teacherEmails.length || !d.managerEmails.length);
+      !d.description || !d.teacherEmails.length);
     if (incomplete.length) {
       const reply = ui.alert('Не хватает данных в строках',
         'Строки: ' + incomplete.map(d => d.row).join(', ') + '.\n' +
-        'У некоторых нет преподавателя, почты преподавателя или почты менеджеров.\n' +
+        'У некоторых нет преподавателя или почты преподавателя.\n' +
         'Продолжить и добавить администраторами только имеющиеся email?',
         ui.ButtonSet.YES_NO);
       if (reply !== ui.Button.YES) return;
