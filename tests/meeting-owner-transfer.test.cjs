@@ -53,7 +53,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
     {row:5,email:'room271@example.org',id:'271',use:true,
       raw:['','room271@example.org','271','Да']}
   ];
-  const calls=[],dialogs=[];
+  const calls=[],dialogs=[],audit=[];
   const partnerWriter={fails:partnerWriteFails};
   const historyRows=[];
   if(legacyHistory){
@@ -105,6 +105,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
         insertSheet:n=>{assert.equal(n,'МТС История ссылок');return history;}})},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     Utilities:{sleep:()=>{}},
+    mtsAuditWrite_:(...args)=>{audit.push(args);return true;},
     MTS_ROOMS:{standardLimit:10,firstRoom:270,lastRoom:350},
     mtsMeetingMaster_:()=>sheet,
     mtsRoomsHeaderMap_:()=>({'ссылка':[2],'аккаунт':[3]}),
@@ -164,7 +165,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
     }
   });
   vm.runInContext(source,ctx);
-  return {ctx,calls,rows,data,registry,dialogs,historyRows,partnerWriter};
+  return {ctx,calls,rows,data,registry,dialogs,historyRows,partnerWriter,audit};
 }
 
 test('planning is read-only and chooses lowest numbered free room',()=>{
@@ -453,4 +454,35 @@ test('unknown former owner or conflicting binding never triggers a move',()=>{
     assert.equal(plan.candidates.length,1);
     assert.equal(f.calls.some(x=>x.type==='api'),false);
   }
+});
+
+test('confirmed owner moves mirror status and link-change result into shared journal',()=>{
+  const f=fixture({count:2,brokenLink:true});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.moved,2);
+  assert.equal(f.historyRows.length,3,'technical history retained');
+  assert.equal(f.audit.length,2,'one row-level journal event per confirmed move');
+  assert.deepEqual(f.audit.map(x=>x[2]),['перенос владельца','перенос владельца']);
+  assert.deepEqual(f.audit.map(x=>x[3]),['готово','готово']);
+  assert.ok(f.audit.every(x=>x[5]==='Перенос владельца'));
+  assert.match(f.audit[0][4],/Строка 2.*ссылка изменилась: Да/);
+  assert.equal(f.audit[0][8],'МТС История ссылок');
+});
+test('failed owner move gets explicit journal reason even when history entry was never created',()=>{
+  const f=fixture({count:1,apiFailureEvent:200});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.moved,0);
+  assert.equal(f.historyRows.length,0,'failed API transfer is not a confirmed history entry');
+  assert.equal(f.audit.length,1);
+  assert.equal(f.audit[0][3],'ошибка');
+  assert.match(f.audit[0][4],/API временно недоступен/);
+});
+test('partner link delivery failure remains repairable in history and has a single journal event',()=>{
+  const f=fixture({count:1,brokenLink:true,partnerWriteFails:true});
+  const result=f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'selected'}));
+  assert.equal(result.moved,0);
+  assert.equal(f.historyRows[1][9],'Требуется исправление');
+  assert.equal(f.audit.length,1,'no duplicate logging from nested transfer layers');
+  assert.equal(f.audit[0][3],'ошибка');
+  assert.match(f.audit[0][4],/Нет прав записи в Excel/);
 });
