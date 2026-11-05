@@ -487,8 +487,13 @@ function mtsPartnerDeliver_(scope){
   let sent=0,skipped=0,errors=[];
   const batch=candidates.slice(0,20);
   try{
+    const refs=mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet());
     for(const row of batch){
       try{
+        const partnerName=sh.getRange(row,h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
+          .getDisplayValue().trim();
+        const ref=refs.find(x=>mtsPartnerNorm_(x.partnerName)===mtsPartnerNorm_(partnerName));
+        if(ref&&!ref.tableId){skipped++;continue;} // No delivery target by design.
         const cell=sh.getRange(row,h['ссылка']);
         const state=mtsRoomsReadState_(cell);
         if(!state||!state.eventId||!state.sessionId||
