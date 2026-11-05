@@ -141,3 +141,26 @@ test('10-minute poll reuses the same readable ID for its summary and recording e
   assert.equal(reports[0].operation,'Проверка 10 мин');
   assert.equal(reports[0].status,'выполнено');
 });
+
+test('confirmed failed Yandex upload wakes the poll only when retry is due',()=>{
+  const f=fixture({active:false,autoUpload:true});
+  f.rows[0]=['completed','91','disk:/Private/item.mp4','Ошибка загрузки',
+    'Операция завершилась с ошибкой','','15','100'];
+  f.ctx.mtsYdRetryReady_=()=>false;
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.deepEqual(f.calls,[],'no MTS record discovery during idle');
+  f.ctx.mtsYdRetryReady_=c=>{
+    assert.equal(c.get('Яндекс: статус'),'Ошибка загрузки');
+    return true;
+  };
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().mode,'poll');
+  assert.deepEqual(f.calls,['index','check','convert','upload','uploadCheck']);
+  assert.equal(f.calls.includes('discover'),false);
+});
+test('morning and afternoon discovery run independently of idle conversion queue',()=>{
+  const f=fixture({active:false,autoUpload:true});
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.ctx.mtsRecordingScheduleMorning().mode,'discover');
+  assert.equal(f.ctx.mtsRecordingScheduleAfternoon().mode,'discover');
+  assert.equal(f.calls.filter(x=>x==='discover').length,2);
+});
