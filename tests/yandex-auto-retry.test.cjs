@@ -56,7 +56,7 @@ test('confirmed failure schedules one durable delayed attempt, never duplicate s
   assert.equal(f.ctx.mtsYdRetryReady_(f.c),false);
   assert.equal(f.ctx.mtsYdRetryFailed_(f.c),false);
   assert.equal(f.audit.length,1);
-  assert.match(f.audit[0][3],/10/);
+  assert.match(f.audit[0][3],/Попытка 1 из 3 не раньше/);
 });
 
 test('due retry revalidates failed operation and absence of file before a new send',()=>{
