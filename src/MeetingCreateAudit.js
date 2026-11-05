@@ -8,7 +8,7 @@ function mtsMeetingCreateMissing_(d){
   if(!d||!d.title)missing.push('дисциплина');
   if(!d||!d.description)missing.push('преподаватель');
   if(!d||!d.teacherEmails||!d.teacherEmails.length)missing.push('почта преподавателя');
-  if(!d||!d.managerEmails||!d.managerEmails.length)missing.push('почта менеджеров преподавателя');
+  // Manager invitations are optional; a teacher remains mandatory.
   return missing;
 }
 function mtsMeetingCreateAudit_(sh,row,status,reason,operation,runId){
