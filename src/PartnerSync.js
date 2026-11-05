@@ -33,6 +33,19 @@ function mtsPartnerHeader_(sh){
   });return h;
 }
 function mtsPartnerGet_(r,h,k){const c=h[mtsPartnerNorm_(k)];return c?String(r.values[c-1]||'').trim():'';}
+/** Shared journal mirror. Never put foreign backup content or access tokens here. */
+function mtsPartnerJournal_(operation,status,partner,row,detail){
+  if(typeof mtsAuditWrite_!=='function')return false;
+  try{
+    return mtsAuditWrite_(new Date(),'','партнёры',status,
+      (row>=2?'Строка '+row+'; ':'')+
+      (partner?'партнёр '+partner+'; ':'')+String(detail||'').slice(0,360),
+      operation,'','',partner||'партнёры');
+  }catch(e){
+    Logger.log('Не удалось записать событие партнёра в общий журнал: '+String(e.message||e));
+    return false;
+  }
+}
 function mtsPartnerKey_(r,h){
   const name=mtsPartnerNorm_(mtsPartnerGet_(r,h,'преподаватель'));
   const subject=mtsPartnerNorm_(mtsPartnerGet_(r,h,'дисциплина'));
@@ -396,12 +409,16 @@ function mtsPartnerPushLinkForRow_(sh,row){
   if(partner.readOnly){
     mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,p.row,
       partner.columnMap['ссылка'],old,link);
+    mtsPartnerJournal_('Передача ссылки','готово',name,row,
+      'Ссылка передана партнёру в Excel, строка '+p.row);
     return true;
   }
   if(!old)cell.setValue(link);
   if(mtsPartnerLink_(cell.getDisplayValue())!==canonical)
     throw Error('Не удалось подтвердить ссылку в таблице партнёра.');
   mtsPartnerCopyNote_(sh.getRange(row,h['ссылка']),cell);
+  mtsPartnerJournal_('Передача ссылки','готово',name,row,
+    'Ссылка и примечание подтверждены в таблице партнёра, строка '+p.row);
   return true;
 }
 /** Replace a partner link after MTS confirms the SAME session's URL changed.
@@ -443,6 +460,8 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   if(source.readOnly){
     const done=mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,p.row,
       source.columnMap['ссылка'],mtsPartnerGet_(p,ph,'ссылка'),newLink);
+    if(done.updated)mtsPartnerJournal_('Изменение ссылки','готово',name,row,
+      'Ссылка обновлена в Excel, строка '+p.row);
     return {updated:done.updated,backup:done.backup};
   }
   const cell=source.sh.getRange(p.row,source.columnMap['ссылка']);
@@ -453,6 +472,8 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   if(cell.getDisplayValue().trim()!==newRaw)
     throw Error('Не удалось подтвердить новую ссылку партнёра.');
   mtsPartnerCopyNote_(sh.getRange(row,h['ссылка']),cell);
+  mtsPartnerJournal_('Изменение ссылки','готово',name,row,
+    'Новая ссылка подтверждена у партнёра, строка '+p.row);
   return {updated:true};
 }
 /** Retry link and note delivery without creating or changing MTS meetings. */
@@ -509,6 +530,9 @@ function mtsPartnerDeliver_(scope){
       else props.deleteProperty(cursorKey);
     }
   }finally{lock.releaseLock();}
+  mtsPartnerJournal_('Передача ссылок',errors.length?'предупреждение':'готово','',0,
+    'Передано '+sent+'; пропущено '+skipped+'; ошибок '+errors.length+
+    (errors.length?'; '+errors.slice(0,3).join('; '):''));
   ui.alert('Передано/подтверждено ссылок: '+sent+'\nПропущено: '+skipped+
     '\nПредупреждений: '+errors.length+'\n'+errors.slice(0,12).join('\n')+
     (candidates.length>20?'\nОстались строки: повторите команду для продолжения.':''));
@@ -688,6 +712,9 @@ function mtsPartnerRun_(opts){
       if(plan.next!=null)p.setProperty(plan.cursorKey,String(plan.next));
       else p.deleteProperty(plan.cursorKey);
     }
+    mtsPartnerJournal_('Синхронизация партнёров','готово','',0,
+      'Проверено '+report.scanned+'; синхронизировано ячеек '+report.applied+
+      '; конфликтов '+report.conflicts.length+'; предупреждений '+report.warnings.length);
     return report;
   }finally{lock.releaseLock();}
 }
