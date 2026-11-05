@@ -465,3 +465,30 @@ test('mapped Google Sheets columns inherit vertically merged source teacher only
   assert.equal(plan.candidates.length,2);
   assert.equal(plan.candidates[1].fields['преподаватель'],'Сидоров');
 });
+
+test('partner without spreadsheet URL is valid master-only and imports no foreign rows',()=>{
+  const f=fixture();
+  f.registry.rows[1][0]='';
+  f.registry.rows[1][1]='';
+  const entries=f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet());
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].partnerName,'Партнёр А');
+  assert.equal(entries[0].sourceType,'none');
+  assert.equal(entries[0].tableId,'');
+  const plan=f.c.mtsPartnerImportPlan_({partnerId:'partner-id-1'});
+  assert.equal(plan.diagnostics.sourcesRead,0);
+  assert.equal(plan.diagnostics.sourcesSkipped,1);
+  assert.equal(plan.diagnostics.sourceFailures,0);
+  assert.equal(plan.diagnostics.existingMasterRows,1);
+  assert.equal(plan.candidates.length,0);
+  const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(preview.conflicts.length,0);
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),false);
+});
+
+test('a URL with no sheet name remains an explicit registry error',()=>{
+  const f=fixture();
+  f.registry.rows[1][1]='';
+  assert.throws(()=>f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()),
+    /при указании таблицы — название листа/);
+});
