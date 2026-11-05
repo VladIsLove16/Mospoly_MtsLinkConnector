@@ -19,7 +19,7 @@ function mtsPartnerImportPlan_(opts){
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
   const diagnostics={sourcesRead:0,sourceFailures:0,sourceRows:0,
     rowsWithData:0,missingColumns:0,existingMasterRows:0,mergedValuesExpanded:0,
-    skippedIncomplete:0};
+    skippedIncomplete:0,sourcesSkipped:0};
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
@@ -43,6 +43,10 @@ function mtsPartnerImportPlan_(opts){
       mtsPartnerNorm_(ref.partnerName)).length;
   }
   for(const ref of entries){
+    if(!ref.tableId){
+      diagnostics.sourcesSkipped++;
+      continue; // No external source: create meetings from existing master rows.
+    }
     let source;
     try{source=mtsPartnerSource_(ref);}
     catch(e){diagnostics.sourceFailures++;
