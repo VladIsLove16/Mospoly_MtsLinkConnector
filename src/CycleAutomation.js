@@ -196,7 +196,7 @@ function mtsCyclePreflight_(){
   const sh=mtsAutoMaster_();
   const map=mtsRoomsHeaderMap_(sh);
   const required=['дисциплина','преподаватель','почта преподавателя',
-    'почта менеджеров преподавателя','ссылка','дата создания','аккаунт'];
+    'ссылка','дата создания','аккаунт'];
   for(const col of required)if(!map[col]||!map[col].length)
     throw Error('Основной лист: отсутствует столбец «'+col+'».');
   // Do not modify partner sheets until the allowed meeting owners are verified.
