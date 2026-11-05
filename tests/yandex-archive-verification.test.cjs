@@ -99,7 +99,7 @@ test('read-only archive scan verifies exact original MP4 size and never edits re
 test('missing file, wrong size, unrelated folder and incomplete status are not successes',()=>{
   const f=fixture([
     item(1),item(2),item(3),item(4),item(5,'Ошибка загрузки'),
-    item(6,'Загружено','','Яндекс: размер, байт')
+    item(6,'Загружено','',{'Яндекс: размер, байт':''})
   ]);
   f.files.delete('disk:/MTS-Link-Recordings/file_1.mp4');
   f.files.set('disk:/MTS-Link-Recordings/file_2.mp4',{type:'file',size:123});
