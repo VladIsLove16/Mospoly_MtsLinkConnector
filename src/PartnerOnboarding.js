@@ -66,7 +66,7 @@ function mtsPartnerOnboardAudit_(job,stage,status,note){
 function mtsPartnerOnboardValidateImport_(plan){
   const d=plan.diagnostics;
   if(!d)return; // Compatibility with existing test stubs.
-  if(d.sourceFailures||d.missingColumns||!d.sourcesRead)
+  if(d.sourceFailures||d.missingColumns||(!d.sourcesRead&&!d.sourcesSkipped))
     throw Error('Невозможно продолжить импорт: источники прочитаны '+d.sourcesRead+
       ', ошибки чтения '+d.sourceFailures+', отсутствуют обязательные столбцы '+
       d.missingColumns+'. '+plan.warnings.slice(0,3).join('; '));
@@ -79,7 +79,7 @@ function mtsPartnerOnboardIssue_(state,message){
 function mtsPartnerOnboardCreateBatch_(name,startRow){
   const sh=mtsMeetingMaster_(),map=mtsRoomsHeaderMap_(sh);
   for(const col of ['дисциплина','преподаватель','почта преподавателя',
-    'почта менеджеров преподавателя',...MTS_ROOMS.outputColumns])
+    ...MTS_ROOMS.outputColumns])
     if(!map[col]||!map[col].length)throw Error('Основной лист: отсутствует столбец «'+col+'».');
   const h=mtsPartnerHeader_(sh),partnerColumn=h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)];
   if(!partnerColumn)throw Error('На основном листе отсутствует «Партнёр».');
@@ -97,12 +97,11 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
       found++;
       const d=mtsRoomsRow_(sh,row,map);
       if(d.link){withLinks++;row++;continue;}
-      if(!d.title||!d.description||!d.teacherEmails.length||!d.managerEmails.length){
+      if(!d.title||!d.description||!d.teacherEmails.length){
         issues.push('Строка '+row+': невозможно создать встречу, отсутствует '+[
           !d.title?'дисциплина':null,
           !d.description?'преподаватель':null,
-          !d.teacherEmails.length?'почта преподавателя':null,
-          !d.managerEmails.length?'почта менеджеров':null
+          !d.teacherEmails.length?'почта преподавателя':null
         ].filter(Boolean).join(', ')+'.');
         row++;continue;
       }
@@ -188,6 +187,7 @@ function mtsPartnerOnboardContinue(){
       mtsPartnerOnboardValidateImport_(plan);
       const d=plan.diagnostics||{};
       job.sourceDiagnostics=d;
+      job.sourceAvailable=!d.sourcesSkipped;
       for(const warning of plan.warnings.slice(0,20)){
         mtsPartnerOnboardIssue_(job,warning);
         mtsPartnerOnboardAudit_(job,'импорт','предупреждение',warning);
@@ -210,7 +210,8 @@ function mtsPartnerOnboardContinue(){
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
       }else{
         job.phase='create';
-        detail='Импорт завершён: новых строк 0; строк источника '+(d.sourceRows??'?')+
+        detail=(job.sourceAvailable?'Импорт завершён: новых строк 0; ':'Нет внешней таблицы: импорт пропущен; ')+
+          'строк источника '+(d.sourceRows??'?')+
           '; с данными '+(d.rowsWithData??'?')+
           '; восстановлено значений объединённых ячеек '+(d.mergedValuesExpanded??'?')+
           '; пропущено неполных '+(d.skippedIncomplete??'?')+
@@ -227,8 +228,12 @@ function mtsPartnerOnboardContinue(){
         mtsPartnerOnboardIssue_(job,x);
         mtsPartnerOnboardAudit_(job,'создание встреч','пропущено',x);
       });
-      if(result.done)job.phase='deliver';
+      if(result.done)job.phase=job.sourceAvailable===false?'done':'deliver';
     }else if(job.phase==='deliver'){
+      if(job.sourceAvailable===false){
+        job.phase='done';
+        detail='Передача во внешнюю таблицу пропущена: ссылка на таблицу партнёра не указана.';
+      }else{
       const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
       detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
@@ -238,6 +243,7 @@ function mtsPartnerOnboardContinue(){
         mtsPartnerOnboardAudit_(job,'передача ссылок','предупреждение',x);
       });
       if(result.done)job.phase='done';
+      }
     }
     job.status=job.phase==='done'
       ?(job.issues&&job.issues.length?'complete_with_warnings':'complete'):'pending';
@@ -277,9 +283,11 @@ function mtsPartnerOnboardFromMenu(){
     const continuing=prior&&prior.partnerId===ref.partnerId&&prior.phase!=='done';
     if(ui.alert('Обработать партнёра: '+ref.partnerName,
       (continuing?'Продолжить существующее подключение?':'Начать подключение?')+
-      '\n1. Импорт новых строк (порциями по 120).'+
+      (ref.tableId?'\n1. Импорт новых строк (порциями по 120).':
+        '\n1. Без внешней таблицы: работаем со строками основного листа.')+
       '\n2. Создание постоянных встреч (до 4 за проход, с автопродолжением).'+
-      '\n3. Проверка/повтор передачи ссылок.'+
+      (ref.tableId?'\n3. Проверка/повтор передачи ссылок.':
+        '\n3. Передача во внешнюю таблицу не требуется.')+
       '\nНовых строк сейчас: '+plan.candidates.length+
       (plan.remaining?'; далее: '+plan.remaining:'')+
       '; строк источника: '+(plan.diagnostics?.sourceRows??'?')+
@@ -291,7 +299,8 @@ function mtsPartnerOnboardFromMenu(){
     const job=continuing?prior:{
       id:'partner-'+Utilities.getUuid(),partnerId:ref.partnerId,partnerName:ref.partnerName,phase:'import',
       status:'pending',imported:0,created:0,verified:0,
-      createRow:2,deliverRow:2,issues:[],startedAt:new Date().toISOString()
+      createRow:2,deliverRow:2,sourceAvailable:!!ref.tableId,
+      issues:[],startedAt:new Date().toISOString()
     };
     job.status='pending';delete job.lastError;
     mtsPartnerOnboardSave_(job);
