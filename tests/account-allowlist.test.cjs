@@ -22,6 +22,8 @@ function fixture({rows=[['Тестовый организатор','','','Да',
   const sheet={
     getLastRow:()=>currentRows.length+1,getLastColumn:()=>5,getMaxColumns:()=>26,
     getRange:(row,col,n=1,m=1)=>({
+      getDisplayValue:()=>String((row===1?headings:currentRows[row-2]||[])[col-1]??''),
+      setValue:value=>{currentRows[row-2][col-1]=String(value);},
       getDisplayValues:()=>Array.from({length:n},(_,i)=>{
         const values=row+i===1?headings:currentRows[row+i-2]||['','','','',''];
         return Array.from({length:m},(_,j)=>String(values[col+j-1]??''));
@@ -177,4 +179,30 @@ test('production may auto-add first free room only when current authorized accou
   assert.throws(()=>test.ctx.mtsRoomsChooseOwner_(protectedSnapshot,
     {row:2,account:''},null),/нет свободного разрешённого аккаунта/);
   assert.equal(test.rows().length,1);
+});
+
+test('creating a confirmed meeting updates only its owner usage in MTS Accounts',()=>{
+  const f=fixture({
+    rows:[['Комната 270','room270@example.org','1','Да','0'],
+          ['Комната 271','room271@example.org','2','Нет','1']],
+    meetings:[{createdByUser:{id:1}},{createdByUser:{id:1}},
+      {createdByUser:{id:2}}]
+  });
+  const ok=f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'});
+  assert.equal(ok,true);
+  assert.equal(f.rows()[0][4],'2');
+  assert.equal(f.rows()[0][3],'Да');
+  assert.equal(f.rows()[1][4],'1');
+  assert.equal(f.rows()[1][3],'Нет');
+  assert.equal(f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'}),true);
+  assert.equal(f.rows()[0][4],'2','idempotent authoritative count');
+});
+test('count refresh never assigns an unverified account or lowers existing newer usage',()=>{
+  const f=fixture({rows:[['Комната 270','room270@example.org','1','Да','5']],
+    meetings:[{createdByUser:{id:1}}]});
+  assert.throws(()=>f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'different@example.org'}),
+    /не найденному однозначно/);
+  assert.equal(f.rows()[0][4],'5');
+  f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'});
+  assert.equal(f.rows()[0][4],'5','eventual API lag must not reduce displayed count');
 });
