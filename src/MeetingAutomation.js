@@ -17,7 +17,7 @@ function mtsAutoCreateMeetingsBatch_(){
       mtsMeetingCreateAudit_(sh,row,status,reason,'Полный цикл / автоматическое создание');
   };
   const sh=mtsAutoMaster_(),map=mtsRoomsHeaderMap_(sh);
-  const required=['дисциплина','преподаватель','почта преподавателя','почта менеджеров преподавателя',
+  const required=['дисциплина','преподаватель','почта преподавателя',
     'ссылка','дата создания','аккаунт'];
   for(const col of required)if(!map[col].length)throw Error('Нужен столбец '+col+' в основной таблице.');
   const count=Math.max(0,sh.getLastRow()-1);
@@ -72,11 +72,10 @@ function mtsAutoCreateMeetingsBatch_(){
         audit(sh,row,'пропущено',reason);
         skipped++;continue;
       }
-      if(!d.description||!d.teacherEmails.length||!d.managerEmails.length){
+      if(!d.description||!d.teacherEmails.length){
         const reason='отсутствует '+[
           !d.description?'ФИО преподавателя':null,
-          !d.teacherEmails.length?'почта преподавателя':null,
-          !d.managerEmails.length?'почта менеджеров':null
+          !d.teacherEmails.length?'почта преподавателя':null
         ].filter(Boolean).join(', ')+'; встреча не создана.';
         warnings.push('Строка '+row+': '+reason);
         audit(sh,row,'пропущено',reason);
