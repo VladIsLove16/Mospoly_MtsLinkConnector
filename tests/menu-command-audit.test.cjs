@@ -24,6 +24,8 @@ function fixture(){
   mtsTransferOwnerSelected:()=>{calls.push(['transfer']);return undefined;},
   mtsAccountsRefreshFromMenu:()=>{calls.push(['accounts']);return {updated:3};},
   mtsCycleOpenJournal:()=>{calls.push(['journal']);},
+  mtsVersionFromMenu:()=>{calls.push(['version']);},
+  mtsYdArchiveVerifyFromMenu:()=>{calls.push(['archive']);},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
   mtsUnifiedStatusFromMenu:()=>undefined
  });
@@ -31,10 +33,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 62 commands are routed through declared static journal wrappers',()=>{
+test('all 63 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,62);
+ assert.equal(f.items.length,63);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -72,15 +74,27 @@ test('exceptions are journaled and rethrown; no false success status',()=>{
  assert.match(f.audits[1][4],/Delete rejected/);
 });
 
-test('read-only and setup commands are journaled without creating trigger side effects',()=>{
+test('successful informational views stay out of the journal while real operations remain auditable',()=>{
  const f=fixture();
  f.ctx.mtsLogged_mtsUnifiedStatusFromMenu();
- f.ctx.mtsLogged_mtsAccountsRefreshFromMenu();
+ f.ctx.mtsLogged_mtsVersionFromMenu();
  f.ctx.mtsLogged_mtsCycleOpenJournal();
- assert.equal(f.audits.length,6);
- assert.deepEqual(f.calls.map(x=>x[0]),['accounts','journal']);
+ assert.equal(f.audits.length,0,'reading version, status or journal must be quiet');
+ f.ctx.mtsLogged_mtsAccountsRefreshFromMenu();
+ f.ctx.mtsLogged_mtsYdArchiveVerifyFromMenu();
+ assert.equal(f.audits.length,4,'account update and archive check remain logged');
+ assert.deepEqual(f.calls.map(x=>x[0]),['version','journal','accounts','archive']);
  assert.deepEqual(f.audits.filter(x=>x[3]==='вызвана').map(x=>x[5]),
-   ['Автоматизация','Настройки','Автоматизация']);
+   ['Настройки','Яндекс Диск']);
+});
+
+test('informational view exception is recorded even though successful view is quiet',()=>{
+ const f=fixture();
+ f.ctx.mtsVersionFromMenu=()=>{throw Error('No version metadata');};
+ assert.throws(()=>f.ctx.mtsLogged_mtsVersionFromMenu(),/No version metadata/);
+ assert.equal(f.audits.length,1);
+ assert.equal(f.audits[0][3],'исключение');
+ assert.equal(f.audits[0][5],'Диагностика');
 });
 
 test('audit sheet failure does not prevent a user command',()=>{
