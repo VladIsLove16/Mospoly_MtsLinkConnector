@@ -132,5 +132,5 @@ test('menu action uses confirmation and does not call external recording or disk
 });
 test('command is available from recordings menu',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../src/Menu.js'),'utf8');
-  assert.match(source,/Настроить лист «МТС Записи» \(порядок и видимость\)', 'mtsRecLayoutSetupFromMenu'/);
+  assert.match(source,/Настроить лист «МТС Записи» \(порядок и видимость\)', 'mtsLogged_mtsRecLayoutSetupFromMenu'/);
 });
