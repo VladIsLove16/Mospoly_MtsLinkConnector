@@ -138,6 +138,7 @@ function mtsYdRetryFailedSelected() {
         SpreadsheetApp.getUi().alert('Файл уже существует на Диске, повтор не нужен.');
         return;
       }
+      if(typeof mtsYdRetryClear_==='function')mtsYdRetryClear_(c);
       c.set('Яндекс: операция', '');
       c.set('Яндекс: ошибка', '');
       c.set('Яндекс: статус', '');
@@ -469,6 +470,13 @@ function mtsYdCheck_(c) {
         note=previousError;
       c.set('Яндекс: статус', 'Ошибка загрузки');
       c.set('Яндекс: ошибка', note.slice(0,400));
+      // Persist a bounded future retry only for a server-confirmed failure.
+      // Broken retry metadata must never erase the observed Yandex failure.
+      if(typeof mtsYdRetryFailed_==='function'){
+        try{mtsYdRetryFailed_(c);}
+        catch(e){Logger.log('Не удалось запланировать безопасный повтор Яндекса: '+
+          mtsYdSafeFailureText_(e.message||e));}
+      }
       if(typeof mtsRecordingAuditEvent_==='function'&&
           (previousStatus!=='Ошибка загрузки'||
            (failure.hasDetails&&previousError==='Операция Яндекс Диска завершилась с ошибкой.')))
@@ -503,6 +511,10 @@ function mtsYdConfirmFile_(c, resource) {
   c.set('Яндекс: статус', 'Загружено');
   c.set('Яндекс: открыть файл', mtsYdPrivateLink_(c.get('Яндекс: путь')));
   c.set('Яндекс: ошибка', '');
+  if(typeof mtsYdRetryClear_==='function'){
+    try{mtsYdRetryClear_(c);}
+    catch(e){Logger.log('Не удалось очистить состояние повторов Яндекса: '+String(e.message||e));}
+  }
   if(!wasUploaded&&typeof mtsRecordingAuditEvent_==='function')
     mtsRecordingAuditEvent_('Загрузка Яндекс',c,'подтверждено',
       'Файл найден на Яндекс Диске, размер проверен');
