@@ -151,3 +151,38 @@ test('retry is forbidden when no verified failed operation, conversion or path e
     f.c.set(name,before);
   }
 });
+
+test('wrong-sized file at target path blocks all future automatic retries',()=>{
+  const f=fixture();
+  f.setFile({type:'file',size:999});
+  f.ctx.mtsYdConfirmFile_=()=>{throw Error('Несовпадение размера MP4');};
+  assert.throws(()=>f.ctx.mtsYdRetryAutomatically_(f.c),/Несовпадение размера/);
+  assert.equal(f.posts.length,0,'never overwrite a conflicting file');
+  assert.equal(f.ctx.mtsYdRetryReady_(f.c),false);
+  const state=JSON.parse(f.properties.get(f.retryKey));
+  assert.equal(state.retries,3,'permanently stop unattended retries');
+  assert.equal(f.audit.at(-1)[2],'требует проверки');
+});
+
+test('automatic upload worker processes due retry without restarting conversion or discovery',()=>{
+  const f=fixture();
+  const submissions=[];
+  const sh={};
+  const c=f.c;
+  const globals={
+    mtsRecSheet_:()=>sh,mtsYdEnsureColumns_:()=>{},
+    mtsAutoRecordRows_:()=>[c],
+    mtsYdRetryReady_:()=>true,
+    mtsYdRetryAutomatically_:()=>{submissions.push('retry');return {submitted:true};},
+    mtsYdSubmit_:()=>{throw Error('fresh upload must not be used on retry');},
+    mtsRecordingAuditEvent_:()=>{}
+  };
+  const ctx=vm.createContext(globals);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'),'utf8'),ctx);
+  // Rebind VM-scoped helper used by the worker (defined by the module).
+  ctx.mtsAutoRecordRows_=()=>[c];
+  const result=ctx.mtsAutoUpload_({deadline:Date.now()+60000});
+  assert.equal(result.retried,1);
+  assert.equal(result.uploaded,1);
+  assert.deepEqual(submissions,['retry']);
+});
