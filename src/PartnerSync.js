@@ -117,8 +117,8 @@ function mtsPartnerEntries_(book) {
     const active=mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да');
     if(!url&&!sheetName&&!partnerName&&!partnerId)continue;
     if(['нет','false','0','отключен'].includes(active))continue;
-    if(!url||!sheetName||!partnerId||!partnerName)
-      throw Error('Строка '+r.row+' «МТС Партнёры»: нужны ссылка на таблицу, лист, ID и имя партнёра.');
+    if(!partnerId||!partnerName||(url&&!sheetName))
+      throw Error('Строка '+r.row+' «МТС Партнёры»: нужны ID и имя партнёра, а при указании таблицы — название листа.');
     const normalized=mtsPartnerNorm_(partnerName);
     if(usedIds.has(partnerId)||usedNames.has(normalized))
       throw Error('Повтор ID или названия партнёра в «МТС Партнёры»: '+partnerName);
@@ -132,7 +132,7 @@ function mtsPartnerEntries_(book) {
       if(sourceColumn)mapping[key]=sourceColumn;
     }
     entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName,
-      sourceType,mapping});
+      sourceType:url?sourceType:'none',mapping});
   }
   return entries;
 }
@@ -185,6 +185,7 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
 }
 /** Common read adapter: Excel matrix is read-only; link writes use a separate writer. */
 function mtsPartnerSource_(ref){
+  if(!ref.tableId)throw Error('У партнёра «'+ref.partnerName+'» не указана внешняя таблица.');
   if(ref.sourceType==='xlsm'){
     if(Object.keys(ref.mapping||{}).length){
       const grid=mtsPartnerXlsmMatrixRows_(ref.tableId,ref.sheetName);
@@ -248,7 +249,8 @@ function mtsPartnerSetup_(){
   registry.getRange(2,idCol,Math.max(1,registry.getMaxRows()-1),1).setNumberFormat('@');
   let assigned=0,missingNames=0;
   for(const r of mtsPartnerRows_(registry,rh)){
-    if(!mtsPartnerGet_(r,rh,'таблица')&&!mtsPartnerGet_(r,rh,'лист'))continue;
+    if(!mtsPartnerGet_(r,rh,'таблица')&&!mtsPartnerGet_(r,rh,'лист')&&
+       !mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName))continue;
     if(!mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerId)){
       let id='';
       for(let i=0;i<3;i++){
@@ -288,6 +290,7 @@ function mtsPartnerCheckUnlinked_(){
     throw Error('Сначала выполните «Настроить список партнёров».');
   const master=mtsPartnerRows_(main,mh),missing=[],present=[],ready=[],issues=[];
   for(const ref of mtsPartnerEntries_(book)){
+    if(!ref.tableId)continue; // No foreign workbook to inspect.
     try{
       const source=mtsPartnerSource_(ref),h=source.h;
       issues.push(...source.warnings);
@@ -367,6 +370,7 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const ref=mtsPartnerEntries_(book).find(r=>
     mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(name));
   if(!ref)throw Error('Партнёр '+name+' не найден или отключён в реестре.');
+  if(!ref.tableId)return false; // Meeting link remains in our master workbook.
   const partner=mtsPartnerSource_(ref),ph=partner.h;
   if(!ph['ссылка']||!partner.columnMap['ссылка'])
     throw Error('У партнёра не настроен доступный столбец «ссылка».');
@@ -413,6 +417,7 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   const ref=mtsPartnerEntries_(book).find(x=>
     mtsPartnerNorm_(x.partnerName)===mtsPartnerNorm_(name));
   if(!ref)throw Error('Партнёр «'+name+'» отсутствует в реестре или отключён.');
+  if(!ref.tableId)return {updated:false,reason:'внешняя таблица не указана'};
   const source=mtsPartnerSource_(ref),ph=source.h;
   if(!ph['ссылка']||!source.columnMap['ссылка'])
     throw Error('У партнёра не настроена колонка ссылки.');
@@ -539,6 +544,7 @@ function mtsPartnerPlan_(opts){
   }
   const items=[],partnerLinks=new Map(),claimed=new Map();
   for(const ref of mtsPartnerEntries_(book)){
+    if(!ref.tableId)continue; // Master-only partner, no sync target.
     let sh,h,rows,readOnly,columnMap;
     try {
       const source=mtsPartnerSource_(ref);
