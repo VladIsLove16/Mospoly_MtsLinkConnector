@@ -264,6 +264,19 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   linkCell.setValue(s.link);
   mtsRoomsSaveState_(linkCell, s);
   SpreadsheetApp.flush();
+  // The visible account register should reflect a confirmed new meeting,
+  // without changing its allowlist. Failure here must NOT recreate the event.
+  if(typeof mtsAccountsRefreshCreatedOwner_==='function'){
+    try{mtsAccountsRefreshCreatedOwner_(room);}
+    catch(e){
+      Logger.log('Встреча создана, но счётчик «МТС Аккаунты» не обновлён: '+
+        String(e.message||e));
+      if(typeof mtsMeetingCreateAudit_==='function')
+        mtsMeetingCreateAudit_(sh,d.row,'предупреждение',
+          'Встреча создана, но счётчик аккаунта не обновился: '+String(e.message||e),
+          'Создание постоянной встречи');
+    }
+  }
   // Link delivery is independent of the completed MTS API creation.
   // A partner-sheet error must never cause a second meeting to be created.
   if(typeof mtsPartnerPushLinkForRow_==='function'){
