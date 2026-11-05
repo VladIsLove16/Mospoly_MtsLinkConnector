@@ -133,12 +133,12 @@ function mtsMenuAuditRun_(operation,label,handler){
     const result=handler();
     audit('обработчик вернулся',
       'Команда «'+label+'»: обработчик завершился без исключения. '+
-      'Результат и отмены подтверждений проверяйте в журнале операций.');
+      'Это не подтверждение фактического изменения; действие могло быть отменено.');
     return result;
   }catch(e){
     const err=String(e&&e.message||e)
-      .replace(/https?:\\/\\/[^\\s"'<>]+/gi,'[URL скрыт]')
-      .replace(/\\b(?:OAuth|Bearer)\\s+[a-z0-9._~+\\/-]+/gi,'[токен скрыт]')
+      .replace(/https?:\/\/\S+/gi,'[URL скрыт]')
+      .replace(/\b(?:OAuth|Bearer)\s+\S+/gi,'[токен скрыт]')
       .slice(0,350);
     audit('исключение','Команда «'+label+'»: '+err);
     throw e;
