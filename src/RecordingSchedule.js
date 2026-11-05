@@ -50,6 +50,11 @@ function mtsRecordingSchedulePending_(){
        !['Загружено','Ошибка загрузки'].includes(at(ystatus)))return true;
     if(autoUpload&&state==='completed'&&!at(ypath)&&!at(ystatus)&&
        !at(yerror)&&!at(yurl))return true;
+    // A confirmed failed operation becomes pending only when its bounded
+    // backoff has expired. This does not search for new MTS records.
+    if(autoUpload&&at(ystatus)==='Ошибка загрузки'&&
+       typeof mtsYdRetryReady_==='function'&&
+       mtsYdRetryReady_({get:name=>at(key(name))}))return true;
     return false;
   });
 }
@@ -89,7 +94,8 @@ function mtsRecordingScheduleRun_(mode){
     }
   }
   if(mode==='poll'&&!mtsRecordingSchedulePending_()){
-    log('нет задач','Активных конвертаций и загрузок не найдено');
+    // The 10-minute trigger performs a local sheet-only guard, no MTS/Yandex
+    // API calls and no "нет задач" journal noise. Discovery is twice daily.
     return {skipped:true,reason:'Нет активных конвертаций или загрузок'};
   }
   const lock=LockService.getScriptLock();
@@ -113,6 +119,7 @@ function mtsRecordingScheduleRun_(mode){
       ', готово: '+(report.check?.done||0)+
       ', запущено конвертаций: '+(report.convert?.started||0)+
       ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
+      ', повторов Яндекса: '+(report.upload?.retried||0)+
       ', проверено загрузок: '+(report.uploadCheck?.checked||0)+
       ', подтверждено загрузок: '+(report.uploadCheck?.done||0));
     return report;
