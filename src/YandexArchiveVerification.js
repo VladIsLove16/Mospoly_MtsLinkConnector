@@ -208,22 +208,34 @@ function mtsYdArchiveVerifyFromMenu(){
   const sh=mtsRecSheet_();
   const lastRow=sh.getLastRow();
   if(!existing&&lastRow<2){ui.alert('В «МТС Записи» нет строк для проверки.');return;}
-  const folder=mtsYdFolder_();
-  const question=existing?
-    'Продолжить сверку с строки '+existing.next+'? Прогресс предыдущих порций сохранён.':
-    'Проверить сохранённые файлы на текущем Яндекс Диске (папка '+folder+
-    ') по всем строкам «МТС Записи»?';
+  const folder=mtsYdFolder_(),fingerprint=mtsYdArchiveVerifyFingerprint_();
+  const reset=!!existing&&(existing.folder!==folder||
+    existing.fingerprint!==fingerprint);
+  const question=reset?
+    'Аккаунт или папка Яндекс Диска изменились после начала прошлой проверки. '+
+    'Сбросить ТОЛЬКО курсор сверки и проверить новый Диск с первой строки?':
+    existing?
+      'Продолжить сверку с строки '+existing.next+'? Прогресс предыдущих порций сохранён.':
+      'Проверить сохранённые файлы на текущем Яндекс Диске (папка '+folder+
+      ') по всем строкам «МТС Записи»?';
   if(ui.alert('Сверка архива (только чтение)',
     question+'\nПроверяются наличие, тип и точный размер MP4. '+
     'Скрипт НЕ изменяет строки, статусы, ссылки или файлы; '+
     'НЕ запускает новые загрузки и НЕ публикует записи. '+
     'При большом архиве продолжение будет выполняться автоматически.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  if(!existing){
-    const state={runId:'archive-'+Utilities.getUuid(),next:2,lastRow,
-      folder,fingerprint:mtsYdArchiveVerifyFingerprint_(),
-      startedAt:new Date().toISOString(),totals:mtsYdArchiveVerifyTotals_(),examples:[]};
-    props.setProperty(MTS_YD_ARCHIVE_VERIFY.stateKey,JSON.stringify(state));
+  // Write/update only the dedicated verification cursor. Existing recording
+  // fields and Yandex file operations are never changed.
+  if(!existing||reset){
+    const lock=LockService.getScriptLock();
+    if(!lock.tryLock(20000))throw Error('Сверка архива уже запущена.');
+    try{
+      mtsYdArchiveVerifyRemoveTrigger_();
+      const state={runId:'archive-'+Utilities.getUuid(),next:2,lastRow,
+        folder,fingerprint,
+        startedAt:new Date().toISOString(),totals:mtsYdArchiveVerifyTotals_(),examples:[]};
+      props.setProperty(MTS_YD_ARCHIVE_VERIFY.stateKey,JSON.stringify(state));
+    }finally{lock.releaseLock();}
   }
   return mtsYdArchiveVerifyRun_(false);
 }
