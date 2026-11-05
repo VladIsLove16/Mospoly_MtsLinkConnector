@@ -71,8 +71,22 @@ function mtsYdRetryAutomatically_(c){
   // Check again immediately before sending another remote operation.
   const existing=mtsYdGetResource_(c.get('Яндекс: путь'));
   if(existing){
-    mtsYdConfirmFile_(c,existing); // mismatch throws: never overwrite
-    return {confirmed:true};
+    try{
+      mtsYdConfirmFile_(c,existing);
+      return {confirmed:true};
+    }catch(e){
+      // A path occupied by a wrong/incomplete file needs human review;
+      // repeated POSTs must never overwrite or work around that conflict.
+      const blocked=mtsYdRetryState_(c);
+      blocked.retries=MTS_YD_RETRY.maxRetries;
+      blocked.nextAt=0;
+      mtsYdRetrySave_(c,blocked);
+      if(typeof mtsRecordingAuditEvent_==='function')
+        mtsRecordingAuditEvent_('Загрузка Яндекс',c,'требует проверки',
+          'По пути на Яндекс Диске есть ресурс, не совпадающий с MP4 по размеру или типу. '+
+          'Автоматический повтор заблокирован.');
+      throw e;
+    }
   }
   const state=mtsYdRetryState_(c);
   state.retries++;
