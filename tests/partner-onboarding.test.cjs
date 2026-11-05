@@ -134,3 +134,24 @@ test('mapping missing required source columns halts onboarding before meetings',
   assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/обязательные столбцы/);
   assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
 });
+
+test('master-only partner skips import and link delivery but still creates meetings',()=>{
+  const s=scenario();
+  s.c.mtsPartnerImportPlan_=()=>({
+    candidates:[],conflicts:[],warnings:[],
+    diagnostics:{sourcesRead:0,sourcesSkipped:1,sourceFailures:0,
+      missingColumns:0,sourceRows:0,rowsWithData:0,existingMasterRows:3}
+  });
+  let result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'create');
+  assert.equal(result.sourceAvailable,false);
+  assert.equal(result.status,'pending');
+  assert.ok(s.audit.some(entry=>String(entry[4]).includes('Нет внешней таблицы')));
+  result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'done');
+  assert.equal(result.status,'complete');
+  assert.equal(result.created,2);
+  assert.equal(result.verified,0);
+  assert.equal(s.calls.filter(x=>x==='deliver').length,0);
+  assert.equal(s.triggers.length,0);
+});
