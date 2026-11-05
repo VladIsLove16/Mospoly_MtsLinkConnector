@@ -160,14 +160,14 @@ test('menu groups operations in six task sections and pairs selected/all inside 
     const menu=menus.get(subName);
     assert.ok(menu,'missing submenu '+subName);
     const entries=menu.items.map(x=>x.callback);
-    const selected=entries.indexOf('mtsBulk'+name+'Selected');
+    const selected=entries.indexOf('mtsLogged_mtsBulk'+name+'Selected');
     assert.notEqual(selected,-1,name);
-    assert.equal(entries[selected+1],'mtsBulk'+name+'All',name);
+    assert.equal(entries[selected+1],'mtsLogged_mtsBulk'+name+'All',name);
   }
   assert.equal(menus.get('Встречи').items.some(x=>x.callback==='mtsRoomsCreateTen'),false);
   assert.equal(menus.get('Записи').items.some(x=>x.callback==='mtsRecStartConversion'),false);
   assert.equal(menus.get('Аккаунты и комнаты').items
-    .some(x=>x.callback==='mtsAccountsRefreshFromMenu'),true);
+    .some(x=>x.callback==='mtsLogged_mtsAccountsRefreshFromMenu'),true);
   assert.equal(menus.get('Автоматизация').items.some(x=>
-    x.callback==='mtsUnifiedSetupFromMenu'),true);
+    x.callback==='mtsLogged_mtsUnifiedSetupFromMenu'),true);
 });
