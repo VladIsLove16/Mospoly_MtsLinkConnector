@@ -136,12 +136,12 @@ test('ten-minute poll writes one report with check, conversion and Yandex counts
   assert.match(cell(f,row,'Сообщение'),/подтверждено загрузок: 1/);
   assert.match(cell(f,row,'ID запуска'),/^poll-/);
 });
-test('idle in-hours poll is logged as no tasks; outside-hours poll does not create journal noise',()=>{
+test('idle in-hours poll never logs a no-task event; outside-hours is also quiet',()=>{
   const f=fixture();
   f.ctx.mtsRecordingSchedulePending_=()=>false;
-  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
-  assert.equal(cell(f,f.rows.at(-1),'Результат'),'нет задач');
   const before=f.rows.length;
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.rows.length,before,'no journal noise for idle 10-minute trigger');
   f.ctx.mtsRecordingScheduleWindow_=()=>false;
   assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
   assert.equal(f.rows.length,before);
