@@ -36,17 +36,16 @@ const row=(partner,subject,managerEmails=['manager@example.edu'])=>({
   partner,title:subject,description:'Иванов',teacherEmails:['teacher@example.edu'],
   managerEmails,link:''
 });
-test('incomplete partner row is skipped but later complete rows are created automatically',()=>{
+test('missing manager emails do not block automatic creation',()=>{
   const f=scenario([
     row('Кодерлайн','Алгоритмы',[]),
     row('Кодерлайн','Физика'),
     row('Другой партнёр','Физика')
   ]);
   const result=f.ctx.mtsAutoCreateMeetingsBatch_();
-  assert.equal(result.created,2);
-  assert.deepEqual(f.created,[3,4]);
-  assert.equal(result.warnings.length,1);
-  assert.match(result.warnings[0],/Строка 2.*почта менеджеров/);
+  assert.equal(result.created,3);
+  assert.deepEqual(f.created,[2,3,4]);
+  assert.equal(result.warnings.length,0);
   assert.equal(result.issues.length,0);
   assert.equal(result.scanned,3);
 });
