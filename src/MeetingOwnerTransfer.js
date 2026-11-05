@@ -10,6 +10,27 @@ function mtsTransferEmail_(value){return String(value||'').trim().toLowerCase();
 function mtsTransferUrlChanged_(before,after){
   return String(before||'').trim()!==String(after||'').trim();
 }
+/**
+ * The history sheet is unchanged: it remains a recovery queue with old/new
+ * URLs. Emit a parallel, filterable journal event for each actual transfer,
+ * recovery, error and retry outcome.
+ */
+function mtsTransferJournal_(item,status,detail){
+  if(typeof mtsAuditWrite_!=='function')return false;
+  const target=item&&item.target||{};
+  const note='Строка '+String(item&&item.row||'?')+
+    '; eventId '+String(item&&item.eventId||'?')+
+    '; sessionId '+String(item&&item.sessionId||'?')+
+    '; владелец '+String(item&&item.sourceEmail||'?')+
+    ' → '+String(target.email||'?')+'; '+String(detail||'').slice(0,350);
+  try{
+    return mtsAuditWrite_(new Date(),'','перенос владельца',status,note,
+      'Перенос владельца','',String(target.email||''),'МТС История ссылок');
+  }catch(e){
+    Logger.log('Ошибка параллельной записи переноса в МТС Журнал: '+String(e.message||e));
+    return false;
+  }
+}
 
 const MTS_LINK_HISTORY=Object.freeze({
   sheet:'МТС История ссылок',
@@ -93,11 +114,17 @@ function mtsTransferRetryLinkHistory(){
         const result=mtsPartnerReplaceLinkForRow_(master,row,v[5],v[6]);
         mtsTransferLinkHistoryFinish_({sheet:history,row:p.historyRow},'Готово',
           result.backup?'Резервная копия Excel: '+result.backup:'Обновление подтверждено.');
+        mtsTransferJournal_({row,eventId:v[3],sessionId:v[4],sourceEmail:v[7],
+          target:{email:v[8]}},'готово',
+          'Повторная передача ссылки партнёру из истории подтверждена; строка истории '+p.historyRow);
         updated++;
       }catch(e){
         const message=String(e.message||e);
         mtsTransferLinkHistoryFinish_({sheet:history,row:p.historyRow},
           'Требуется исправление',message);
+        mtsTransferJournal_({row,eventId:v[3],sessionId:v[4],sourceEmail:v[7],
+          target:{email:v[8]}},'ошибка',
+          'Повторная передача ссылки; строка истории '+p.historyRow+': '+message);
         errors.push('Строка истории '+p.historyRow+': '+message);
       }
     }
@@ -131,11 +158,19 @@ function mtsTransferCommit_(sh,map,item,newLink){
       mtsTransferLinkHistoryFinish_(history,'Готово',
         partner.backup?'Резервная копия Excel: '+partner.backup:'Ссылка партнёра обновлена или уже совпадает.');
     }else mtsTransferLinkHistoryFinish_(history,'Готово','Владелец обновлён, ссылка не изменилась.');
+    mtsTransferJournal_(item,'готово',
+      'Смена владельца подтверждена; ссылка изменилась: '+(changed?'Да':'Нет')+
+      '; строка истории '+history.row);
     return {linkChanged:changed};
   }catch(e){
     if(history){try{mtsTransferLinkHistoryFinish_(history,
       changed?'Требуется исправление':'Ошибка сохранения',String(e.message||e));}
       catch(logError){console.warn('Ошибка истории ссылок: '+String(logError));}}
+    mtsTransferJournal_(item,'ошибка',
+      'Владелец мог измениться в МТС Линк; локальная синхронизация не завершена: '+
+      String(e.message||e).slice(0,240)+
+      (history?'; строка истории '+history.row:''));
+    if(e&&typeof e==='object')e.mtsTransferJournalWritten=true;
     throw e;
   }
 }
@@ -296,6 +331,10 @@ function mtsTransferOwnerApply_(previous){
           ': ссылка обновлена у нас и у партнёра; изменение записано в историю.');
         result.moved++;
       }catch(e){
+        if(!e||!e.mtsTransferJournalWritten)
+          mtsTransferJournal_(item,'ошибка',
+            'Перенос не подтверждён, результат API может быть неопределённым: '+
+            String(e.message||e));
         result.errors.push('Строка '+item.row+': '+String(e.message||e)+
           '. API-запрос мог уже перенести встречу! Проверьте владельца и ссылку вручную.');
         // Never retry this uncertain API operation automatically. Continue with
