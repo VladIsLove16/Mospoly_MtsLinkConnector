@@ -49,7 +49,7 @@ function fixture() {
     ['partner-test','Партнёр','да','partner-id-1','Партнёр А']]);
   const ownBook={getSheetByName:n=>n==='Основная'?main:n==='МТС Партнёры'?registry:null};
   const properties=new Map([['MTS_MASTER_SHEET','Основная']]);
-  const prompts=[];
+  const prompts=[],audit=[];
   const ui={ButtonSet:{YES_NO:'YES_NO'},Button:{YES:'YES'},
     alert:(...args)=>{prompts.push(args);return 'YES';}};
   const sandbox={
@@ -68,6 +68,7 @@ function fixture() {
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     Utilities:{getUuid:()=>'internal-partner-uuid-1'},
     mtsMeetingMaster_:()=>main,
+    mtsAuditWrite_:(...args)=>{audit.push(args);return true;},
     mtsRoomsReadState_:cell=>{
       const note=cell.getNote();
       return note.startsWith('MTS_ROOMS_STATE_V1\n')?
@@ -78,7 +79,7 @@ function fixture() {
   const c=vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerSync.js'),'utf8'),c);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerImport.js'),'utf8'),c);
-  return {c,main,partner,partnerSecond,registry,prompts};
+  return {c,main,partner,partnerSecond,registry,prompts,audit};
 }
 test('unlinked partner row is a warning, not an implicit match or a write',()=>{
   const f=fixture(),before=JSON.stringify([f.main.rows,f.partner.rows]);
@@ -491,4 +492,32 @@ test('a URL with no sheet name remains an explicit registry error',()=>{
   f.registry.rows[1][1]='';
   assert.throws(()=>f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()),
     /при указании таблицы — название листа/);
+});
+
+test('partner link delivery is mirrored to MTS journal with filterable operation',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99'
+  }));
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),true);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.equal(f.audit.length,1);
+  assert.equal(f.audit[0][5],'Передача ссылки');
+  assert.equal(f.audit[0][3],'готово');
+  assert.match(f.audit[0][4],/Строка 2; партнёр Партнёр А/);
+});
+
+test('automatic partner sync writes a summary to shared journal, not only console',()=>{
+  const f=fixture();
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.ok(f.audit.some(entry=>entry[5]==='Синхронизация партнёров'));
+  assert.ok(f.audit.some(entry=>entry[3]==='готово'));
+});
+
+test('partner sync preview does not masquerade as completed write',()=>{
+  const f=fixture();
+  const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(result.dryRun,true);
+  assert.equal(f.audit.length,0);
 });
