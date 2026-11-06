@@ -198,5 +198,5 @@ test('MTS API outage retains checkpoint without continuing unsafely',()=>{
   assert.equal(resumed.processed,12);
   assert.equal(resumed.next,14);
   assert.equal(f.triggers.length,1);
-  assert.equal(actions(f).length,18);
+  assert.equal(actions(f).length,17,'one teacher was already an ADMIN');
 });
