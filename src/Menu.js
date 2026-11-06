@@ -34,7 +34,9 @@ function onOpen(){
       .addItem('Проверить — выделенные', 'mtsLogged_mtsMeetingsPreviewSelected')
       .addItem('Проверить — весь лист', 'mtsLogged_mtsMeetingsPreviewAll')
       .addItem('Изменить — выделенные', 'mtsLogged_mtsMeetingsApplySelected')
-      .addItem('Изменить — весь лист', 'mtsLogged_mtsMeetingsApplyAll'))
+      .addItem('Изменить — весь лист', 'mtsLogged_mtsMeetingsApplyAll')
+      .addItem('Добавить администратора — выделенные встречи', 'mtsLogged_mtsMeetingAdminsSelected')
+      .addItem('Добавить администратора — весь лист', 'mtsLogged_mtsMeetingAdminsAll'))
     .addSubMenu(ui.createMenu('Владельцы и перенос')
       .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsLogged_mtsTransferOwnerSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
@@ -337,4 +339,15 @@ function mtsLogged_mtsYdArchiveVerifyFromMenu(){
   return mtsMenuAuditRun_("Яндекс Диск",
     "Сверить архив после смены Диска (только чтение)",
     ()=>mtsYdArchiveVerifyFromMenu());
+}
+
+function mtsLogged_mtsMeetingAdminsSelected(){
+  return mtsMenuAuditRun_("Добавление администратора",
+    "Добавить администратора — выделенные встречи",
+    ()=>mtsMeetingAdminsSelected());
+}
+function mtsLogged_mtsMeetingAdminsAll(){
+  return mtsMenuAuditRun_("Добавление администратора",
+    "Добавить администратора — весь лист",
+    ()=>mtsMeetingAdminsAll());
 }
