@@ -26,6 +26,8 @@ function fixture(){
   mtsCycleOpenJournal:()=>{calls.push(['journal']);},
   mtsVersionFromMenu:()=>{calls.push(['version']);},
   mtsYdArchiveVerifyFromMenu:()=>{calls.push(['archive']);},
+  mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
+  mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
   mtsUnifiedStatusFromMenu:()=>undefined
  });
@@ -33,10 +35,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 63 commands are routed through declared static journal wrappers',()=>{
+test('all 65 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,63);
+ assert.equal(f.items.length,65);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -102,4 +104,19 @@ test('audit sheet failure does not prevent a user command',()=>{
  f.ctx.mtsAuditWrite_=()=>{throw Error('Journal temporarily inaccessible');};
  assert.equal(f.ctx.mtsLogged_mtsBulkCreateSelected(),'created');
  assert.deepEqual(f.calls.filter(x=>x[0]==='create').length,1);
+});
+
+test('both new administrator commands appear in update section and are audited',()=>{
+ const f=fixture();
+ f.ctx.onOpen();
+ const labels=f.items.filter(x=>x.label.includes('Добавить администратора'));
+ assert.equal(labels.length,2);
+ assert.equal(labels[0].handler,'mtsLogged_mtsMeetingAdminsSelected');
+ assert.equal(labels[1].handler,'mtsLogged_mtsMeetingAdminsAll');
+ assert.equal(f.ctx.mtsLogged_mtsMeetingAdminsSelected().complete,true);
+ assert.equal(f.ctx.mtsLogged_mtsMeetingAdminsAll().complete,false);
+ assert.deepEqual(f.calls.filter(x=>x[0].startsWith('admins:')).map(x=>x[0]),
+   ['admins:selected','admins:all']);
+ assert.equal(f.audits.length,4);
+ assert.ok(f.audits.every(x=>x[5]==='Добавление администратора'));
 });
