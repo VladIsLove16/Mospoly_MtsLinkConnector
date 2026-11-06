@@ -29,8 +29,8 @@ function mtsMeetingAdminsState_(){
 function mtsMeetingAdminsJournal_(job,status,message,account){
   if(typeof mtsAuditWrite_!=='function')return;
   try{mtsAuditWrite_(new Date(),job.runId,'администраторы',status,
-    String(message||'').slice(0,680),'Добавление администратора','','',
-    account||'МТС Линк');}
+    String(message||'').slice(0,680),'Добавление администратора','',
+    account||'','МТС Линк');}
   catch(e){Logger.log('Не удалось записать администраторов в журнал: '+String(e.message||e));}
 }
 function mtsMeetingAdminsTriggersClear_(){
@@ -68,7 +68,8 @@ function mtsMeetingAdminsEmails_(d){
 function mtsMeetingAdminsRemote_(meetings){
   const byId=new Map();
   for(const m of meetings||[]){
-    const id=String(m&&m.id==null?'':m.id);
+    if(!m||m.id==null)continue;
+    const id=String(m.id);
     if(!/^\d+$/.test(id))continue;
     if(byId.has(id))throw Error('Неоднозначный sessionId '+id+' в API МТС Линк.');
     byId.set(id,m);
