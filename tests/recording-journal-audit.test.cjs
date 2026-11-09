@@ -49,7 +49,9 @@ function fixture({oldFilter=true,appendFails=false}={}){
   };
   const properties=new Map([
     ['MTS_AUTO_ENABLED','true'],['MTS_AUTO_RECORDINGS','true'],
-    ['MTS_RECORD_SCHEDULE_ENABLED','true'],['MTS_RECORD_AUTO_UPLOAD','true']
+    ['MTS_RECORD_SCHEDULE_ENABLED','true'],['MTS_RECORD_AUTO_UPLOAD','true'],
+    // The fixture is checking an idle tick AFTER the morning discovery.
+    ['MTS_RECORD_DISCOVERY_COMPLETED_SLOT','2026-10-30-morning']
   ]);
   const ctx=vm.createContext({
     Utilities:{formatDate:(date,zone,pattern)=>{
