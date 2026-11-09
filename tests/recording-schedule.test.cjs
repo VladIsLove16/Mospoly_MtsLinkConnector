@@ -3,11 +3,14 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const source=fs.readFileSync(path.resolve(__dirname,'../src/RecordingSchedule.js'),'utf8');
-function fixture({weekday='2026-10-29',hour=10,active=true,enabled=true,autoUpload=false,existing=[]}={}){
+function fixture({weekday='2026-10-29',hour=10,minute=25,active=true,enabled=true,
+  autoUpload=false,existing=[],completedSlot=true,discoveryComplete=true}={}){
   const calls=[],properties=new Map(),triggers=existing.map(handler=>({getHandlerFunction:()=>handler}));
   if(enabled)for(const key of ['MTS_AUTO_ENABLED','MTS_AUTO_RECORDINGS','MTS_RECORD_SCHEDULE_ENABLED'])
     properties.set(key,'true');
   if(autoUpload)properties.set('MTS_RECORD_AUTO_UPLOAD','true');
+  if(completedSlot)properties.set('MTS_RECORD_DISCOVERY_COMPLETED_SLOT',
+    weekday+(hour>=16?'-afternoon':'-morning'));
   const headers=['Статус конвертации','ID конвертации','Яндекс: путь',
     'Яндекс: статус','Яндекс: ошибка','Яндекс: ссылка','ID записи','ID сессии'];
   const rows=active?[['waiting','25','','','','','15','100']]:[['completed','','','Загружено','','','15','100']];
@@ -31,13 +34,15 @@ function fixture({weekday='2026-10-29',hour=10,active=true,enabled=true,autoUplo
   const sandbox={
     PropertiesService:{getScriptProperties:()=>props},ScriptApp:fakeApi,
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
-    Utilities:{formatDate:(_d,_zone,pattern)=>pattern==='yyyy-MM-dd'?weekday:String(hour)},
+    Utilities:{formatDate:(_d,_zone,pattern)=>
+      pattern==='yyyy-MM-dd'?weekday:pattern==='m'?String(minute):String(hour)},
     SpreadsheetApp:{getActiveSpreadsheet:()=>book},
     MTS_REC:{sheetName:'МТС Записи'},
     mtsRecColumns_:()=>Object.fromEntries(headers.map((v,i)=>[v.toLowerCase(),i+1])),
     mtsRoomsNormalize_:v=>String(v).toLowerCase(),
     mtsAutoIndex_:()=>{calls.push('index');return new Map();},
-    mtsAutoDiscover_:()=>{calls.push('discover');return {complete:true,added:1};},
+    mtsAutoDiscover_:()=>{calls.push('discover');return {
+      owners:2,checked:2,remote:3,matched:3,complete:discoveryComplete,added:1};},
     mtsAutoCheckConversions_:()=>{calls.push('check');return {checked:1};},
     mtsAutoConvert_:()=>{calls.push('convert');return {started:1};},
     mtsAutoUpload_:()=>{calls.push('upload');return {uploaded:1};},
@@ -163,4 +168,83 @@ test('morning and afternoon discovery run independently of idle conversion queue
   assert.equal(f.ctx.mtsRecordingScheduleMorning().mode,'discover');
   assert.equal(f.ctx.mtsRecordingScheduleAfternoon().mode,'discover');
   assert.equal(f.calls.filter(x=>x==='discover').length,2);
+});
+
+test('fallback discovers new recordings at the two daily windows only',()=>{
+  for(const at of [{hour:9,minute:14},{hour:16,minute:14}]){
+    const f=fixture({...at,active:false,completedSlot:false});
+    assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+    assert.deepEqual(f.calls,[],'no discovery before the agreed search time');
+  }
+  for(const at of [{hour:9,minute:15},{hour:16,minute:15}]){
+    const f=fixture({...at,active:false,completedSlot:false});
+    const result=f.ctx.mtsRecordingSchedulePoll();
+    assert.equal(result.mode,'poll');
+    assert.equal(result.discover.added,1);
+    assert.deepEqual(f.calls,['index','discover','check','convert','uploadCheck']);
+    assert.equal(f.properties.get('MTS_RECORD_DISCOVERY_COMPLETED_SLOT'),
+      '2026-10-29-'+(at.hour===9?'morning':'afternoon'));
+    const quiet=f.ctx.mtsRecordingSchedulePoll();
+    assert.equal(quiet.skipped,true,'no second discovery in the same window');
+    assert.equal(f.calls.filter(c=>c==='discover').length,1);
+  }
+});
+
+test('afternoon window discovers again after a successful morning window',()=>{
+  const f=fixture({hour:16,minute:15,active:false,completedSlot:false});
+  f.properties.set('MTS_RECORD_DISCOVERY_COMPLETED_SLOT','2026-10-29-morning');
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.added,1);
+  assert.equal(f.properties.get('MTS_RECORD_DISCOVERY_COMPLETED_SLOT'),
+    '2026-10-29-afternoon');
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+});
+
+test('blocked full-cycle stage can be bypassed for independent discovery without any pending uploads',()=>{
+  const f=fixture({active:false,completedSlot:false,hour:10});
+  const result=f.ctx.mtsRecordingSchedulePoll();
+  assert.equal(result.discover.complete,true);
+  assert.equal(f.calls.includes('discover'),true);
+  assert.equal(f.calls.includes('partners'),false);
+  assert.equal(f.calls.includes('meetings'),false);
+});
+
+test('incomplete owner scan continues in same window, then stops when confirmed',()=>{
+  const f=fixture({active:false,completedSlot:false,hour:10,discoveryComplete:false});
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.complete,false);
+  assert.equal(f.properties.get('MTS_RECORD_DISCOVERY_COMPLETED_SLOT'),undefined);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.complete,false);
+  assert.equal(f.calls.filter(x=>x==='discover').length,2);
+  f.ctx.mtsAutoDiscover_=()=>{
+    f.calls.push('discover');return {owners:2,checked:2,complete:true,added:0};
+  };
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.complete,true);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.calls.filter(x=>x==='discover').length,3);
+});
+
+test('a failed discovery is retried no earlier than 30 minutes within same window',()=>{
+  const f=fixture({active:false,completedSlot:false,hour:10});
+  f.ctx.mtsAutoDiscover_=()=>{f.calls.push('discover');throw Error('MTS outage');};
+  assert.throws(()=>f.ctx.mtsRecordingSchedulePoll(),/MTS outage/);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.calls.filter(x=>x==='discover').length,1);
+  const retry=JSON.parse(f.properties.get('MTS_RECORD_DISCOVERY_RETRY_V1'));
+  assert.equal(retry.slot,'2026-10-29-morning');
+  f.properties.set('MTS_RECORD_DISCOVERY_RETRY_V1',
+    JSON.stringify({slot:retry.slot,after:Date.now()-1}));
+  f.ctx.mtsAutoDiscover_=()=>{f.calls.push('discover');
+    return {owners:1,checked:1,complete:true,added:1};};
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.added,1);
+  assert.equal(f.calls.filter(x=>x==='discover').length,2);
+});
+
+test('weekends, after 18:00 and idle ticks never use API discovery',()=>{
+  for(const scenario of [
+    {weekday:'2026-10-31',hour:10,minute:25},
+    {hour:18,minute:0},{hour:8,minute:55}
+  ]){
+    const f=fixture({...scenario,active:false,completedSlot:false});
+    assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+    assert.deepEqual(f.calls,[]);
+  }
 });
