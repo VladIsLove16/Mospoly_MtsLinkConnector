@@ -291,3 +291,30 @@ test('apply rejects changed target token after prior verification',()=>{
   assert.equal(f.ctx.mtsYdArchiveApplyFromMenu().error,true);
   assert.equal(f.writes.length,0);
 });
+
+test('a new read-only audit cannot invalidate an in-progress apply cursor',()=>{
+  const f=fixture([item(1)],{folder:FOLDER,mutations:true});
+  copy(f,1);
+  f.ctx.mtsYdArchiveVerifyFromMenu();
+  f.props.set(f.applyKey,'{"version":1,"runId":"active"}');
+  const before=f.props.get(f.reportKey),n=f.requests.length;
+  const result=f.ctx.mtsYdArchiveVerifyFromMenu();
+  assert.equal(result.error,true);
+  assert.equal(f.props.get(f.reportKey),before);
+  assert.equal(f.requests.length,n);
+});
+
+test('a repeated apply repairs private link after an interrupted partial write',()=>{
+  const f=fixture([item(1)],{folder:FOLDER,mutations:true});
+  copy(f,1);
+  f.ctx.mtsYdArchiveVerifyFromMenu();
+  f.ctx.mtsYdArchiveApplyFromMenu();
+  f.entries[0]['Яндекс: открыть файл']='stale-private-link';
+  const prior=f.writes.filter(x=>x.column==='Яндекс: путь').length;
+  const result=f.ctx.mtsYdArchiveApplyFromMenu();
+  assert.equal(result.complete,true);
+  assert.equal(result.totals.applied,1);
+  assert.equal(f.writes.filter(x=>x.column==='Яндекс: путь').length,prior,
+    'already correct target path must not be rewritten');
+  assert.ok(f.entries[0]['Яндекс: открыть файл'].includes('disk%3A'));
+});
