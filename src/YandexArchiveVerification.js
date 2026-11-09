@@ -235,6 +235,12 @@ function mtsYdArchiveVerifyRun_(continued){
 }
 function mtsYdArchiveVerifyFromMenu(){
   const ui=SpreadsheetApp.getUi(),props=PropertiesService.getScriptProperties();
+  // A fresh audit would invalidate the approval token of an active apply job.
+  if(props.getProperty('MTS_YD_ARCHIVE_APPLY_V1')){
+    ui.alert('Применение путей архива ещё выполняется. '+
+      'Дождитесь завершения в «МТС Журнал», затем запускайте новую сверку.');
+    return {error:true};
+  }
   const existing=mtsYdArchiveVerifyState_(),sh=mtsRecSheet_(),lastRow=sh.getLastRow();
   if(!existing&&lastRow<2){ui.alert('На листе «МТС Записи» нет строк.');return;}
   const folder=mtsYdFolder_(),fingerprint=mtsYdArchiveVerifyFingerprint_();
