@@ -62,7 +62,7 @@ function mtsMeetingAdminsMaster_(scope){
 /** Reject lists and free-form names: one explicit email per job. */
 function mtsMeetingAdminsEmail_(value){
   const email=String(value||'').trim().toLowerCase();
-  if(email.length>254||!(/^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$/).test(email))
+  if(email.length>254||!(/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/).test(email))
     throw Error('Введите один корректный email администратора, без списка адресов.');
   return email;
 }
