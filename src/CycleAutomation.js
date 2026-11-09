@@ -217,7 +217,7 @@ function mtsCyclePreflight_(){
   return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),
     partners:preview?preview.total:pendingImport.candidates.length,accounts:accounts.length};
 }
-function mtsCycleStage_(stage,deadline){
+function mtsCycleStage_(stage,deadline,mode){
   if(stage==='partners'){
     if(PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true'){
       const plan=mtsPartnerImportPlan_();
@@ -253,7 +253,7 @@ function mtsCycleStage_(stage,deadline){
       ', изменено: '+report.changed+', далее: '+(report.nextRow||'конец')};
   }
   if(stage==='recordings'){
-    const report=mtsAutoRecordingsRun_({deadline});
+    const report=mtsAutoRecordingsRun_({deadline,scheduled:mode==='scheduled'});
     return {complete:!report.pending,detail:'Новых записей: '+report.discover.added+
       ', конвертаций: '+(report.conversions?.started||0)+
       ', отправлено на Диск: '+(report.uploads?.uploaded||0)};
@@ -297,7 +297,7 @@ function mtsCycleRun_(opts){
       const previousAudit=MTS_AUDIT_RUN_ID;
       if(stage==='recordings')mtsAuditRun_(state.id);
       let result;
-      try{result=mtsCycleStage_(stage,deadline);}
+      try{result=mtsCycleStage_(stage,deadline,state.mode);}
       finally{if(stage==='recordings')mtsAuditRun_(previousAudit);}
       steps.push({stage,...result});
       if(result.complete)state.stage++;
