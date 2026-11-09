@@ -116,9 +116,14 @@ function mtsYdArchiveApplyOne_(sh,col,row,record,folder,state){
   if(get('Яндекс: ссылка'))
     return {kind:'public',id,
       detail:'Есть публичная ссылка старого ресурса; требуется отдельная проверка'};
-  if(r.oldPath===r.path)return {kind:'unchanged',id,detail:'Путь уже актуален'};
   const pathCol=col[mtsRoomsNormalize_('Яндекс: путь')];
   const privateCol=col[mtsRoomsNormalize_('Яндекс: открыть файл')];
+  const privateLink=typeof mtsYdPrivateLink_==='function'?mtsYdPrivateLink_(r.path):'';
+  const needsPath=r.oldPath!==r.path;
+  const needsPrivate=!!privateCol&&!!privateLink&&
+    get('Яндекс: открыть файл')!==privateLink;
+  if(!needsPath&&!needsPrivate)
+    return {kind:'unchanged',id,detail:'Путь и внутренняя ссылка уже актуальны'};
   const actual=sh.getRange(row,pathCol).getDisplayValue().trim();
   if(actual!==r.oldPath)
     return {kind:'invalid',id,detail:'Путь строки изменён после чтения; пропущено'};
@@ -130,10 +135,10 @@ function mtsYdArchiveApplyOne_(sh,col,row,record,folder,state){
     return {kind:'invalid',id,detail:'Пути слишком длинные для журнала; ничего не менялось'};
   if(!mtsYdArchiveApplyAudit_(state,'подготовлено',message,id))
     return {kind:'error',id,detail:'Не удалось сохранить старый путь в журнал; запись не изменена'};
-  sh.getRange(row,pathCol).setValue(r.path);
+  if(needsPath)sh.getRange(row,pathCol).setValue(r.path);
   // Internal authenticated link; never generate or replace a public URL.
-  const privateLink=typeof mtsYdPrivateLink_==='function'?mtsYdPrivateLink_(r.path):'';
-  if(privateCol&&privateLink)sh.getRange(row,privateCol).setValue(privateLink);
+  // Also repair a stale private link left by an interrupted previous write.
+  if(needsPrivate)sh.getRange(row,privateCol).setValue(privateLink);
   mtsYdArchiveApplyAudit_(state,'применено',message,id);
   return {kind:'applied',id,detail:'Новый путь подтверждён'};
 }
