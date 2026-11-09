@@ -1,12 +1,13 @@
 /**
  * Safe, additive-only administration of existing permanent MTS meetings.
- * Adds teachers and managers from the master row as ADMIN, or promotes their
- * existing participation. Never edits event/session details, ownership, links
- * or participants other than the specified roles. No deletes.
+ * Adds exactly ONE explicitly entered email as ADMIN to each chosen meeting,
+ * or promotes that same existing participant. Never reads target admins from
+ * teacher/manager columns. No event edits, owner changes or removals.
  */
 const MTS_MEETING_ADMINS=Object.freeze({
-  key:'MTS_MEETING_ADMINS_V1',
-  handler:'mtsMeetingAdminsContinue',
+  // Separate queue/handler from legacy multi-email commands: never resume them.
+  key:'MTS_MEETING_SINGLE_ADMIN_V1',
+  handler:'mtsMeetingSingleAdminContinue',
   batch:12,
   maxMs:160000,
   maxSelected:500
@@ -18,6 +19,7 @@ function mtsMeetingAdminsState_(){
   let job;
   try{job=JSON.parse(raw);}catch(_){throw Error('Состояние добавления администраторов повреждено.');}
   if(!job||!['selected','all'].includes(job.mode)||!job.runId||
+     !job.email||mtsMeetingAdminsEmail_(job.email)!==job.email||
      !Number.isSafeInteger(job.next)||job.next<0||
      !Number.isSafeInteger(job.sheetId)||!job.stats||
      (job.mode==='all'&&(!Number.isSafeInteger(job.lastRow)||job.lastRow<1))||
@@ -57,13 +59,12 @@ function mtsMeetingAdminsMaster_(scope){
     throw Error('Нужны однозначные столбцы «ссылка» и «дисциплина».');
   return {sh,map};
 }
-function mtsMeetingAdminsEmails_(d){
-  const emails=[...new Set([...(d.teacherEmails||[]),...(d.managerEmails||[])]
-    .map(x=>String(x||'').trim().toLowerCase()).filter(Boolean))].sort();
-  for(const email of emails)
-    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-      throw Error('Неверный email администратора: '+email);
-  return emails;
+/** Reject lists and free-form names: one explicit email per job. */
+function mtsMeetingAdminsEmail_(value){
+  const email=String(value||'').trim().toLowerCase();
+  if(email.length>254||!(/^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$/).test(email))
+    throw Error('Введите один корректный email администратора, без списка адресов.');
+  return email;
 }
 function mtsMeetingAdminsRemote_(meetings){
   const byId=new Map();
@@ -76,11 +77,10 @@ function mtsMeetingAdminsRemote_(meetings){
   }
   return byId;
 }
-function mtsMeetingAdminsRow_(sh,map,row,remote){
+function mtsMeetingAdminsRow_(sh,map,row,remote,email){
+  email=mtsMeetingAdminsEmail_(email);
   const d=mtsRoomsRow_(sh,row,map);
   if(!d.link)return {kind:'skipped',detail:'Нет постоянной ссылки'};
-  const emails=mtsMeetingAdminsEmails_(d);
-  if(!emails.length)return {kind:'skipped',detail:'Нет почт преподавателей или менеджеров'};
   const cell=sh.getRange(row,map['ссылка'][0]),state=mtsRoomsReadState_(cell);
   if(!state||!/^\d+$/.test(String(state.sessionId||''))||
      !/^\d+$/.test(String(state.eventId||''))||!state.link||
@@ -103,25 +103,22 @@ function mtsMeetingAdminsRow_(sh,map,row,remote){
     if(byEmail.has(email))throw Error('API вернул дублирующегося участника '+email);
     byEmail.set(email,p);
   }
-  const add=emails.filter(email=>!byEmail.has(email));
-  const promote=emails.filter(email=>byEmail.has(email)&&
-    String(byEmail.get(email).role||'').toUpperCase()!=='ADMIN');
-  if(!add.length&&!promote.length)
-    return {kind:'unchanged',detail:'Все указанные участники уже администраторы'};
-  // This helper only invokes POST /register and PUT /participations/update,
-  // re-reads remote participants, and never removes any user or edits an event.
-  mtsRoomsEnsureAdmins_(String(state.sessionId),emails);
+  const existing=byEmail.get(email);
+  if(existing&&String(existing.role||'').toUpperCase()==='ADMIN')
+    return {kind:'unchanged',detail:'Указанный участник уже ADMIN'};
+  // Only this single entered email is passed to the proven role helper.
+  // It performs POST /register or PUT /participations/update and verifies.
+  mtsRoomsEnsureAdmins_(String(state.sessionId),[email]);
   return {kind:'changed',account:String(d.account||''),
     detail:'Строка '+row+'; sessionId '+state.sessionId+
-      '; добавлено '+add.length+' ('+add.join(', ')+')'+
-      '; повышено до ADMIN '+promote.length+' ('+promote.join(', ')+')'};
+      '; '+(existing?'повышен до ADMIN: ':'приглашён как ADMIN: ')+email};
 }
 function mtsMeetingAdminsStats_(){
   return {checked:0,changed:0,skipped:0,unchanged:0,errors:0};
 }
 function mtsMeetingAdminsSummary_(job){
   const s=job.stats,total=job.mode==='all'?Math.max(0,job.lastRow-1):job.rows.length;
-  return 'Проверено строк: '+s.checked+' из '+total+
+  return 'Администратор: '+job.email+'; проверено строк: '+s.checked+' из '+total+
     '; встречи изменены: '+s.changed+'; уже ADMIN: '+s.unchanged+
     '; пропущено: '+s.skipped+'; ошибок: '+s.errors;
 }
@@ -149,7 +146,7 @@ function mtsMeetingAdminsRun_(continued){
         if(row>sh.getLastRow()){
           job.stats.skipped++;
         }else{
-          const r=mtsMeetingAdminsRow_(sh,map,row,remote);
+          const r=mtsMeetingAdminsRow_(sh,map,row,remote,job.email);
           job.stats[r.kind]++;
           if(r.kind==='changed')
             mtsMeetingAdminsJournal_(job,'готово',r.detail,r.account);
@@ -194,6 +191,19 @@ function mtsMeetingAdminsRun_(continued){
     return {error:true};
   }finally{lock.releaseLock();}
 }
+/**
+ * A previous production revision queued every teacher/manager as ADMIN.
+ * Its trigger is intentionally inert after this release; cancel its cursor.
+ */
+function mtsMeetingAdminsCancelLegacy_(){
+  const props=PropertiesService.getScriptProperties();
+  const had=!!props.getProperty('MTS_MEETING_ADMINS_V1');
+  for(const t of ScriptApp.getProjectTriggers())
+    if(t.getHandlerFunction()==='mtsMeetingAdminsContinue')
+      ScriptApp.deleteTrigger(t);
+  if(had)props.deleteProperty('MTS_MEETING_ADMINS_V1');
+  return had;
+}
 function mtsMeetingAdminsStart_(mode){
   const ui=SpreadsheetApp.getUi();
   const props=PropertiesService.getScriptProperties();
@@ -202,7 +212,7 @@ function mtsMeetingAdminsStart_(mode){
   if(existing&&existing.sheetId!==sh.getSheetId())
     throw Error('Незавершённая обработка относится к другому листу.');
   if(existing&&existing.mode!==mode)
-    throw Error('Сначала завершите текущую обработку администраторов ('+
+    throw Error('Сначала завершите текущую обработку одного администратора ('+
       existing.mode+'), затем запускайте другой режим.');
   let rows=[];
   if(mode==='selected'&&!existing){
@@ -217,24 +227,49 @@ function mtsMeetingAdminsStart_(mode){
   const total=existing?
     (existing.mode==='all'?Math.max(0,existing.lastRow-1):existing.rows.length):
     (mode==='selected'?rows.length:sh.getLastRow()-1);
+  let email=existing?existing.email:'';
+  if(!existing){
+    const input=ui.prompt('Один администратор для встреч',
+      'Введите email одного человека, которому требуется роль ADMIN '+
+      'на выбранных встречах (другие почты из таблицы НЕ используются):',
+      ui.ButtonSet.OK_CANCEL);
+    if(input.getSelectedButton()!==ui.Button.OK)return;
+    try{email=mtsMeetingAdminsEmail_(input.getResponseText());}
+    catch(e){ui.alert('Неверный email: '+String(e.message||e));return;}
+  }
+  const legacy=!!props.getProperty('MTS_MEETING_ADMINS_V1');
   const question=existing?
-    'Продолжить предыдущую обработку с сохранённой позиции?':
-    'Добавить преподавателей и менеджеров из '+total+
-    ' строк в администраторы существующих постоянных встреч?';
-  if(ui.alert('Добавление ADMIN',
-    question+'\nМеняется только участие указанных email: отсутствующие будут приглашены,'+
-    ' существующие участники получат роль ADMIN. Никто не удаляется.'+
-    '\nВладелец, ссылка, название и описание встречи НЕ меняются.'+
-    '\nДо '+MTS_MEETING_ADMINS.batch+' строк за запуск; остальное — автоматически.',
+    'Продолжить текущую обработку именно для '+email+' с сохранённой позиции?':
+    'Добавить ТОЛЬКО '+email+' как ADMIN в '+total+
+    (mode==='selected'?' выделенных строках?':' строках всего листа?');
+  if(ui.alert('Подтверждение одного ADMIN',
+    question+'\\nДругие почты преподавателей и менеджеров из таблицы НЕ добавляются.'+
+    '\\nЕсли человек уже участник, его роль будет повышена до ADMIN.'+
+    '\\nВладелец, ссылка, название и описание встречи не меняются; '+
+    'никто не удаляется.'+
+    (legacy?'\\nОбнаружена старая очередь добавления нескольких администраторов — она будет отменена.':'')+
+    '\\nОбрабатывается до '+MTS_MEETING_ADMINS.batch+
+    ' строк за запуск; остальное — автоматически.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   if(!existing){
-    const state={mode,runId:'admins-'+Utilities.getUuid(),next:mode==='all'?2:0,
-      rows:mode==='selected'?rows:[],lastRow:sh.getLastRow(),
-      sheetId:sh.getSheetId(),stats:mtsMeetingAdminsStats_()};
-    props.setProperty(MTS_MEETING_ADMINS.key,JSON.stringify(state));
+    const lock=LockService.getScriptLock();
+    if(!lock.tryLock(15000))throw Error('Другая операция со встречами выполняется.');
+    try{
+      if(mtsMeetingAdminsState_())throw Error('Проверка уже запущена; повторите команду.');
+      mtsMeetingAdminsCancelLegacy_();
+      const state={mode,runId:'single-admin-'+Utilities.getUuid(),
+        email,next:mode==='all'?2:0,
+        rows:mode==='selected'?rows:[],lastRow:sh.getLastRow(),
+        sheetId:sh.getSheetId(),stats:mtsMeetingAdminsStats_()};
+      props.setProperty(MTS_MEETING_ADMINS.key,JSON.stringify(state));
+    }finally{lock.releaseLock();}
   }
   return mtsMeetingAdminsRun_(false);
 }
 function mtsMeetingAdminsSelected(){return mtsMeetingAdminsStart_('selected');}
 function mtsMeetingAdminsAll(){return mtsMeetingAdminsStart_('all');}
-function mtsMeetingAdminsContinue(){return mtsMeetingAdminsRun_(true);}
+function mtsMeetingSingleAdminContinue(){return mtsMeetingAdminsRun_(true);}
+/** Obsolete trigger from previous release: never continue the multi-email job. */
+function mtsMeetingAdminsContinue(){
+  return {skipped:true,legacyQueueCancelled:mtsMeetingAdminsCancelLegacy_()};
+}
