@@ -338,8 +338,13 @@ function mtsLogged_mtsRoomsPreviewSelected(){
 
 function mtsLogged_mtsYdArchiveVerifyFromMenu(){
   return mtsMenuAuditRun_("Яндекс Диск",
-    "Сверить архив после смены Диска (только чтение)",
+    "Сверить файлы в настроенной папке (только чтение)",
     ()=>mtsYdArchiveVerifyFromMenu());
+}
+function mtsLogged_mtsYdArchiveApplyFromMenu(){
+  return mtsMenuAuditRun_("Миграция архива Яндекс",
+    "Применить проверенные пути архива",
+    ()=>mtsYdArchiveApplyFromMenu());
 }
 
 function mtsLogged_mtsMeetingAdminsSelected(){
