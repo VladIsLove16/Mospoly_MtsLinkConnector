@@ -63,7 +63,7 @@ function mtsYdArchiveVerifyOne_(get,folder){
   catch(e){
     const httpCode=Number(e&&e.httpCode)||0;
     return {...target,kind:'error',httpCode,
-      detail:'Яндекс API недоступен'+(httpCode?' (HTTP '+httpCode+'):'')};
+      detail:'Яндекс API недоступен'+(httpCode?' (HTTP '+httpCode+')':'')};
   }
   if(!file)return {...target,kind:'missing',detail:'В новой папке отсутствует '+target.filename};
   if(file.type!=='file')
