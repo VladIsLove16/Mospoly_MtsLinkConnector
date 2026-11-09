@@ -135,6 +135,7 @@ test('10-minute poll reuses the same readable ID for its summary and recording e
   f.ctx.Utilities.formatDate=(_at,_zone,pattern)=>
     pattern==='dd.MM.yyyy_HH-mm-ss-SSS'
       ?'02.11.2026_14-39-05-814':pattern==='yyyy-MM-dd'?'2026-11-02':'10';
+  f.properties.set('MTS_RECORD_DISCOVERY_COMPLETED_SLOT','2026-11-02-morning');
   f.ctx.mtsAuditRun_=id=>{started.push(id);return 'previous';};
   f.ctx.mtsRecordingAuditPoll_=(status,note,id,operation)=>
     reports.push({status,note,id,operation});
