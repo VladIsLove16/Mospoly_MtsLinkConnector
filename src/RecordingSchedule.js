@@ -14,39 +14,65 @@ const MTS_RECORD_SCHEDULE=Object.freeze({
   oldHandlers:['mtsCycleScheduled','mtsAutoDaily','mtsAutoPartnerDaily','mtsAutoMeetingDaily'],
   maxMs:150000
 });
-/** Independent discovery fallback: scheduled full cycles can be blocked by prior stages. */
+/** Two daily search windows; fallback is executed by the existing 10-minute poll.
+ * This does not add a third discovery time or a new user-owned trigger.
+ */
 const MTS_RECORD_DISCOVERY=Object.freeze({
-  nextKey:'MTS_RECORD_DISCOVERY_NEXT_AT',
-  lastKey:'MTS_RECORD_DISCOVERY_LAST_AT',
-  resultKey:'MTS_RECORD_DISCOVERY_LAST_RESULT',
-  intervalMs:120*60000,
-  retryMs:30*60000,
-  continueMs:10*60000
+  slotKey:'MTS_RECORD_DISCOVERY_COMPLETED_SLOT',
+  lastAtKey:'MTS_RECORD_DISCOVERY_LAST_AT',
+  lastAddedKey:'MTS_RECORD_DISCOVERY_LAST_ADDED',
+  retryKey:'MTS_RECORD_DISCOVERY_RETRY_V1',
+  retryMs:30*60000
 });
 function mtsRecordingScheduleProps_(){return PropertiesService.getScriptProperties();}
-function mtsRecordingDiscoveryDue_(now){
-  const next=Number(mtsRecordingScheduleProps_().getProperty(MTS_RECORD_DISCOVERY.nextKey));
-  return !Number.isFinite(next)||next<=0||(now||Date.now())>=next;
+function mtsRecordingDiscoverySlot_(at){
+  const date=at||new Date(),zone=MTS_RECORD_SCHEDULE.zone;
+  const day=Utilities.formatDate(date,zone,'yyyy-MM-dd');
+  const hour=Number(Utilities.formatDate(date,zone,'H'));
+  const minute=Number(Utilities.formatDate(date,zone,'m'));
+  const weekday=new Date(day+'T12:00:00Z').getUTCDay();
+  if(weekday<1||weekday>5||hour<9||hour>=18)return null;
+  const afternoon=hour>=16;
+  const windowStart=afternoon?16:9;
+  return {id:day+(afternoon?'-afternoon':'-morning'),
+    eligible:hour>windowStart||(hour===windowStart&&minute>=15)};
 }
-function mtsRecordingDiscoveryPlan_(ms,reason){
-  const props=mtsRecordingScheduleProps_();
-  props.setProperty(MTS_RECORD_DISCOVERY.nextKey,String(Date.now()+ms));
-  if(reason)props.setProperty(MTS_RECORD_DISCOVERY.resultKey,String(reason).slice(0,170));
+function mtsRecordingDiscoveryCompleted_(at){
+  const slot=mtsRecordingDiscoverySlot_(at);
+  return !!slot&&mtsRecordingScheduleProps_().getProperty(
+    MTS_RECORD_DISCOVERY.slotKey)===slot.id;
 }
-function mtsRecordingDiscoveryStatus_(){
-  const props=mtsRecordingScheduleProps_();
-  const last=props.getProperty(MTS_RECORD_DISCOVERY.lastKey);
-  const result=props.getProperty(MTS_RECORD_DISCOVERY.resultKey);
-  const next=Number(props.getProperty(MTS_RECORD_DISCOVERY.nextKey));
-  const show=s=>{
-    const date=new Date(s);
-    return Number.isFinite(date.getTime())
-      ?Utilities.formatDate(date,MTS_RECORD_SCHEDULE.zone,'dd.MM.yyyy HH:mm')
-      :'нет данных';
-  };
-  return {last:last?show(last):'ещё не выполнялся',
-    next:next>0?show(next):'при ближайшей десятиминутной проверке',
-    result:result||'нет данных'};
+function mtsRecordingDiscoveryDue_(at){
+  const now=at||new Date(),slot=mtsRecordingDiscoverySlot_(now);
+  if(!slot||!slot.eligible||mtsRecordingDiscoveryCompleted_(now))return false;
+  let retry=null;
+  try{retry=JSON.parse(mtsRecordingScheduleProps_().getProperty(
+    MTS_RECORD_DISCOVERY.retryKey)||'null');}catch(_){}
+  return !retry||retry.slot!==slot.id||!Number.isFinite(Number(retry.after))||
+    now.getTime()>=Number(retry.after);
+}
+function mtsRecordingDiscoveryRetry_(at){
+  const now=at||new Date(),slot=mtsRecordingDiscoverySlot_(now);
+  if(!slot)return;
+  mtsRecordingScheduleProps_().setProperty(MTS_RECORD_DISCOVERY.retryKey,
+    JSON.stringify({slot:slot.id,after:now.getTime()+MTS_RECORD_DISCOVERY.retryMs}));
+}
+function mtsRecordingDiscoveryMark_(report,at){
+  if(!report||report.complete!==true)return false;
+  const now=at||new Date(),slot=mtsRecordingDiscoverySlot_(now);
+  if(!slot)return false;
+  const p=mtsRecordingScheduleProps_();
+  p.setProperty(MTS_RECORD_DISCOVERY.slotKey,slot.id);
+  p.setProperty(MTS_RECORD_DISCOVERY.lastAtKey,now.toISOString());
+  p.setProperty(MTS_RECORD_DISCOVERY.lastAddedKey,String(report.added||0));
+  p.deleteProperty(MTS_RECORD_DISCOVERY.retryKey);
+  return true;
+}
+function mtsRecordingDiscoveryState_(){
+  const p=mtsRecordingScheduleProps_();
+  return {completedSlot:p.getProperty(MTS_RECORD_DISCOVERY.slotKey)||'нет',
+    lastAt:p.getProperty(MTS_RECORD_DISCOVERY.lastAtKey)||'нет',
+    lastAdded:p.getProperty(MTS_RECORD_DISCOVERY.lastAddedKey)||'нет'};
 }
 function mtsRecordingScheduleEnabled_(){
   const p=mtsRecordingScheduleProps_();
@@ -126,43 +152,37 @@ function mtsRecordingScheduleRun_(mode){
       return {skipped:true,reason:'Выполняется полный цикл'};
     }
   }
-  // Independently scan for new MTS records at a bounded cadence even if the
-  // earlier partners/meeting stages of the full cycle are blocked. The other
-  // 10-minute ticks remain completely local, including an empty queue.
-  const discoverDue=mode==='poll'&&mtsRecordingDiscoveryDue_(Date.now());
-  if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_()){
-    return {skipped:true,reason:'Нет ожидающих операций; поиск записей ещё не наступил'};
-  }
+  // Twice-daily fallback: the full cycle can be blocked before its records
+  // stage, but a due search must still run at ~09:15 and ~16:15 Moscow.
+  // All other empty 10-minute ticks remain sheet-only with no MTS API calls.
+  const discoverDue=mode==='poll'&&mtsRecordingDiscoveryDue_(new Date());
+  if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_())
+    return {skipped:true,reason:'Нет активных задач и нового окна поиска'};
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000)){
     log('пропущено','Другая обработка записей выполняется');
     return {skipped:true,reason:'Другая обработка записей выполняется'};
   }
   const previous=typeof mtsAuditRun_==='function'?mtsAuditRun_(runId):'';
+  // Re-check after acquiring the lock: another scheduled stage may have
+  // completed the same window since the initial poll decision.
+  const doDiscover=mode==='poll'&&mtsRecordingDiscoveryDue_(new Date());
   try{
-    if(discoverDue){
-      // Set a 30-minute retry *before* API calls so repeated failures never
-      // hammer MTS at every 10-minute tick.
-      mtsRecordingDiscoveryPlan_(MTS_RECORD_DISCOVERY.retryMs,'поиск начат; подтверждение ожидается');
-      mtsRecordingScheduleProps_().setProperty(MTS_RECORD_DISCOVERY.lastKey,
-        new Date().toISOString());
-    }
     const ctx={index:mtsAutoIndex_(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
     const report={mode,at:new Date().toISOString()};
     // No partner sync, no meeting creation/updates, no public link publishing.
-    if(mode==='discover'||discoverDue){
+    if(mode==='discover'||doDiscover){
       report.discover=mtsAutoDiscover_(ctx);
-      if(discoverDue){
+      if(doDiscover){
         const d=report.discover;
-        const summary='Владельцев: '+(d.owners||0)+
-          '; проверено: '+(d.checked||0)+
-          '; найдено у МТС: '+(d.remote||0)+
-          '; совпало с привязанными встречами: '+(d.matched||0)+
-          '; добавлено в «МТС Записи»: '+(d.added||0)+
-          '; все владельцы проверены: '+(d.complete?'да':'нет');
-        mtsRecordingDiscoveryPlan_(d.complete
-          ?MTS_RECORD_DISCOVERY.intervalMs:MTS_RECORD_DISCOVERY.continueMs,summary);
-        log('выполнено',summary);
+        if(d.complete)mtsRecordingDiscoveryMark_(d);
+        const summary='Автопоиск: владельцев '+(d.owners||0)+
+          ', МТС вернул '+(d.remote||0)+
+          ', совпало со встречами '+(d.matched||0)+
+          ', добавлено в «МТС Записи» '+(d.added||0)+
+          ', проверка завершена '+(d.complete?'да':'нет');
+        if(typeof mtsRecordingAuditPoll_==='function')
+          mtsRecordingAuditPoll_('выполнено',summary,runId,'Поиск записей');
       }
     }
     if(Date.now()<ctx.deadline)report.check=mtsAutoCheckConversions_(ctx);
@@ -172,7 +192,7 @@ function mtsRecordingScheduleRun_(mode){
     if(Date.now()<ctx.deadline)report.uploadCheck=mtsAutoCheckUploads_(ctx);
     Logger.log(JSON.stringify(report));
     log('выполнено',(report.discover
-        ?'Найдено новых записей: '+(report.discover.added||0)+', ':'')+
+        ?'Новых записей: '+(report.discover.added||0)+', ':'')+
       'MP4 проверено: '+(report.check?.checked||0)+
       ', готово: '+(report.check?.done||0)+
       ', запущено конвертаций: '+(report.convert?.started||0)+
@@ -182,11 +202,11 @@ function mtsRecordingScheduleRun_(mode){
       ', подтверждено загрузок: '+(report.uploadCheck?.done||0));
     return report;
   }catch(e){
-    // Do not expose OAuth secrets, URLs, or third-party API messages to the
-    // sheet. Failed discovery has a bounded retry and a visible status.
-    if(discoverDue)mtsRecordingScheduleProps_().setProperty(
-      MTS_RECORD_DISCOVERY.resultKey,
-      'ошибка поиска; подробности: Apps Script → Выполнения');
+    // A failing owner query must not hammer the API at every poll.
+    // The next permitted try remains in the SAME morning/afternoon window.
+    if(doDiscover)mtsRecordingDiscoveryRetry_();
+    // Keep API error details in restricted Apps Script Executions; never
+    // inadvertently copy OAuth-bearing URLs or headers to the sheet.
     log('ошибка','Ошибка проверки записей. Подробности: Apps Script → Выполнения');
     throw e;
   }finally{
