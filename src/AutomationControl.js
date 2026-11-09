@@ -55,6 +55,7 @@ function mtsUnifiedStatusFromMenu(){
     const s=mtsUnifiedSnapshot_();
     const lines=['Единая автоматизация: '+(s.configured?'НАСТРОЕНА':'ТРЕБУЕТ ПРОВЕРКИ'),
       'Два полных цикла: ~09:15 и ~16:15 по будням, МСК',
+      'Новые записи: утром и вечером, независимо от ошибок предшествующих этапов полного цикла',
       'Проверка незавершённых записей: каждые 10 минут с 09:00 до 18:00, пн–пт',
       'Установлены: '+(s.present.join(', ')||'нет'),
       'Отсутствуют: '+(s.missing.join(', ')||'нет'),
@@ -65,6 +66,12 @@ function mtsUnifiedStatusFromMenu(){
       'Пауза полного цикла: '+(s.paused?'ДА':'нет'),
       'Публичные ссылки Яндекса: '+(s.publicSharing?'ВКЛЮЧЕНЫ — проверьте настройки':'выключены'),
       'Удаление записей: только вручную, никогда по расписанию.'];
+    if(typeof mtsRecordingDiscoveryState_==='function'){
+      const d=mtsRecordingDiscoveryState_();
+      lines.push('Последний завершённый поиск: '+d.lastAt,
+        'Последнее окно поиска: '+d.completedSlot,
+        'Новых записей в последнем завершённом поиске: '+d.lastAdded);
+    }
     SpreadsheetApp.getUi().alert(lines.join('\n'));
     return s;
   }catch(e){mtsRoomsError_(e);}
