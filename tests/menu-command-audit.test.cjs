@@ -26,6 +26,7 @@ function fixture(){
   mtsCycleOpenJournal:()=>{calls.push(['journal']);},
   mtsVersionFromMenu:()=>{calls.push(['version']);},
   mtsYdArchiveVerifyFromMenu:()=>{calls.push(['archive']);},
+  mtsYdArchiveApplyFromMenu:()=>{calls.push(['archive-apply']);return {complete:true};},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -35,10 +36,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 65 commands are routed through declared static journal wrappers',()=>{
+test('all 66 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,65);
+ assert.equal(f.items.length,66);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -119,4 +120,18 @@ test('both new administrator commands appear in update section and are audited',
    ['admins:selected','admins:all']);
  assert.equal(f.audits.length,4);
  assert.ok(f.audits.every(x=>x[5]==='Добавление администратора'));
+});
+
+test('Yandex archive apply is a separate audited and discoverable menu action',()=>{
+ const f=fixture();
+ f.ctx.onOpen();
+ const verify=f.items.find(x=>x.handler==='mtsLogged_mtsYdArchiveVerifyFromMenu');
+ const apply=f.items.find(x=>x.handler==='mtsLogged_mtsYdArchiveApplyFromMenu');
+ assert.ok(verify);assert.ok(apply);
+ assert.match(verify.label,/только чтение/);
+ assert.match(apply.label,/Применить проверенные пути/);
+ assert.equal(f.ctx.mtsLogged_mtsYdArchiveApplyFromMenu().complete,true);
+ assert.deepEqual(f.calls.map(x=>x[0]),['archive-apply']);
+ assert.deepEqual(f.audits.map(x=>x[3]),['вызвана','обработчик вернулся']);
+ assert.ok(f.audits.every(x=>x[5]==='Миграция архива Яндекс'));
 });
