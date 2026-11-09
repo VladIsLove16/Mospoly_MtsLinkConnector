@@ -109,7 +109,7 @@ test('audit sheet failure does not prevent a user command',()=>{
 test('both new administrator commands appear in update section and are audited',()=>{
  const f=fixture();
  f.ctx.onOpen();
- const labels=f.items.filter(x=>x.label.includes('Добавить администратора'));
+ const labels=f.items.filter(x=>x.label.includes('Добавить одного администратора'));
  assert.equal(labels.length,2);
  assert.equal(labels[0].handler,'mtsLogged_mtsMeetingAdminsSelected');
  assert.equal(labels[1].handler,'mtsLogged_mtsMeetingAdminsAll');
