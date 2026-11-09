@@ -362,7 +362,20 @@ function mtsAutoRecordingsRun_(options){
   try{
     const ctx={index:mtsAutoIndex_(),deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
     const report={at:new Date().toISOString(),meetings:ctx.index.size};
-    report.discover=mtsAutoDiscover_(ctx);
+    // Scheduled full cycle and independent poll share the SAME twice-daily
+    // slot. If the fallback already scanned this slot, do not scan again.
+    const alreadyScanned=options.scheduled===true&&
+      typeof mtsRecordingDiscoveryCompleted_==='function'&&
+      mtsRecordingDiscoveryCompleted_(new Date());
+    if(alreadyScanned){
+      report.discover={owners:0,remote:0,matched:0,added:0,
+        complete:true,skipped:true};
+    }else{
+      report.discover=mtsAutoDiscover_(ctx);
+      if(options.scheduled===true&&report.discover.complete===true&&
+         typeof mtsRecordingDiscoveryMark_==='function')
+        mtsRecordingDiscoveryMark_(report.discover);
+    }
     if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
     if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
     if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
