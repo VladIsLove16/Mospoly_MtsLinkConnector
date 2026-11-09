@@ -62,19 +62,18 @@ function mtsYdArchiveVerifyOne_(get,folder){
   try{file=mtsYdGetResource_(target.path);}
   catch(e){
     const httpCode=Number(e&&e.httpCode)||0;
-    return {kind:'error',httpCode,
-      detail:'Яндекс API недоступен'+(httpCode?' (HTTP '+httpCode+')':''),
-      ...target};
+    return {...target,kind:'error',httpCode,
+      detail:'Яндекс API недоступен'+(httpCode?' (HTTP '+httpCode+'):'')};
   }
-  if(!file)return {kind:'missing',detail:'В новой папке отсутствует '+target.filename,...target};
+  if(!file)return {...target,kind:'missing',detail:'В новой папке отсутствует '+target.filename};
   if(file.type!=='file')
-    return {kind:'mismatch',detail:'По ожидаемому пути находится не файл',...target};
+    return {...target,kind:'mismatch',detail:'По ожидаемому пути находится не файл'};
   const actual=mtsYdArchiveVerifySize_(file.size);
-  if(!actual)return {kind:'mismatch',detail:'Размер файла на Диске отсутствует или равен нулю',...target};
-  if(actual!==expected)return {kind:'mismatch',
-    detail:'Размер не совпадает: ожидается '+expected+', найден '+actual+' байт',...target};
-  return {kind:'verified',detail:'Файл и размер '+actual+' байт подтверждены',
-    bytes:actual,...target};
+  if(!actual)return {...target,kind:'mismatch',detail:'Размер файла на Диске отсутствует или равен нулю'};
+  if(actual!==expected)return {...target,kind:'mismatch',
+    detail:'Размер не совпадает: ожидается '+expected+', найден '+actual+' байт'};
+  return {...target,kind:'verified',detail:'Файл и размер '+actual+' байт подтверждены',
+    bytes:actual};
 }
 function mtsYdArchiveVerifyFolder_(){
   mtsYdRequest_('get','/'); // Validate OAuth; no mutation.
