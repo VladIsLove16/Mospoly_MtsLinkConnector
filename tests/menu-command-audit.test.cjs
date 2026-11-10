@@ -29,6 +29,8 @@ function fixture(){
   mtsYdArchiveApplyFromMenu:()=>{calls.push(['archive-apply']);return {complete:true};},
   mtsRecHistoricalFromMenu:()=>{calls.push(['history-recordings']);return {complete:true};},
   mtsRecTeacherBackfillFromMenu:()=>{calls.push(['teacher-backfill']);return {complete:true};},
+  mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
+  mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -38,10 +40,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 68 commands are routed through declared static journal wrappers',()=>{
+test('all 70 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,68);
+ assert.equal(f.items.length,70);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -156,4 +158,16 @@ test('teacher backfill has its own audited menu action',()=>{
  assert.equal(f.ctx.mtsLogged_mtsRecTeacherBackfillFromMenu().complete,true);
  assert.deepEqual(f.calls.map(x=>x[0]),['teacher-backfill']);
  assert.ok(f.audits.every(x=>x[5]==='Преподаватели записей'));
+});
+
+test('viewer URL audit and explicit repair use distinct journaled menu actions',()=>{
+ const f=fixture();f.ctx.onOpen();
+ for(const fn of ['Audit','Apply']){
+   const handler='mtsLogged_mtsRecViewer'+fn+'FromMenu';
+   const hit=f.items.find(x=>x.handler===handler);
+   assert.ok(hit);
+   assert.equal(f.ctx[handler]().complete,true);
+ }
+ assert.deepEqual(f.calls.map(x=>x[0]),['links-audit','links-apply']);
+ assert.equal(f.audits.filter(x=>x[5]==='Ссылки онлайн-записей').length,4);
 });
