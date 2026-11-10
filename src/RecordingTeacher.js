@@ -153,7 +153,9 @@ function mtsRecTeacherBackfillRun_(continued){
           // Re-read the cell immediately before a write. A manually set
           // value must never be overwritten by background continuation.
           const cell=sh.getRange(state.next,teacherCol);
-          if(!cell.getDisplayValue().trim()){
+          const formula=typeof cell.getFormula==='function'?
+            String(cell.getFormula()||''):'';
+          if(!cell.getDisplayValue().trim()&&!formula){
             cell.setValue(item.value);
             state.totals.filled++;
           }else state.totals.existing++;
