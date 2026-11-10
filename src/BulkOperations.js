@@ -439,18 +439,37 @@ function mtsBulkDiscover_(scope) {
       },errors);
       return;
     }
-    const groups = new Map();
-    candidates.forEach(item => {
-      const key=String(item.state.ownerId);
-      if (!groups.has(key)) groups.set(key,{from:item.from, items:[]});
-      const group=groups.get(key);
-      if (item.from < group.from) group.from=item.from;
-      group.items.push(item);
-    });
+    // A permanent session may have online recordings under past owners.
+    // Only exact session IDs from the selected rows can be matched.
+    const bySession=new Map(),candidatesBySession=new Map();
+    for(const item of candidates){
+      const sid=String(item.state.sessionId);
+      if(bySession.has(sid))
+        throw Error('ID сессии '+sid+' указан в нескольких строках листа.');
+      bySession.set(sid,{...item.state,sessionId:sid,
+        ownerId:String(item.state.ownerId),eventId:String(item.state.eventId||'')});
+      candidatesBySession.set(sid,item);
+    }
+    const resolved=mtsRecDiscoverySources_(bySession),groups=new Map();
+    for(const [owner,sessions] of resolved.groups){
+      for(const sid of sessions.keys()){
+        const item=candidatesBySession.get(sid);
+        if(!item)continue;
+        if(!groups.has(owner))groups.set(owner,{from:item.from,items:[]});
+        const group=groups.get(owner);
+        if(item.from<group.from)group.from=item.from;
+        group.items.push(item);
+      }
+    }
+    errors.push(...resolved.warnings);
     const owners=[...groups.entries()];
     const book=SpreadsheetApp.getActiveSpreadsheet();
     const cursorKey='MTS_BULK_DISCOVER_CURSOR_'+book.getId()+'_'+sh.getSheetId()+'_'+scope;
-    const fingerprint=mtsBulkDiscoverFingerprint_(sh,candidates,scope);
+    const fingerprint=Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      mtsBulkDiscoverFingerprint_(sh,candidates,scope)+'|'+
+      owners.map(([id,group])=>id+':'+group.items.map(
+        x=>x.state.sessionId).sort().join(',')).join('|')));
     const props=PropertiesService.getScriptProperties();
     let progress={fingerprint,next:0,done:0};
     try {
@@ -462,7 +481,8 @@ function mtsBulkDiscover_(scope) {
     if (!mtsBulkConfirm_('Поиск записей',
       (scope==='all'?'Всего строк в листе: ':'Выделено строк: ')+rows.length+
       '. Подтверждено встреч: '+candidates.length+
-      ' ('+owners.length+' владельцев).\n' +
+      ' ('+owners.length+' владельцев, включая '+resolved.historical+
+      ' исторических связей).\n' +
       (progress.next ? 'Продолжить с владельца '+(progress.next+1)+' из '+owners.length+
         ', уже просмотрено встреч: '+progress.done+'.\n' : '')+
       'Поиск будет продолжаться порциями до конца выделения. Новые записи попадут в «МТС Записи».\n' +
@@ -470,6 +490,7 @@ function mtsBulkDiscover_(scope) {
     const dest=mtsRecSheet_();
     const stats={[scope==='all'?'Всего строк в листе':'Выделено строк']:rows.length,
       'Встреч с проверенным ID':candidates.length,
+      'Исторических связей с прежними владельцами':resolved.historical,
       'Проверено встреч за запуск':0,'Найдено записей':0,'Добавлено в журнал':0};
     const began=Date.now();
     mtsBulkLock_(() => {
