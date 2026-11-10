@@ -27,6 +27,7 @@ function fixture(){
   mtsVersionFromMenu:()=>{calls.push(['version']);},
   mtsYdArchiveVerifyFromMenu:()=>{calls.push(['archive']);},
   mtsYdArchiveApplyFromMenu:()=>{calls.push(['archive-apply']);return {complete:true};},
+  mtsRecHistoricalFromMenu:()=>{calls.push(['history-recordings']);return {complete:true};},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -36,10 +37,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 66 commands are routed through declared static journal wrappers',()=>{
+test('all 67 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,66);
+ assert.equal(f.items.length,67);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -134,4 +135,14 @@ test('Yandex archive apply is a separate audited and discoverable menu action',(
  assert.deepEqual(f.calls.map(x=>x[0]),['archive-apply']);
  assert.deepEqual(f.audits.map(x=>x[3]),['вызвана','обработчик вернулся']);
  assert.ok(f.audits.every(x=>x[5]==='Миграция архива Яндекс'));
+});
+
+test('one-time old-owner recovery is in recording search menu and audited independently',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const found=f.items.find(x=>x.handler==='mtsLogged_mtsRecHistoricalFromMenu');
+ assert.ok(found);
+ assert.match(found.label,/разово/);
+ assert.equal(f.ctx.mtsLogged_mtsRecHistoricalFromMenu().complete,true);
+ assert.deepEqual(f.calls.map(x=>x[0]),['history-recordings']);
+ assert.ok(f.audits.every(x=>x[5]==='Поиск архивных записей'));
 });
