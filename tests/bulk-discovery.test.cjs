@@ -81,8 +81,6 @@ function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=cou
       base64EncodeWebSafe:bytes=>Buffer.from(bytes).toString('base64url')
     }
   });
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../src/RecordingOwners.js'),'utf8'),ctx,
-    {filename:'src/RecordingOwners.js'});
   vm.runInContext(source,ctx,{filename:'src/BulkOperations.js'});
   return {ctx,records,reports,apiCalls,properties,notes};
 }
