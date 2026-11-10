@@ -1,12 +1,10 @@
 /**
- * Attribution of an original MTS recording to a teacher.
+ * Source teacher metadata for MTS recordings from the exact permanent
+ * sessionId, NEVER from discipline text or the MTS room owner.
  *
- * A DISCIPLINE is not an identity: a single subject can have several
- * teachers. Only the exact permanent meeting sessionId stored with each
- * record can connect it to the master sheet. One unique name -> fill;
- * multiple names -> leave blank for human confirmation.
- *
- * No attempt is made to equate the room OWNER / event creator with teacher.
+ * The master sheet can legitimately list multiple teachers for one meeting.
+ * Copy the whole teacher cell/list without guessing who taught each session.
+ * Only conflicting DUPLICATE sessionId mappings require manual resolution.
  */
 const MTS_REC_TEACHER=Object.freeze({
   key:'MTS_RECORD_TEACHER_BACKFILL_V1',
@@ -15,27 +13,22 @@ const MTS_REC_TEACHER=Object.freeze({
   marginMs:15000,
   chunk:100
 });
-function mtsRecTeacherUnique_(input){
+function mtsRecTeacherValue_(input){
+  // Preserve a teacher list exactly as it appears in an individual cell.
+  // Separate values from multiple teacher columns with newlines; remove only
+  // identical duplicate cells. NEVER split names on commas, slashes, "и".
   const candidates=(Array.isArray(input)?input:[input])
     .map(x=>String(x==null?'':x).trim()).filter(Boolean);
-  if(!candidates.length)return '';
-  // One cell with multiple persons is NOT proof of which teacher led a
-  // particular recording. Be deliberately conservative.
-  if(candidates.some(x=>/[\r\n;,\/]|(?:\s+(?:и|and|&)\s+)/i.test(x)))
-    return '';
-  const seen=new Set(),distinct=[];
+  const seen=new Set(),values=[];
   for(const item of candidates){
     const key=item.replace(/\s+/g,' ').trim().toLowerCase();
-    if(!seen.has(key)){seen.add(key);distinct.push(item.replace(/\s+/g,' '));}
+    if(!seen.has(key)){seen.add(key);values.push(item);}
   }
-  return distinct.length===1?distinct[0]:'';
+  return values.join('\n');
 }
 function mtsRecTeacherCandidates_(input){
-  const candidates=(Array.isArray(input)?input:[input])
-    .map(x=>String(x==null?'':x).trim()).filter(Boolean);
-  if(!candidates.length)return {kind:'missing',value:''};
-  const only=mtsRecTeacherUnique_(candidates);
-  return only?{kind:'unique',value:only}:{kind:'ambiguous',value:''};
+  const value=mtsRecTeacherValue_(input);
+  return value?{kind:'sourced',value}:{kind:'missing',value:''};
 }
 /**
  * Snapshot of verified permanent session IDs and teacher cells.
@@ -108,7 +101,7 @@ function mtsRecTeacherSummary_(state){
   return 'Обработано строк: '+t.scanned+' из '+total+
     '; заполнено преподавателей: '+t.filled+
     '; уже заполнено: '+t.existing+
-    '; несколько кандидатов: '+t.ambiguous+
+    '; конфликтов ID сессии: '+t.ambiguous+
     '; преподаватель не указан: '+t.missing+
     '; сессия не найдена: '+t.unmatched;
 }
@@ -152,7 +145,7 @@ function mtsRecTeacherBackfillRun_(continued){
         else if(!item)state.totals.unmatched++;
         else if(item.kind==='ambiguous')state.totals.ambiguous++;
         else if(item.kind==='missing')state.totals.missing++;
-        else if(item.kind==='unique'){
+        else if(item.kind==='sourced'){
           // Re-read the cell immediately before a write. A manually set
           // value must never be overwritten by background continuation.
           const cell=sh.getRange(state.next,teacherCol);
@@ -177,7 +170,7 @@ function mtsRecTeacherBackfillRun_(continued){
     }else mtsRecTeacherSchedule_();
     if(!continued)
       SpreadsheetApp.getUi().alert('Дозаполнение преподавателей',
-        summary+'\nНезаполненные и неоднозначные записи нужно проверить вручную. '+
+        summary+'\nЗаписи без привязки или с конфликтом ID сессии проверьте вручную. '+
         'Никакие существующие имена не заменены.'+
         (complete?'':'\nПродолжение запланировано автоматически.'),
         SpreadsheetApp.getUi().ButtonSet.OK);
@@ -208,8 +201,9 @@ function mtsRecTeacherBackfillFromMenu(){
     existing?'Продолжить со строки '+existing.next+'?':
       'Дозаполнить пустой столбец «Преподаватель» по ID постоянной встречи?';
   if(ui.alert('Дозаполнение преподавателей — весь лист',
-    question+'\nЕсли у встречи указано несколько преподавателей, '+
-    'имя не выбирается наугад. Все уже заполненные значения сохраняются.'+
+    question+'\nВесь список преподавателей из встречи переносится целиком. '+
+    'Конфликтующие привязки одного ID сессии пропускаются. '+
+    'Все уже заполненные значения сохраняются.'+
     '\nМТС API, конвертация и Яндекс Диск не вызываются.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   if(!existing||reset){
