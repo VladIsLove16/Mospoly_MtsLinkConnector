@@ -46,9 +46,9 @@ function mtsRecDiscoverForMeeting() {
       if (existing.has(String(record.id))) continue;
       const obj = {
         'Дисциплина': sourceData.title,
-        'Преподаватель': typeof mtsRecTeacherUnique_==='function'&&
+        'Преподаватель': typeof mtsRecTeacherValue_==='function'&&
           (!state.link||String(state.link).trim()===String(sourceData.link).trim())?
-          mtsRecTeacherUnique_(sourceData.description):'',
+          mtsRecTeacherValue_(sourceData.description):'',
         'Аккаунт': state.ownerEmail || sourceData.account,
         'ID сессии': String(state.sessionId),
         'ID записи': String(record.id),
