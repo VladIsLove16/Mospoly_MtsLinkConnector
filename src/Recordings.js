@@ -35,9 +35,19 @@ function mtsRecDiscoverForMeeting() {
     const roomOwnerId = state.ownerId;
     const sourceData = mtsRoomsRow_(source, row, map);
     const from = mtsRecFromDate_(source, row, map);
-    const records = mtsRecAllRecords_(from, roomOwnerId);
-    const filtered = records.filter(r =>
-      String(r.eventSession && r.eventSession.id) === String(state.sessionId));
+    const sessionId=String(state.sessionId);
+    const ownerSources=mtsRecDiscoverySources_(new Map([[sessionId,{
+      sessionId,eventId:String(state.eventId||''),ownerId:roomOwnerId,
+      recordingOwnerIds:state.recordingOwnerIds||[]
+    }]]));
+    const all=new Map();
+    for(const [ownerId,sessions] of ownerSources.groups){
+      if(!sessions.has(sessionId))continue;
+      for(const item of mtsRecAllRecords_(from,ownerId))
+        if(String(item.eventSession&&item.eventSession.id||'')===sessionId&&
+           item.id!=null)all.set(String(item.id),item);
+    }
+    const filtered=[...all.values()];
     const dest = mtsRecSheet_();
     const existing = mtsRecExistingIds_(dest);
     let added = 0;
@@ -63,7 +73,9 @@ function mtsRecDiscoverForMeeting() {
       'Встреча: ' + sourceData.title + '\n' +
       'Найдено записей: ' + filtered.length + '\n' +
       'Добавлено в «МТС Записи»: ' + added + '\n' +
-      'Уже были в таблице: ' + (filtered.length - added) + '\n\n' +
+      'Уже были в таблице: ' + (filtered.length - added) +
+      (ownerSources.warnings.length?'\nИсторические владельцы требуют проверки:\n'+
+        ownerSources.warnings.slice(0,5).join('\n'):'')+'\n\n' +
       'Если записей нет, проверьте доступ API «Записи — чтение» ' +
       'и настройку MTS_RECORDS_FROM.'
     );
