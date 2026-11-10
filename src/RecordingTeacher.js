@@ -101,7 +101,7 @@ function mtsRecTeacherSummary_(state){
   return 'Обработано строк: '+t.scanned+' из '+total+
     '; заполнено преподавателей: '+t.filled+
     '; уже заполнено: '+t.existing+
-    '; несколько кандидатов: '+t.ambiguous+
+    '; конфликтов ID сессии: '+t.ambiguous+
     '; преподаватель не указан: '+t.missing+
     '; сессия не найдена: '+t.unmatched;
 }
@@ -170,7 +170,7 @@ function mtsRecTeacherBackfillRun_(continued){
     }else mtsRecTeacherSchedule_();
     if(!continued)
       SpreadsheetApp.getUi().alert('Дозаполнение преподавателей',
-        summary+'\nНезаполненные и неоднозначные записи нужно проверить вручную. '+
+        summary+'\nЗаписи без привязки или с конфликтом ID сессии проверьте вручную. '+
         'Никакие существующие имена не заменены.'+
         (complete?'':'\nПродолжение запланировано автоматически.'),
         SpreadsheetApp.getUi().ButtonSet.OK);
@@ -201,8 +201,9 @@ function mtsRecTeacherBackfillFromMenu(){
     existing?'Продолжить со строки '+existing.next+'?':
       'Дозаполнить пустой столбец «Преподаватель» по ID постоянной встречи?';
   if(ui.alert('Дозаполнение преподавателей — весь лист',
-    question+'\nЕсли у встречи указано несколько преподавателей, '+
-    'имя не выбирается наугад. Все уже заполненные значения сохраняются.'+
+    question+'\nВесь список преподавателей из встречи переносится целиком. '+
+    'Конфликтующие привязки одного ID сессии пропускаются. '+
+    'Все уже заполненные значения сохраняются.'+
     '\nМТС API, конвертация и Яндекс Диск не вызываются.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   if(!existing||reset){
