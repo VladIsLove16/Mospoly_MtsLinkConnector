@@ -129,3 +129,29 @@ test('already verified file gets a private link but never writes a public link',
   assert.equal(c.get('Яндекс: ссылка'),'');
   assert.throws(()=>f.ctx.mtsYdConfirmFile_(c,{type:'file',size:1}),/Несовпадение размера/);
 });
+
+test('new record with same viewer URL is added without a misleading link',()=>{
+  const f=fixture();f.ctx.mtsRecSheet_();
+  const firstLink='https://my.mts-link.ru/j/57009065/27121321464/record-new/26662411563';
+  const rows=f.sh.rows,cols=f.ctx.mtsRecColumns_(f.sh);
+  rows[1][cols['мтс: просмотр записи']-1]=firstLink;
+  const before=f.sh.getLastRow();
+  f.ctx.Logger={log:()=>{}};
+  f.ctx.mtsRecAppend_(f.sh,{
+    'ID записи':'999999991','ID сессии':'26589061196',
+    'МТС: просмотр записи':firstLink,'Дисциплина':'Методология DevOps'
+  });
+  assert.equal(f.sh.getLastRow(),before+1);
+  assert.equal(rows.at(-1)[cols['мтс: просмотр записи']-1],'');
+  assert.equal(rows.at(-1)[cols['id записи']-1],'999999991');
+});
+
+test('missing-only reconciliation is blocked from reintroducing an existing duplicate URL',()=>{
+  const f=fixture();f.ctx.mtsRecSheet_();
+  const firstLink='https://my.mts-link.ru/j/57009065/27121321464/record-new/26662411563';
+  const cols=f.ctx.mtsRecColumns_(f.sh);
+  f.sh.rows[1][cols['мтс: просмотр записи']-1]=firstLink;
+  const c=f.ctx.mtsRecContext_(f.sh,3);
+  assert.throws(()=>c.set('МТС: просмотр записи',firstLink),/Одинаковая ссылка/);
+  assert.equal(c.get('МТС: просмотр записи'),'');
+});
