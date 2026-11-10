@@ -89,15 +89,15 @@ function fixture({meetings=[
     key:'MTS_RECORD_TEACHER_BACKFILL_V1'};
 }
 
-test('unique-name rule rejects lists, duplicate lesson teachers and ambiguous separators',()=>{
-  const f=fixture(),fn=f.ctx.mtsRecTeacherUnique_;
+test('teacher list is copied as provided, with multiple people in the same cell',()=>{
+  const f=fixture(),fn=f.ctx.mtsRecTeacherValue_;
   assert.equal(fn(['Иванов И.И.']),'Иванов И.И.');
   assert.equal(fn([' Иванов И.И. ','иванов и.и.']),'Иванов И.И.');
-  assert.equal(fn(['Иванов И.И.','Петров П.П.']),'');
-  assert.equal(fn(['Иванов И.И.; Петров П.П.']),'');
-  assert.equal(fn(['Иванов И.И.\nПетров П.П.']),'');
-  assert.equal(fn(['Иванов И.И. и Петров П.П.']),'');
-  assert.equal(fn(['Иванов И.И. / Петров П.П.']),'');
+  assert.equal(fn(['Иванов И.И.','Петров П.П.']),'Иванов И.И.\nПетров П.П.');
+  assert.equal(fn(['Иванов И.И.; Петров П.П.']),'Иванов И.И.; Петров П.П.');
+  assert.equal(fn(['Иванов И.И.\nПетров П.П.']),'Иванов И.И.\nПетров П.П.');
+  assert.equal(fn(['Иванов И.И. и Петров П.П.']),'Иванов И.И. и Петров П.П.');
+  assert.equal(fn(['Иванов И.И. / Петров П.П.']),'Иванов И.И. / Петров П.П.');
   assert.equal(fn([]),'');
 });
 
@@ -105,25 +105,26 @@ test('index is based on permanent meeting sessionId, never discipline or room ow
   const f=fixture(),index=f.ctx.mtsRecTeacherIndex_();
   assert.equal(index.get('1001').value,'Иванов И.И.');
   assert.equal(index.get('1002').value,'Петров П.П.');
-  assert.equal(index.get('1003').kind,'ambiguous');
+  assert.equal(index.get('1003').kind,'sourced');
+  assert.equal(index.get('1003').value,'Иванов И.И.; Петров П.П.');
   assert.equal(index.get('1004').kind,'missing');
   assert.equal(index.get('1005').kind,'ambiguous');
   assert.equal(index.has('1999'),false);
 });
 
-test('existing records: missing-only fill, ambiguous and unknown remain blank, manual values/formulas retained',()=>{
+test('existing records: preserve teacher list, unknown and duplicate-session conflicts stay blank, manual values/formulas retained',()=>{
   const f=fixture();
   const res=f.ctx.mtsRecTeacherBackfillFromMenu();
   assert.equal(res.complete,true);
   assert.equal(res.totals.scanned,8);
-  assert.equal(res.totals.filled,2);
-  assert.equal(res.totals.ambiguous,2);
+  assert.equal(res.totals.filled,3);
+  assert.equal(res.totals.ambiguous,1);
   assert.equal(res.totals.missing,1);
   assert.equal(res.totals.unmatched,1);
   assert.equal(res.totals.existing,2);
-  assert.deepEqual(f.writes.map(w=>w.row),[2,3]);
+  assert.deepEqual(f.writes.map(w=>w.row),[2,3,4]);
   assert.deepEqual(f.records.map(x=>x['Преподаватель']),[
-    'Иванов И.И.','Петров П.П.','','','','','Ручной преподаватель',''
+    'Иванов И.И.','Петров П.П.','Иванов И.И.; Петров П.П.','','','','Ручной преподаватель',''
   ]);
   assert.equal(f.records[7].formula,'=FORMULA()');
   assert.equal(f.props.has(f.key),false);
@@ -200,4 +201,11 @@ test('stale meeting link cannot attribute an old teacher to current session',()=
   const r=f.ctx.mtsRecTeacherBackfillFromMenu();
   assert.equal(r.totals.unmatched,1);
   assert.equal(f.writes.length,0);
+});
+
+test('two teachers from separate master columns are both kept for the same session',()=>{
+  const f=fixture({meetings:[meeting(1001,'Иванов И.И.')],records:[recording(1,1001)]});
+  const entry=f.ctx.mtsRecTeacherCandidates_(['Иванов И.И.','Петров П.П.']);
+  assert.equal(entry.kind,'sourced');
+  assert.equal(entry.value,'Иванов И.И.\nПетров П.П.');
 });
