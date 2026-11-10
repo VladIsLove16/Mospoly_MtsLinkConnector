@@ -148,9 +148,14 @@ function mtsRecViewerFinalize_(state,report){
     duplicateSaved:0,notfound:0,noUrl:0,invalid:0,error:0};
   const updates=[];
   for(const row of rows){
-    const [rowNumber,id,, ,saved,apiUrl,raw,comment]=row.map(x=>String(x||''));
+    const id=String(row[1]||''),saved=String(row[4]||''),
+      apiUrl=String(row[5]||''),raw=String(row[6]||''),
+      comment=String(row[7]||'');
     let status=raw,note=comment;
-    if(ids.get(id)?.size>1){status='ДУБЛЬ ID';note='Одинаковый ID записи в нескольких строках';}
+    if(ids.get(id)?.size>1){
+      status='ДУБЛЬ ID';note='Одинаковый ID записи в нескольких строках';
+      stats.invalid++;
+    }
     else if(raw==='API OK'){
       if(apiLinks.get(apiUrl)?.size>1){
         status='ДУБЛЬ API';
@@ -281,7 +286,7 @@ function mtsRecViewerAuditFromMenu(){
     existing?'Начать сверку заново, сбросив только курсор прежней проверки?':
       'Для КАЖДОГО ID записи запросить точную ссылку из МТС API, '+
       'сопоставить с сохранённой и обнаружить повторяющиеся URL?\n'+
-      'Будет создан лист «МТС Проверка ссылок»; '+
+      'Лист «МТС Проверка ссылок» будет создан или перезаписан; '+
       'в исходном листе ничего не изменится.\n'+
       'Весь лист обрабатывается с автоматическим продолжением.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
@@ -360,9 +365,13 @@ function mtsRecViewerApplyRun_(continued){
         rec=mtsRecViewerRow_(value,cols),
         previous=String(audit[4]||''),candidate=String(audit[5]||'');
       if(rec.id!==String(audit[1])||rec.session!==String(audit[2])||
-         rec.date!==String(audit[3])||rec.saved!==previous){
+         rec.date!==String(audit[3])){
         errors++;state.next++;continue;
       }
+      // A previous application may have successfully repaired this row.
+      // Repeating the same approved report is intentionally idempotent.
+      if(rec.saved===candidate){skipped++;state.next++;continue;}
+      if(rec.saved!==previous){errors++;state.next++;continue;}
       const owners=assigned.get(candidate);
       if(owners&&[...owners].some(other=>other!==rec.id)){
         errors++;state.next++;continue;
