@@ -31,8 +31,8 @@ function mtsAutoIndex_(){
     if(!state.sessionId||!state.eventId)continue;
     const matchesLink=!state.link||
       String(state.link).trim()===String(rows[i][linkCol-1]||'').trim();
-    const teacher=matchesLink&&typeof mtsRecTeacherUnique_==='function'?
-      mtsRecTeacherUnique_((h['преподаватель']||[]).map(col=>rows[i][col-1])):'';
+    const teacher=matchesLink&&typeof mtsRecTeacherValue_==='function'?
+      mtsRecTeacherValue_((h['преподаватель']||[]).map(col=>rows[i][col-1])):'';
     const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
       ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),
       teacher,title:rows[i][(h['дисциплина']||[])[0]-1]||'',
