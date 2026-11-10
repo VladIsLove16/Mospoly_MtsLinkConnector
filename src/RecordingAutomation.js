@@ -29,7 +29,9 @@ function mtsAutoIndex_(){
     if(!note||!note.startsWith(MTS_ROOMS.statePrefix))continue;
     let state;try{state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));}catch(_){continue;}
     if(!state.sessionId||!state.eventId)continue;
-    const teacher=typeof mtsRecTeacherUnique_==='function'?
+    const matchesLink=!state.link||
+      String(state.link).trim()===String(rows[i][linkCol-1]||'').trim();
+    const teacher=matchesLink&&typeof mtsRecTeacherUnique_==='function'?
       mtsRecTeacherUnique_((h['преподаватель']||[]).map(col=>rows[i][col-1])):'';
     const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
       ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),
