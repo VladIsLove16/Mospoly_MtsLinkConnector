@@ -34,6 +34,8 @@ function mtsRecDiscoverySources_(index){
      typeof SpreadsheetApp.getActiveSpreadsheet!=='function')
     return {groups,warnings,historical:0};
   const book=SpreadsheetApp.getActiveSpreadsheet();
+  if(!book||typeof book.getSheetByName!=='function')
+    return {groups,warnings,historical:0};
   const history=book.getSheetByName('МТС История ссылок');
   if(!history||history.getLastRow()<2)
     return {groups,warnings,historical:0};
