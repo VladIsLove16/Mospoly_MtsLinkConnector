@@ -40,8 +40,6 @@ function fixture({counts=[50,50],missingOwner=false}={}){
     mtsRecSourceFields_:()=>({'Размер исходной записи, байт':'','Длительность записи, с':''}),
     mtsRecAppend_:(_sheet,row)=>records.push(row)
   });
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../src/RecordingOwners.js'),'utf8'),ctx,
-    {filename:'src/RecordingOwners.js'});
   vm.runInContext(source,ctx);
   return {ctx,index,props,records,apiCalls};
 }
