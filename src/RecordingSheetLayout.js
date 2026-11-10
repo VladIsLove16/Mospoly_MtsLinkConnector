@@ -5,7 +5,7 @@
  */
 const MTS_REC_LAYOUT=Object.freeze({
   visible: [
-    'Дисциплина','Аккаунт','Дата записи','Название записи','ID записи',
+    'Дисциплина','Преподаватель','Аккаунт','Дата записи','Название записи','ID записи',
     'МТС: просмотр записи','Длительность записи, с','Размер исходной записи, МБ',
     'Статус конвертации','Прогресс конвертации, %','Размер MP4, МБ',
     'Яндекс: статус','Яндекс: открыть файл','Яндекс: размер, МБ','Яндекс: ошибка'
@@ -96,7 +96,7 @@ function mtsRecLayoutArrange_(sh) {
   }
   // Only visible presentation columns: never change numeric precision/values.
   if(typeof sh.setColumnWidth==='function'){
-    const widths=[250,195,165,300,115,190,140,150,165,170,135,160,190,145,260];
+    const widths=[250,240,195,165,300,115,190,140,150,165,170,135,160,190,145,260];
     widths.forEach((width,i)=>sh.setColumnWidth(i+1,width));
   }
   return {moved,visible:MTS_REC_LAYOUT.visible.length,hidden:MTS_REC_LAYOUT.hidden.length,
