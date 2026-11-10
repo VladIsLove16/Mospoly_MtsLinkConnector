@@ -56,6 +56,9 @@ function mtsRecTeacherIndex_(){
     try{state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));}catch(_){continue;}
     const sid=String(state&&state.sessionId||'');
     if(!/^\d+$/.test(sid))continue;
+    const storedLink=String(state.link||'').trim(),
+      liveLink=String(rows[i][linkCol-1]||'').trim();
+    if(!liveLink||(storedLink&&storedLink!==liveLink))continue;
     const teacher=mtsRecTeacherCandidates_(teacherCols.map(c=>rows[i][c-1]));
     if(index.has(sid)){
       // Duplicate session IDs or conflicting main-sheet rows must never
