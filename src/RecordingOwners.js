@@ -168,6 +168,7 @@ function mtsRecHistoricalRun_(continued){
           else{
             mtsRecAppend_(sh,{
               'Дисциплина':master.title,
+              'Преподаватель':String(master.teacher||''),
               'Аккаунт':g.email,
               'ID сессии':session,
               'ID записи':id,
