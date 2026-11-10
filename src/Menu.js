@@ -52,6 +52,7 @@ function onOpen(){
     .addSubMenu(ui.createMenu('Поиск и проверка')
       .addItem('Найти записи — выделенные', 'mtsLogged_mtsBulkDiscoverSelected')
       .addItem('Найти записи — весь лист', 'mtsLogged_mtsBulkDiscoverAll')
+      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
       .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
     .addSubMenu(ui.createMenu('Конвертация')
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
@@ -226,6 +227,11 @@ function mtsLogged_mtsBulkDiscoverSelected(){
 }
 function mtsLogged_mtsBulkDiscoverAll(){
   return mtsMenuAuditRun_("Записи","Найти записи — весь лист",()=>mtsBulkDiscoverAll());
+}
+function mtsLogged_mtsRecHistoricalFromMenu(){
+  return mtsMenuAuditRun_("Поиск архивных записей",
+    "Найти архивные записи прежних владельцев — разово",
+    ()=>mtsRecHistoricalFromMenu());
 }
 function mtsLogged_mtsRecRefreshViewerLinksSelected(){
   return mtsMenuAuditRun_("Записи","Дозаполнить ссылки и поля — выделенные (до 10)",()=>mtsRecRefreshViewerLinksSelected());
