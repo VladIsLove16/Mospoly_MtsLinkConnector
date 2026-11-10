@@ -29,8 +29,11 @@ function mtsAutoIndex_(){
     if(!note||!note.startsWith(MTS_ROOMS.statePrefix))continue;
     let state;try{state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));}catch(_){continue;}
     if(!state.sessionId||!state.eventId)continue;
+    const teacher=typeof mtsRecTeacherUnique_==='function'?
+      mtsRecTeacherUnique_((h['преподаватель']||[]).map(col=>rows[i][col-1])):'';
     const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
-      ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),title:rows[i][(h['дисциплина']||[])[0]-1]||'',
+      ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),
+      teacher,title:rows[i][(h['дисциплина']||[])[0]-1]||'',
       link:rows[i][linkCol-1]||'',
       partnerName:partnerCol?rows[i][partnerCol-1]||'':''};
     if(!d.link||!d.title)continue;
@@ -80,7 +83,8 @@ function mtsAutoDiscover_(ctx){
       matched++;
       if(seen.has(id))continue;
       mtsRecAppend_(sh,{
-        'Дисциплина':row.title,'Аккаунт':row.account,'ID сессии':sessionId,
+        'Дисциплина':row.title,'Преподаватель':row.teacher||'',
+        'Аккаунт':row.account,'ID сессии':sessionId,
         'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
         'Название записи':String(item.name||row.title),
         'Статус конвертации':'Найдена, не конвертирована',
