@@ -8,7 +8,7 @@ const PREFIX='MTS_ROOMS_STATE_V1\n';
 const meeting=(id,teacher,title='Математика')=>({
   title,teacher,link:'https://my.mts-link.ru/meetings/'+id,
   note:PREFIX+JSON.stringify({sessionId:String(id),eventId:String(50000+Number(id)),
-    title,ownerId:'101'})
+    title,ownerId:'101',link:'https://my.mts-link.ru/meetings/'+id})
 });
 const recording=(id,session,teacher='',formula='')=>({
   'ID записи':String(id),'ID сессии':String(session),'Преподаватель':teacher,
@@ -189,4 +189,15 @@ test('original discovery paths all set teacher on newly appended records',()=>{
     const s=fs.readFileSync(path.join(__dirname,'..',file),'utf8');
     assert.match(s,/'Преподаватель':/,'New record path missing field: '+file);
   }
+});
+
+test('stale meeting link cannot attribute an old teacher to current session',()=>{
+  const meetingRow=meeting(1001,'Иванов И.И.');
+  meetingRow.note=PREFIX+JSON.stringify({sessionId:'1001',eventId:'51001',
+    title:'Математика',ownerId:'101',link:'https://stale.invalid/meeting'});
+  const f=fixture({meetings:[meetingRow],records:[recording(1,1001)]});
+  assert.equal(f.ctx.mtsRecTeacherIndex_().has('1001'),false);
+  const r=f.ctx.mtsRecTeacherBackfillFromMenu();
+  assert.equal(r.totals.unmatched,1);
+  assert.equal(f.writes.length,0);
 });
