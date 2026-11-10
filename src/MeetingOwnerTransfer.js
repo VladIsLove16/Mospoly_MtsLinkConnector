@@ -147,6 +147,16 @@ function mtsTransferCommit_(sh,map,item,newLink){
   const history=mtsTransferLinkHistoryStart_(sh,item,oldLink,targetLink);
   try{
     if(changed)cell.setValue(targetLink);
+    // Old online recordings remain owned by the previous MTS user.
+    // Preserve numeric owner IDs with this verified permanent session so
+    // future discovery does not depend on mutable email or link history.
+    const oldOwners=Array.isArray(state.recordingOwnerIds)?
+      state.recordingOwnerIds.map(String).filter(id=>/^\d+$/.test(id)):[];
+    if(/^\d+$/.test(String(state.ownerId))&&
+       String(state.ownerId)!==String(item.target.id))
+      oldOwners.push(String(state.ownerId));
+    state.recordingOwnerIds=[...new Set(oldOwners)]
+      .filter(id=>id!==String(item.target.id));
     state.ownerId=String(item.target.id);
     state.ownerEmail=item.target.email;
     state.room=item.target.number;
