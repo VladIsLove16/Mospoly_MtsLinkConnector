@@ -505,8 +505,8 @@ function mtsBulkDiscover_(scope) {
             const {d,state}=matching[0];
             mtsRecAppend_(dest,{
               'Дисциплина':d.title,
-              'Преподаватель':typeof mtsRecTeacherUnique_==='function'?
-                mtsRecTeacherUnique_(d.description):'',
+              'Преподаватель':typeof mtsRecTeacherValue_==='function'?
+                mtsRecTeacherValue_(d.description):'',
               'Аккаунт':state.ownerEmail||d.account,
               'ID сессии':String(state.sessionId),'ID записи':String(record.id),
               'Дата записи':String(record.createAt||record.createdAt||''),
