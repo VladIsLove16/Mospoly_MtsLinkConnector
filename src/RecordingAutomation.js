@@ -1,7 +1,7 @@
 /**
  * RecordingAutomation.js
  * Unattended, bounded pipeline. NEVER deletes MTS records; public links require separate opt-in.
- * Reads /records only for verified current and historical owner IDs; never scans the whole organisation.
+ * Reads /records only for verified owner IDs in master; never scans the whole organisation.
  * Script properties: MTS_MASTER_SHEET, MTS_AUTO_ENABLED=true, optional
  * MTS_AUTO_FROM (yyyy-MM-dd), MTS_AUTO_RECORDINGS=true,
  * MTS_AUTO_PARTNER_LINKS=true.
@@ -30,9 +30,7 @@ function mtsAutoIndex_(){
     let state;try{state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));}catch(_){continue;}
     if(!state.sessionId||!state.eventId)continue;
     const d={row:i+2,sessionId:String(state.sessionId),eventId:String(state.eventId),
-      ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),
-      recordingOwnerIds:Array.isArray(state.recordingOwnerIds)?state.recordingOwnerIds:[],
-      title:rows[i][(h['дисциплина']||[])[0]-1]||'',
+      ownerId:String(state.ownerId||''),account:String(state.ownerEmail||''),title:rows[i][(h['дисциплина']||[])[0]-1]||'',
       link:rows[i][linkCol-1]||'',
       partnerName:partnerCol?rows[i][partnerCol-1]||'':''};
     if(!d.link||!d.title)continue;
@@ -46,10 +44,15 @@ function mtsAutoDiscover_(ctx){
   const defaultFrom=Utilities.formatDate(new Date(now.getTime()-8*86400000),'Europe/Moscow','yyyy-MM-dd');
   const date=mtsAutoProps_().getProperty('MTS_AUTO_FROM')||defaultFrom;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('MTS_AUTO_FROM: нужен формат yyyy-MM-dd.');
-  const source=mtsRecDiscoverySources_(ctx.index),groups=source.groups;
+  const index=ctx.index, groups=new Map();
+  for(const meeting of index.values()){
+    if(!meeting.ownerId)throw Error('Для сессии '+meeting.sessionId+' не сохранён ID аккаунта. Сначала привяжите встречу.');
+    const owner=String(meeting.ownerId);
+    if(!groups.has(owner))groups.set(owner,new Map());
+    groups.get(owner).set(meeting.sessionId,meeting);
+  }
   const owners=[...groups.keys()].sort();
-  if(!owners.length)return {owners:0,remote:0,matched:0,added:0,
-    historical:source.historical,warnings:source.warnings,complete:true};
+  if(!owners.length)return {owners:0,remote:0,matched:0,added:0,complete:true};
   const prop=mtsAutoProps_(),key='MTS_AUTO_DISCOVER_CURSOR';
   const inventory=owners.map(owner=>owner+':'+
     [...groups.get(owner).keys()].sort().join(',')).join('|');
@@ -92,8 +95,7 @@ function mtsAutoDiscover_(ctx){
     else prop.deleteProperty(key);
   }
   if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
-  return {owners:owners.length,checked,remote,matched,added,
-    historical:source.historical,warnings:source.warnings,complete:next>=owners.length};
+  return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
 }
 function mtsAutoRecordRows_(sh,filter,max,cursorKey){
   const result=[],n=sh.getLastRow()-1;
