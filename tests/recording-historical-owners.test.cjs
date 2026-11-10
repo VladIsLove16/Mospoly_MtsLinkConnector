@@ -102,7 +102,7 @@ test('history email must be independently resolved in organization members',()=>
   const f=fixture({members:[{id:101,email:'new@example.org'}]});
   const plan=f.ctx.mtsRecHistoricalPlan_();
   assert.equal(plan.groups.length,0);
-  assert.deepEqual(plan.unavailable,['old@example.org']);
+  assert.deepEqual(Array.from(plan.unavailable),['old@example.org']);
   const result=f.ctx.mtsRecHistoricalFromMenu();
   assert.equal(result.skipped,true);
   assert.equal(f.apiCalls.filter(x=>x[0]==='records').length,0);
