@@ -54,6 +54,8 @@ function onOpen(){
       .addItem('Найти записи — весь лист', 'mtsLogged_mtsBulkDiscoverAll')
       .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
       .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
+      .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
+      .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
       .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
     .addSubMenu(ui.createMenu('Конвертация')
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
@@ -238,6 +240,16 @@ function mtsLogged_mtsRecTeacherBackfillFromMenu(){
   return mtsMenuAuditRun_("Преподаватели записей",
     "Дозаполнить преподавателей — весь лист",
     ()=>mtsRecTeacherBackfillFromMenu());
+}
+function mtsLogged_mtsRecViewerAuditFromMenu(){
+  return mtsMenuAuditRun_("Ссылки онлайн-записей",
+    "Сверить ссылки онлайн-записей — весь лист (только чтение)",
+    ()=>mtsRecViewerAuditFromMenu());
+}
+function mtsLogged_mtsRecViewerApplyFromMenu(){
+  return mtsMenuAuditRun_("Ссылки онлайн-записей",
+    "Исправить подтверждённые ссылки онлайн-записей",
+    ()=>mtsRecViewerApplyFromMenu());
 }
 function mtsLogged_mtsRecRefreshViewerLinksSelected(){
   return mtsMenuAuditRun_("Записи","Дозаполнить ссылки и поля — выделенные (до 10)",()=>mtsRecRefreshViewerLinksSelected());
