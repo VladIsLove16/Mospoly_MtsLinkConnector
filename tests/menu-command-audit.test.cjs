@@ -28,6 +28,7 @@ function fixture(){
   mtsYdArchiveVerifyFromMenu:()=>{calls.push(['archive']);},
   mtsYdArchiveApplyFromMenu:()=>{calls.push(['archive-apply']);return {complete:true};},
   mtsRecHistoricalFromMenu:()=>{calls.push(['history-recordings']);return {complete:true};},
+  mtsRecTeacherBackfillFromMenu:()=>{calls.push(['teacher-backfill']);return {complete:true};},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -37,10 +38,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 67 commands are routed through declared static journal wrappers',()=>{
+test('all 68 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,67);
+ assert.equal(f.items.length,68);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -145,4 +146,14 @@ test('one-time old-owner recovery is in recording search menu and audited indepe
  assert.equal(f.ctx.mtsLogged_mtsRecHistoricalFromMenu().complete,true);
  assert.deepEqual(f.calls.map(x=>x[0]),['history-recordings']);
  assert.ok(f.audits.every(x=>x[5]==='Поиск архивных записей'));
+});
+
+test('teacher backfill has its own audited menu action',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const match=f.items.find(x=>x.handler==='mtsLogged_mtsRecTeacherBackfillFromMenu');
+ assert.ok(match);
+ assert.match(match.label,/преподавател/);
+ assert.equal(f.ctx.mtsLogged_mtsRecTeacherBackfillFromMenu().complete,true);
+ assert.deepEqual(f.calls.map(x=>x[0]),['teacher-backfill']);
+ assert.ok(f.audits.every(x=>x[5]==='Преподаватели записей'));
 });
