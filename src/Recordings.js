@@ -189,6 +189,21 @@ function mtsRecViewLink_(url) {
   return value;
 }
 /** Source metadata is the original online recording, NOT the converted MP4. */
+/** A viewer URL must never be assigned to two different online record IDs. */
+function mtsRecViewerUrlCollision_(sh,recordId,url){
+  const candidate=String(url||'').trim(),id=String(recordId||'').trim();
+  if(!candidate||!id||!sh||typeof sh.getRange!=='function'||
+     typeof sh.getLastRow!=='function')return false;
+  const cols=mtsRecColumns_(sh),idCol=cols[mtsRoomsNormalize_('ID записи')],
+    linkCol=cols[mtsRoomsNormalize_('МТС: просмотр записи')];
+  if(!idCol||!linkCol||sh.getLastRow()<2)return false;
+  const min=Math.min(idCol,linkCol),width=Math.abs(idCol-linkCol)+1;
+  const data=sh.getRange(2,min,sh.getLastRow()-1,width).getDisplayValues();
+  for(const row of data)
+    if(String(row[linkCol-min]||'').trim()===candidate&&
+       String(row[idCol-min]||'').trim()!==id)return true;
+  return false;
+}
 function mtsRecSourceFields_(record) {
   const file = record && typeof record === 'object' ? record : {};
   const nested = file.record && typeof file.record === 'object' ? file.record : {};
@@ -387,10 +402,22 @@ function mtsRecBackfillViewerLinks_(sh) {
   const count=sh.getLastRow()-1;
   if (!dest||!notes||count<1)return;
   const data=sh.getRange(2,notes,count,1).getDisplayValues();
-  const values=data.map(row=>{
+  const candidates=data.map(row=>{
     const found=/^Онлайн-запись:\s*(https:\/\/\S+)/i.exec(row[0]);
-    return [found?mtsRecViewLink_(found[1]):''];
+    return found?mtsRecViewLink_(found[1]):'';
   });
+  const idCol=cols[mtsRoomsNormalize_('ID записи')];
+  const ids=idCol?sh.getRange(2,idCol,count,1).getDisplayValues().map(r=>r[0]):[];
+  const references=new Map();
+  candidates.forEach((link,i)=>{
+    if(!link)return;
+    if(!references.has(link))references.set(link,new Set());
+    references.get(link).add(String(ids[i]||'').trim());
+  });
+  // Do not revive duplicate legacy links when this column is first created.
+  const values=candidates.map(link=>[
+    link&&references.get(link).size===1?link:''
+  ]);
   sh.getRange(2,dest,count,1).setValues(values);
 }
 function mtsRecColumns_(sh) {
@@ -412,6 +439,10 @@ function mtsRecContext_(sh, row) {
       const key = mtsRoomsNormalize_(name);
       const col = cols[key];
       if (!col) throw new Error('Нет столбца «' + name + '».');
+      if(key===mtsRoomsNormalize_('МТС: просмотр записи')&&val&&
+         mtsRecViewerUrlCollision_(sh,this.get('ID записи'),val))
+        throw Error('Одинаковая ссылка на просмотр обнаружена у разных ID записей. '+
+          'Используйте «Сверить ссылки онлайн-записей — весь лист».');
       sh.getRange(row, col).setValue(val);
       const pair = MTS_REC_MB_PAIRS.find(x=>mtsRoomsNormalize_(x[0])===key);
       const mbCol = pair && cols[mtsRoomsNormalize_(pair[1])];
@@ -470,8 +501,16 @@ function mtsRecExistingIds_(sh) {
 }
 function mtsRecAppend_(sh, record) {
   const cols = mtsRecColumns_(sh);
+  const next={...record};
+  const link=String(next['МТС: просмотр записи']||'').trim();
+  if(link&&mtsRecViewerUrlCollision_(sh,next['ID записи'],link)){
+    // Insert the record but leave its misleading viewer link empty.
+    next['МТС: просмотр записи']='';
+    Logger.log('ID '+String(next['ID записи'])+
+      ': ссылка просмотра совпадает с URL другой записи; URL пропущен.');
+  }
   const values = new Array(sh.getLastColumn()).fill('');
-  for (const [heading, value] of Object.entries(record)) {
+  for (const [heading, value] of Object.entries(next)) {
     const col = cols[mtsRoomsNormalize_(heading)];
     if (!col) throw new Error('Отсутствует столбец «' + heading + '».');
     values[col - 1] = value;
