@@ -181,6 +181,9 @@ function mtsAutoConvert_(ctx){
     }catch(e){
       c.set('Статус конвертации','Ошибка запуска — проверить вручную');
       c.set('Комментарий',String(e.message||e).slice(0,300));
+      if(typeof mtsRecDiagObserve_==='function')
+        try{mtsRecDiagObserve_(c,null,String(e.message||e));}
+        catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
     }
   }return {started,existing};
 }
