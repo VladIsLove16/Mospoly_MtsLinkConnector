@@ -648,6 +648,9 @@ function mtsBulkConvert_(scope) {
           } else {
             c.set('Статус конвертации','Ошибка запуска — проверить вручную');
             c.set('Комментарий',msg.slice(0,450));
+            if(typeof mtsRecDiagObserve_==='function')
+              try{mtsRecDiagObserve_(c,null,msg);}
+              catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
             issues.push('Запись '+recordId+': '+msg.slice(0,100));
           }
         }
