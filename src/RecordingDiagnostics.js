@@ -19,15 +19,20 @@ function mtsRecDiagProblem_(value){
   return /^(?:failed|canceled|cancelled|error)$/.test(s)||
     /^ошибка запуска/i.test(s)||/^запрос отправлен/i.test(s);
 }
+function mtsRecDiagSanitize_(value,max){
+  return String(value==null?'':value)
+    .replace(/https?:\/\/\S+/gi,'[URL]')
+    .replace(/(?:token|authorization|secret)\s*[:=]\s*\S+/gi,'[скрыто]')
+    .replace(/bearer\s+[a-z0-9._~-]+/gi,'Bearer [скрыто]')
+    .replace(/\s+/g,' ').slice(0,max||170).trim();
+}
 function mtsRecDiagSafeReason_(info){
   if(!info||typeof info!=='object')return '';
   const raw=[info.errorMessage,info.reason,info.message,
     typeof info.error==='string'?info.error:'']
     .find(v=>typeof v==='string'&&v.trim());
   if(!raw)return '';
-  return String(raw).replace(/https?:\/\/\S+/gi,'[URL]')
-    .replace(/(?:token|authorization|secret)\s*[:=]\s*\S+/gi,'[скрыто]')
-    .replace(/\s+/g,' ').slice(0,170).trim();
+  return mtsRecDiagSanitize_(raw);
 }
 function mtsRecDiagClassify_(local,remote,reason){
   const status=String(local||'').trim().toLowerCase(),
@@ -116,7 +121,7 @@ function mtsRecDiagObserve_(c,info,details){
   if(!problem&&!previous)return {skipped:true};
   const reason=mtsRecDiagSafeReason_(info)||
     (problem&&/^ошибка запуска/i.test(status)?
-      String(details||'').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,170):'');
+      mtsRecDiagSanitize_(details):'');
   const diagnosis=mtsRecDiagClassify_(status,'',reason);
   // Clear stale diagnostic text after a successful operation. A fresh
   // read of the authoritative source will follow the ordinary scheduler.
@@ -152,8 +157,7 @@ function mtsRecDiagCheck_(c){
       kind:'blocked',api:true,httpCode:code,
       message:'Проверка API остановлена: HTTP '+code,
       action:'Проверить доступ к API'};
-    const hint=String(e&&e.message||e).replace(/https?:\/\/\S+/gi,'[URL]')
-      .slice(0,150);
+    const hint=mtsRecDiagSanitize_(e&&e.message||e,150);
     return {kind:'apiError',api:true,
       message:'Не удалось проверить ID конвертации '+id+': '+hint,
       action:'Повторить диагностику'};
