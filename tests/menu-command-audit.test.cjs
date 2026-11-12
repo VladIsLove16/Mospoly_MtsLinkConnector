@@ -31,6 +31,7 @@ function fixture(){
   mtsRecTeacherBackfillFromMenu:()=>{calls.push(['teacher-backfill']);return {complete:true};},
   mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
   mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
+  mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -40,10 +41,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 70 commands are routed through declared static journal wrappers',()=>{
+test('all 71 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,70);
+ assert.equal(f.items.length,71);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -170,4 +171,14 @@ test('viewer URL audit and explicit repair use distinct journaled menu actions',
  }
  assert.deepEqual(f.calls.map(x=>x[0]),['links-audit','links-apply']);
  assert.equal(f.audits.filter(x=>x[5]==='Ссылки онлайн-записей').length,4);
+});
+
+test('inline conversion diagnosis is a manually invoked audited command',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const item=f.items.find(x=>x.handler==='mtsLogged_mtsRecDiagFromMenu');
+ assert.ok(item);
+ assert.match(item.label,/Диагностировать ошибки/);
+ assert.equal(f.ctx.mtsLogged_mtsRecDiagFromMenu().complete,true);
+ assert.deepEqual(f.calls.map(x=>x[0]),['conversion-diagnose']);
+ assert.ok(f.audits.every(x=>x[5]==='Диагностика конвертаций'));
 });
