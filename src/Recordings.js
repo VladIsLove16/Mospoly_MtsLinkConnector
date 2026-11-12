@@ -124,9 +124,15 @@ function mtsRecStartConversion() {
       }
       c.set('Статус конвертации', 'Ошибка запуска — проверить вручную');
       c.set('Комментарий', msg.slice(0, 450));
+      if(typeof mtsRecDiagObserve_==='function')
+        try{mtsRecDiagObserve_(c,null,msg);}catch(diagError){
+          Logger.log('Диагностика: '+String(diagError.message||diagError));}
       throw e;
     }
     if (!result || !result.id) {
+      if(typeof mtsRecDiagObserve_==='function')
+        try{mtsRecDiagObserve_(c,null,'API не вернул ID конвертации');}
+        catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
       throw new Error('API не вернул ID конвертации. Запрос мог выполниться; проверьте кабинет.');
     }
     c.set('ID конвертации', String(result.id));
@@ -294,6 +300,12 @@ function mtsRecRefresh_(c, progressIndex) {
     mtsRecRequireHttps_(file.downloadUrl);
     c.set('MP4 ссылка', file.downloadUrl);
     if (Number(file.size) > 0) c.set('Размер MP4, байт', Number(file.size));
+  }
+  // Keep terminal failures visible on the same row; diagnostics must not
+  // interrupt normal polling, conversion or MP4 handling.
+  if(typeof mtsRecDiagObserve_==='function'){
+    try{mtsRecDiagObserve_(c,info);}
+    catch(e){Logger.log('Не удалось обновить диагностику конвертации: '+String(e.message||e));}
   }
   return status;
 }
