@@ -61,7 +61,8 @@ function onOpen(){
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
       .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
       .addItem('Проверить конвертации — выделенные (до 10)', 'mtsLogged_mtsBulkCheckSelected')
-      .addItem('Проверить конвертации — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckAll'))
+      .addItem('Проверить конвертации — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckAll')
+      .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu'))
     .addSubMenu(ui.createMenu('Архивирование — Яндекс Диск')
       .addItem('Загрузить — выделенные', 'mtsLogged_mtsBulkUploadSelected')
       .addItem('Загрузить — весь лист', 'mtsLogged_mtsBulkUploadAll')
@@ -253,6 +254,11 @@ function mtsLogged_mtsRecViewerApplyFromMenu(){
 }
 function mtsLogged_mtsRecRefreshViewerLinksSelected(){
   return mtsMenuAuditRun_("Записи","Дозаполнить ссылки и поля — выделенные (до 10)",()=>mtsRecRefreshViewerLinksSelected());
+}
+function mtsLogged_mtsRecDiagFromMenu(){
+  return mtsMenuAuditRun_("Диагностика конвертаций",
+    "Диагностировать ошибки — весь лист",
+    ()=>mtsRecDiagFromMenu());
 }
 function mtsLogged_mtsBulkConvertSelected(){
   return mtsMenuAuditRun_("Записи","Конвертировать — выделенные",()=>mtsBulkConvertSelected());
