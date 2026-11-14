@@ -332,7 +332,9 @@ function mtsCycleScheduleAllowed_(){
   const p=mtsCycleProps_();
   return ['MTS_AUTO_ENABLED',MTS_CYCLE.scheduleKey,'MTS_AUTO_PARTNERS',
     'MTS_AUTO_CREATE_MEETINGS','MTS_AUTO_UPDATE_MEETINGS','MTS_AUTO_RECORDINGS']
-    .every(key=>p.getProperty(key)==='true');
+    .every(key=>p.getProperty(key)==='true')&&
+    (typeof mtsRecordingScheduleAllowed_!=='function'||
+      mtsRecordingScheduleAllowed_('meetings'));
 }
 function mtsCycleScheduled(){return mtsCycleRun_({mode:'scheduled'});}
 function mtsCycleContinue(){
