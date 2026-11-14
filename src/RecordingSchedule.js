@@ -1,5 +1,5 @@
 /**
- * Recording-only working-hours scheduler.
+ * Configurable recording scheduler backed by shared Script Properties.
  *
  * Two daily discovery runs plus a cheap ten-minute check for pending jobs.
  * Existing whole-cycle automation is NEVER invoked here.
@@ -10,6 +10,7 @@ const MTS_RECORD_SCHEDULE=Object.freeze({
   firstHour:9,secondHour:16,endHour:18,
   flags:['MTS_AUTO_ENABLED','MTS_AUTO_RECORDINGS','MTS_RECORD_SCHEDULE_ENABLED'],
   uploadFlag:'MTS_RECORD_AUTO_UPLOAD',
+  configKey:'MTS_RECORD_WORKFLOW_SCHEDULE_V1',
   handlers:['mtsRecordingScheduleMorning','mtsRecordingScheduleAfternoon','mtsRecordingSchedulePoll'],
   oldHandlers:['mtsCycleScheduled','mtsAutoDaily','mtsAutoPartnerDaily','mtsAutoMeetingDaily'],
   maxMs:150000
@@ -25,6 +26,51 @@ const MTS_RECORD_DISCOVERY=Object.freeze({
   retryMs:30*60000
 });
 function mtsRecordingScheduleProps_(){return PropertiesService.getScriptProperties();}
+/**
+ * The single durable operations policy. The 'work' window is Moscow weekdays
+ * 09:00-18:00; the existing two daily discovery/meeting slots are unchanged.
+ * A missing property enables overnight checks/uploads after first deployment.
+ */
+const MTS_RECORD_SCHEDULE_DEFAULTS=Object.freeze({
+  version:1,meetings:'work',discover:'work',convert:'work',
+  check:'always',upload:'always',uploadCheck:'always'
+});
+function mtsRecordingScheduleValidate_(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||
+     Object.keys(value).sort().join('|')!==
+       Object.keys(MTS_RECORD_SCHEDULE_DEFAULTS).sort().join('|')||
+     value.version!==1)
+    throw Error('Некорректный формат расписания MTS_RECORD_WORKFLOW_SCHEDULE_V1.');
+  for(const key of ['meetings','discover','convert','check','upload','uploadCheck']){
+    const choices=(key==='meetings'||key==='discover')?['work','off']:['work','always','off'];
+    if(!choices.includes(value[key]))
+      throw Error('Недопустимый режим расписания: '+key+'.');
+  }
+  return {...value};
+}
+function mtsRecordingScheduleConfig_(){
+  const raw=mtsRecordingScheduleProps_().getProperty(MTS_RECORD_SCHEDULE.configKey);
+  if(!raw)return {...MTS_RECORD_SCHEDULE_DEFAULTS};
+  let data;
+  try{data=JSON.parse(raw);}catch(_){
+    throw Error('Повреждены настройки расписания; исправьте их через настройки GAS.');
+  }
+  return mtsRecordingScheduleValidate_(data);
+}
+function mtsRecordingScheduleAllowed_(operation,at){
+  const policy=mtsRecordingScheduleConfig_();
+  if(!Object.prototype.hasOwnProperty.call(policy,operation)||operation==='version')
+    throw Error('Неизвестная операция расписания: '+operation);
+  return policy[operation]==='always'||
+    (policy[operation]==='work'&&mtsRecordingScheduleWindow_(at));
+}
+function mtsRecordingScheduleModes_(at){
+  const policy=mtsRecordingScheduleConfig_(),work=mtsRecordingScheduleWindow_(at);
+  const result={};
+  for(const name of ['meetings','discover','convert','check','upload','uploadCheck'])
+    result[name]=policy[name]==='always'||(policy[name]==='work'&&work);
+  return result;
+}
 function mtsRecordingDiscoverySlot_(at){
   const date=at||new Date(),zone=MTS_RECORD_SCHEDULE.zone;
   const day=Utilities.formatDate(date,zone,'yyyy-MM-dd');
@@ -44,7 +90,8 @@ function mtsRecordingDiscoveryCompleted_(at){
 }
 function mtsRecordingDiscoveryDue_(at){
   const now=at||new Date(),slot=mtsRecordingDiscoverySlot_(now);
-  if(!slot||!slot.eligible||mtsRecordingDiscoveryCompleted_(now))return false;
+  if(!slot||!slot.eligible||!mtsRecordingScheduleAllowed_('discover',now)||
+     mtsRecordingDiscoveryCompleted_(now))return false;
   let retry=null;
   try{retry=JSON.parse(mtsRecordingScheduleProps_().getProperty(
     MTS_RECORD_DISCOVERY.retryKey)||'null');}catch(_){}
@@ -78,7 +125,7 @@ function mtsRecordingScheduleEnabled_(){
   const p=mtsRecordingScheduleProps_();
   return MTS_RECORD_SCHEDULE.flags.every(k=>p.getProperty(k)==='true');
 }
-/** Wall clock in Moscow. Weekends and nights never call the MTS or Yandex API. */
+/** Fixed Moscow daytime window for 'work' policy; overnight queue may run. */
 function mtsRecordingScheduleWindow_(date){
   const now=date||new Date();
   const day=Utilities.formatDate(now,MTS_RECORD_SCHEDULE.zone,'yyyy-MM-dd');
@@ -88,7 +135,8 @@ function mtsRecordingScheduleWindow_(date){
     hour<MTS_RECORD_SCHEDULE.endHour;
 }
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
-function mtsRecordingSchedulePending_(){
+function mtsRecordingSchedulePending_(allowed){
+  allowed=allowed||mtsRecordingScheduleModes_();
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
   if(!sh||sh.getLastRow()<2)return false;
   const map=mtsRecColumns_(sh),key=k=>map[mtsRoomsNormalize_(k)]||0;
@@ -102,16 +150,18 @@ function mtsRecordingSchedulePending_(){
   return rows.some(r=>{
     const at=k=>k?String(r[k-1]||'').trim():'';
     const state=at(status).toLowerCase();
-    if(id&&at(id)&&!['completed','failed','canceled','cancelled'].includes(state))return true;
-    if(state==='найдена, не конвертирована'&&/^\d+$/.test(at(recordId))&&at(sessionId))
+    if(allowed.check&&id&&at(id)&&
+       !['completed','failed','canceled','cancelled'].includes(state))return true;
+    if(allowed.convert&&state==='найдена, не конвертирована'&&
+       /^\d+$/.test(at(recordId))&&at(sessionId))
       return true; // other owner's slot may become free
-    if(ypath&&at(ypath)&&ystatus&&
+    if(allowed.uploadCheck&&ypath&&at(ypath)&&ystatus&&
        !['Загружено','Ошибка загрузки'].includes(at(ystatus)))return true;
-    if(autoUpload&&state==='completed'&&!at(ypath)&&!at(ystatus)&&
+    if(allowed.upload&&autoUpload&&state==='completed'&&!at(ypath)&&!at(ystatus)&&
        !at(yerror)&&!at(yurl))return true;
     // A confirmed failed operation becomes pending only when its bounded
     // backoff has expired. This does not search for new MTS records.
-    if(autoUpload&&at(ystatus)==='Ошибка загрузки'&&
+    if(allowed.upload&&autoUpload&&at(ystatus)==='Ошибка загрузки'&&
        typeof mtsYdRetryReady_==='function'&&
        mtsYdRetryReady_({get:name=>at(key(name))}))return true;
     return false;
@@ -140,7 +190,12 @@ function mtsRecordingScheduleRun_(mode){
         mode==='poll'?'Проверка 10 мин':'Поиск записей');
   };
   if(!mtsRecordingScheduleEnabled_())return {skipped:true,reason:'Автоматизация записей выключена'};
-  if(!mtsRecordingScheduleWindow_())return {skipped:true,reason:'Вне рабочего времени'};
+  const allowed=mtsRecordingScheduleModes_(new Date());
+  if(mode==='discover'&&!allowed.discover)
+    return {skipped:true,reason:'Поиск записей выключен расписанием'};
+  if(mode==='poll'&&!['discover','convert','check','upload','uploadCheck']
+    .some(name=>allowed[name]))
+    return {skipped:true,reason:'Операции в это время выключены'};
   // The full-cycle runner owns partner/meeting updates and may also work on
   // recordings. Avoid simultaneous independent recording API operations.
   if(mode==='poll'){
@@ -156,7 +211,7 @@ function mtsRecordingScheduleRun_(mode){
   // stage, but a due search must still run at ~09:15 and ~16:15 Moscow.
   // All other empty 10-minute ticks remain sheet-only with no MTS API calls.
   const discoverDue=mode==='poll'&&mtsRecordingDiscoveryDue_(new Date());
-  if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_())
+  if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_(allowed))
     return {skipped:true,reason:'Нет активных задач и нового окна поиска'};
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000)){
@@ -168,7 +223,8 @@ function mtsRecordingScheduleRun_(mode){
   // completed the same window since the initial poll decision.
   const doDiscover=mode==='poll'&&mtsRecordingDiscoveryDue_(new Date());
   try{
-    const ctx={index:mtsAutoIndex_(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
+    const ctx={index:(allowed.convert||mode==='discover'||doDiscover)?
+      mtsAutoIndex_():new Map(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
     const report={mode,at:new Date().toISOString()};
     // No partner sync, no meeting creation/updates, no public link publishing.
     if(mode==='discover'||doDiscover){
@@ -185,11 +241,13 @@ function mtsRecordingScheduleRun_(mode){
           mtsRecordingAuditPoll_('выполнено',summary,runId,'Поиск записей');
       }
     }
-    if(Date.now()<ctx.deadline)report.check=mtsAutoCheckConversions_(ctx);
-    if(Date.now()<ctx.deadline)report.convert=mtsAutoConvert_(ctx);
-    if(mtsRecordingScheduleProps_().getProperty(MTS_RECORD_SCHEDULE.uploadFlag)==='true'&&
+    if(allowed.check&&Date.now()<ctx.deadline)report.check=mtsAutoCheckConversions_(ctx);
+    if(allowed.convert&&Date.now()<ctx.deadline)report.convert=mtsAutoConvert_(ctx);
+    if(allowed.upload&&
+       mtsRecordingScheduleProps_().getProperty(MTS_RECORD_SCHEDULE.uploadFlag)==='true'&&
        Date.now()<ctx.deadline)report.upload=mtsAutoUpload_(ctx);
-    if(Date.now()<ctx.deadline)report.uploadCheck=mtsAutoCheckUploads_(ctx);
+    if(allowed.uploadCheck&&Date.now()<ctx.deadline)
+      report.uploadCheck=mtsAutoCheckUploads_(ctx);
     Logger.log(JSON.stringify(report));
     log('выполнено',(report.discover
         ?'Новых записей: '+(report.discover.added||0)+', ':'')+
@@ -241,7 +299,7 @@ function mtsRecordingScheduleInstallFromMenu(){
   const ui=SpreadsheetApp.getUi();
   if(ui.alert('Расписание записей',
     'Подготовить два ежедневных поиска (~09:15 и ~16:15 МСК) и проверку каждые 10 минут? '+
-    'Ночью и в выходные запросы не выполняются. '+
+    'Ночью и в выходные выполняются только разрешённые настройки операции. '+
     'Триггеры не включают автоматизацию, пока не настроены разрешающие свойства.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   const r=mtsRecordingScheduleInstall_();
