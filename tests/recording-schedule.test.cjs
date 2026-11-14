@@ -279,7 +279,7 @@ test('convert may be enabled overnight explicitly without enabling discovery',()
   f.rows[0]=['Найдена, не конвертирована','','','','','','15','100'];
   const r=f.ctx.mtsRecordingSchedulePoll();
   assert.equal(r.mode,'poll');
-  assert.deepEqual(f.calls,['index','convert','uploadCheck']);
+  assert.deepEqual(f.calls,['index','check','convert','uploadCheck']);
   assert.equal(f.calls.includes('discover'),false);
 });
 test('night upload respects separate Yandex opt-in and operation switch',()=>{
@@ -287,7 +287,7 @@ test('night upload respects separate Yandex opt-in and operation switch',()=>{
   f.rows[0]=['completed','91','','','','','15','100'];
   const result=f.ctx.mtsRecordingSchedulePoll();
   assert.equal(result.mode,'poll');
-  assert.deepEqual(f.calls,['upload','uploadCheck']);
+  assert.deepEqual(f.calls,['check','upload','uploadCheck']);
   const off=fixture({hour:21,autoUpload:true,active:false,schedulePolicy:policy({upload:'off'})});
   off.rows[0]=['completed','91','','','','','15','100'];
   assert.equal(off.ctx.mtsRecordingSchedulePoll().skipped,true);
