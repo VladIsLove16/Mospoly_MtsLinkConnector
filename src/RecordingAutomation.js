@@ -373,10 +373,14 @@ function mtsAutoRecordingsRun_(options){
     const report={at:new Date().toISOString(),meetings:ctx.index.size};
     // Scheduled full cycle and independent poll share the SAME twice-daily
     // slot. If the fallback already scanned this slot, do not scan again.
+    const scheduledAllowed=name=>options.scheduled!==true||
+      typeof mtsRecordingScheduleAllowed_!=='function'||
+      mtsRecordingScheduleAllowed_(name);
+    const disabledDiscovery=!scheduledAllowed('discover');
     const alreadyScanned=options.scheduled===true&&
       typeof mtsRecordingDiscoveryCompleted_==='function'&&
       mtsRecordingDiscoveryCompleted_(new Date());
-    if(alreadyScanned){
+    if(disabledDiscovery||alreadyScanned){
       report.discover={owners:0,remote:0,matched:0,added:0,
         complete:true,skipped:true};
     }else{
@@ -385,10 +389,14 @@ function mtsAutoRecordingsRun_(options){
          typeof mtsRecordingDiscoveryMark_==='function')
         mtsRecordingDiscoveryMark_(report.discover);
     }
-    if(Date.now()<ctx.deadline)report.conversionChecks=mtsAutoCheckConversions_(ctx);
-    if(Date.now()<ctx.deadline)report.conversions=mtsAutoConvert_(ctx);
-    if(Date.now()<ctx.deadline)report.uploads=mtsAutoUpload_(ctx);
-    if(Date.now()<ctx.deadline)report.uploadChecks=mtsAutoCheckUploads_(ctx);
+    if(scheduledAllowed('check')&&Date.now()<ctx.deadline)
+      report.conversionChecks=mtsAutoCheckConversions_(ctx);
+    if(scheduledAllowed('convert')&&Date.now()<ctx.deadline)
+      report.conversions=mtsAutoConvert_(ctx);
+    if(scheduledAllowed('upload')&&Date.now()<ctx.deadline)
+      report.uploads=mtsAutoUpload_(ctx);
+    if(scheduledAllowed('uploadCheck')&&Date.now()<ctx.deadline)
+      report.uploadChecks=mtsAutoCheckUploads_(ctx);
     if(Date.now()<ctx.deadline)report.reconcile=mtsAutoReconcile_(ctx);
     if(Date.now()<ctx.deadline)report.publish=mtsAutoPublishLinks_(ctx);
     if(Date.now()<ctx.deadline)report.partners=mtsAutoPartnerLinks_(ctx);
