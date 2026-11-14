@@ -393,7 +393,10 @@ function mtsAutoRecordingsRun_(options){
       report.conversionChecks=mtsAutoCheckConversions_(ctx);
     if(scheduledAllowed('convert')&&Date.now()<ctx.deadline)
       report.conversions=mtsAutoConvert_(ctx);
-    if(scheduledAllowed('upload')&&Date.now()<ctx.deadline)
+    if(scheduledAllowed('upload')&&
+       (options.scheduled!==true||
+         mtsAutoProps_().getProperty('MTS_RECORD_AUTO_UPLOAD')==='true')&&
+       Date.now()<ctx.deadline)
       report.uploads=mtsAutoUpload_(ctx);
     if(scheduledAllowed('uploadCheck')&&Date.now()<ctx.deadline)
       report.uploadChecks=mtsAutoCheckUploads_(ctx);
