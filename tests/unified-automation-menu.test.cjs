@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 
 const source=fs.readFileSync(path.join(__dirname,'../src/AutomationControl.js'),'utf8');
-function fixture({existing=[],properties={},hour=10,weekday=true,failCreation=false}={}){
+function fixture({existing=[],properties={},hour=10,weekday=true,failCreation=false,meetingsEnabled=true}={}){
  const propMap=new Map(Object.entries({
   MTS_MASTER_SHEET:'Основной лист',MTS_TOKEN:'secret-token',MTS_YANDEX_TOKEN:'secret-yandex',
   MTS_RECORD_DELETE_ENABLED:'false',...properties
@@ -40,6 +40,7 @@ function fixture({existing=[],properties={},hour=10,weekday=true,failCreation=fa
   LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
   ScriptApp:api,MTS_CYCLE:{pauseKey:'MTS_CYCLE_PAUSED'},
   mtsRecordingScheduleWindow_:()=>weekday&&hour>=9&&hour<18,
+   mtsRecordingScheduleAllowed_:()=>meetingsEnabled,
   mtsCycleRun_:args=>{calls.push('cycle');return {mode:args.mode};},
   mtsRoomsError_:e=>{throw e;}
  };
@@ -156,4 +157,13 @@ test('every menu action has exactly one home and resolves to real GAS function',
  const settings=menu.slice(menu.indexOf('const settings='),menu.indexOf('const diagnostics='));
  assert.match(settings,/mtsRecLayoutSetupFromMenu/);
  assert.doesNotMatch(settings,/mtsBulkCreateSelected|mtsRecDeleteSelected/);
+});
+
+test('disabling scheduled meeting cycles does not recreate or remove triggers',()=>{
+  const f=fixture({meetingsEnabled:false});
+  f.ctx.mtsUnifiedInstall_();
+  assert.equal(f.ctx.mtsUnifiedMorning().skipped,true);
+  assert.equal(f.ctx.mtsUnifiedAfternoon().skipped,true);
+  assert.equal(f.triggers.length,3);
+  assert.equal(f.calls.filter(x=>x==='cycle').length,0);
 });
