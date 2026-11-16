@@ -181,7 +181,7 @@ test('API response is scoped by BOTH record ID and session; rejects foreign sess
 });
 
 test('already-correct current link stays unchanged on repair',()=>{
-  const rows=[item('1001',REC_PREFIX+'3000')];
+  const rows=[item('1001','https://my.mts-link.ru/57009065/27121321464/record-new/3000/record-file/1001')];
   const f=fixture({rows});
   const r=f.ctx.mtsRecViewerAuditFromMenu();
   assert.equal(r.stats.matched,1);
