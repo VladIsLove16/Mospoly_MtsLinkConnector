@@ -87,7 +87,15 @@ function mtsRecRetryAllBusy_(text){
 function mtsRecRetryAllRun_(interactive){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(20000)){
-    if(!interactive)return {skipped:true,reason:'Другая операция выполняется'};
+    if(!interactive){
+      // Time-trigger invocations are one-shot; do not abandon the queue
+      // if a concurrent full cycle or diagnostic operation holds ScriptLock.
+      if(mtsRecRetryAllRead_()){
+        mtsRecRetryAllClearTriggers_();
+        mtsRecRetryAllSchedule_(MTS_REC_RETRY_ALL.busyMs);
+      }
+      return {skipped:true,reason:'Другая операция выполняется'};
+    }
     throw Error('Массовый повтор: сейчас выполняется другая операция.');
   }
   try{
@@ -143,6 +151,9 @@ function mtsRecRetryAllRun_(interactive){
           mtsRecRetryAllAudit_(state,'остановлено',
             'HTTP '+code+' при проверке строки '+row+
             '. Автопродолжение отключено; требуется ручной запуск.');
+          if(interactive)SpreadsheetApp.getUi().alert(
+            'Очередь приостановлена: HTTP '+code+
+            '. Проверьте доступ к API, затем повторно выберите команду.');
           return {paused:true,reason:'HTTP '+code,stats:state.stats};
         }
         if(['canceled','cancelled'].includes(originalStatus)&&
@@ -208,6 +219,8 @@ function mtsRecRetryCanceledAll(){
       const lock=LockService.getScriptLock();
       if(!lock.tryLock(20000))throw Error('Другая операция выполняется.');
       try{
+        if(mtsRecRetryAllRead_())
+          throw Error('Очередь уже запущена другим пользователем. Откройте команду ещё раз.');
         // Recount and record exact stable sheet identity while locked.
         const s={version:1,runId:'retry-all-'+Utilities.getUuid(),
           sheetId:sh.getSheetId(),lastRow:sh.getLastRow(),
