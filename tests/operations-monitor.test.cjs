@@ -173,3 +173,25 @@ test('monitor reports missing daily trigger even if auto-enabled flag is true',(
  const view=f.ctx.mtsMonitorCollect_(f.book);
  assert.ok(view.rows.some(x=>x[5]==='Ежедневная сверка не включена'));
 });
+
+test('dedicated daily trigger runs the partner scan without any recording poll',()=>{
+ const f=fixture({day:'2026-11-17'});
+ const result=f.ctx.mtsMonitorDaily();
+ assert.equal(f.scans,1);
+ assert.ok(result.rows.some(r=>r[1]==='Сверка партнёров'));
+ assert.equal(f.props.get('MTS_MONITOR_PARTNER_DAY_V1'),'2026-11-17');
+});
+test('monitor sheet clears resolved problems on the next refresh',()=>{
+ const f=fixture();
+ f.ctx.mtsMonitorPartnerSnapshot_({scanned:1,total:1,conflicts:[],warnings:[]});
+ f.ctx.mtsMonitorRefresh_();
+ const before=[...f.outputs[0].cells.values()];
+ assert.ok(before.some(v=>v.includes('ID 102')));
+ f.data[1][3]='completed';
+ f.data[1][4]='Загружено';
+ f.data[1][9]='https://disk.example/102';
+ f.ctx.mtsMonitorRefresh_();
+ const after=[...f.outputs[0].cells.values()];
+ assert.ok(!after.some(v=>v.includes('ID 102')),
+   'resolved canceled must disappear from current-only monitoring sheet');
+});
