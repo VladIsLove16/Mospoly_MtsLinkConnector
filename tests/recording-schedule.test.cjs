@@ -315,7 +315,7 @@ test('invalid schedule fails closed before invoking any automatic worker',()=>{
 
 test('ten-minute poll refreshes monitoring even when no recording tasks remain',()=>{
  const f=fixture({active:false,completedSlot:true});
- f.ctx.mtsMonitorScheduled_=()=>{f.calls.push('monitor');return {checked:true};};
+ f.ctx.mtsMonitorRefresh_=()=>{f.calls.push('monitor');return {checked:true};};
  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
  assert.deepEqual(f.calls,['monitor'],
    'read-only partner reconciliation must run independently of conversion backlog');
@@ -323,7 +323,7 @@ test('ten-minute poll refreshes monitoring even when no recording tasks remain',
 test('failure in a recording operation does not suppress independent monitor refresh',()=>{
  const f=fixture({active:true});
  f.ctx.mtsAutoCheckConversions_=()=>{throw Error('MTS temporarily unavailable');};
- f.ctx.mtsMonitorScheduled_=()=>{f.calls.push('monitor');};
+ f.ctx.mtsMonitorRefresh_=()=>{f.calls.push('monitor');};
  assert.throws(()=>f.ctx.mtsRecordingSchedulePoll(),/temporarily unavailable/);
  assert.ok(f.calls.includes('monitor'));
 });
