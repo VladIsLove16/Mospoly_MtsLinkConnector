@@ -851,6 +851,12 @@ function mtsPartnerRun_(opts){
     const plan=mtsPartnerPlan_(opts);
     const report={dryRun,scope:plan.scope,scanned:plan.scanned,total:plan.allCount,planned:plan.plan.length,
       applied:0,created:0,conflicts:plan.conflicts,warnings:plan.warnings,next:plan.next};
+    // A conflict may prevent writes, but the read-only findings must remain
+    // visible on the derived monitoring sheet after a scheduled or manual scan.
+    if(plan.scope==='all'&&typeof mtsMonitorPartnerSnapshot_==='function'){
+      try{mtsMonitorPartnerSnapshot_(report);}
+      catch(e){Logger.log('Мониторинг: не удалось сохранить результат сверки.');}
+    }
     // Any ambiguity stops this entire batch BEFORE changing spreadsheets.
     if(report.conflicts.length||dryRun)return report;
     const {main,mh}=plan;

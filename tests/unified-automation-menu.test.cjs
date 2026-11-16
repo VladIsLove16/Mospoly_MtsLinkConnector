@@ -48,14 +48,14 @@ function fixture({existing=[],properties={},hour=10,weekday=true,failCreation=fa
  vm.runInContext(source,ctx);
  return {ctx,propMap,triggers,created,deleted,calls,dialogs,ui};
 }
-test('setup creates only three automation handlers and enables all required gates',()=>{
+test('setup creates four automation handlers including daily partner monitor and enables required gates',()=>{
  const f=fixture();
  const before=f.ctx.mtsUnifiedSnapshot_();
  assert.equal(before.configured,false);
  const state=f.ctx.mtsUnifiedInstall_();
  assert.equal(state.configured,true);
- assert.deepEqual(f.created,['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll']);
- assert.equal(f.triggers.length,3);
+ assert.deepEqual(f.created,['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll','mtsMonitorDaily']);
+ assert.equal(f.triggers.length,4);
  for(const key of Array.from(vm.runInContext('MTS_UNIFIED_SCHEDULE.flags',f.ctx)))
    assert.equal(f.propMap.get(key),'true',key);
  assert.equal(f.propMap.get('MTS_AUTO_PUBLIC_YANDEX'),'false');
@@ -63,7 +63,7 @@ test('setup creates only three automation handlers and enables all required gate
   'never enable irreversible deletion');
  const again=f.ctx.mtsUnifiedInstall_();
  assert.equal(again.configured,true);
- assert.equal(f.created.length,3,'idempotent installation');
+ assert.equal(f.created.length,4,'idempotent installation');
  assert.deepEqual(f.calls.filter(x=>x==='cycle'),[],
   'installing a schedule never runs the pipeline');
 });
@@ -76,7 +76,7 @@ test('legacy migration only removes known triggers and duplicate owned poll trig
  f.ctx.mtsUnifiedInstall_();
  assert.equal(f.ctx.mtsUnifiedSnapshot_().configured,true);
  assert.deepEqual(f.triggers.map(t=>t.handler).sort(),[
-  'mtsRecordingSchedulePoll','mtsUnifiedAfternoon','mtsUnifiedMorning','unrelatedUserJob'
+  'mtsRecordingSchedulePoll','mtsUnifiedAfternoon','mtsUnifiedMorning','mtsMonitorDaily','unrelatedUserJob'
  ].sort());
  assert.deepEqual(f.deleted.sort(),[
   'mtsAutoDaily','mtsCycleScheduled','mtsRecordingScheduleMorning',
@@ -164,6 +164,6 @@ test('disabling scheduled meeting cycles does not recreate or remove triggers',(
   f.ctx.mtsUnifiedInstall_();
   assert.equal(f.ctx.mtsUnifiedMorning().skipped,true);
   assert.equal(f.ctx.mtsUnifiedAfternoon().skipped,true);
-  assert.equal(f.triggers.length,3);
+  assert.equal(f.triggers.length,4);
   assert.equal(f.calls.filter(x=>x==='cycle').length,0);
 });

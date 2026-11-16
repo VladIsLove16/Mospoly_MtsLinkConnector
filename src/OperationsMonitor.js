@@ -1,0 +1,308 @@
+/**
+ * Current operations and unresolved errors, without moving or modifying
+ * original meeting/record/partner rows. A disposable, derived "МТС Контроль"
+ * view. The existing recording poll maintains it; partner API reconciliation
+ * is read-only and performed once per Moscow calendar day.
+ */
+const MTS_MONITOR=Object.freeze({
+  sheet:'МТС Контроль',
+  partnerKey:'MTS_MONITOR_PARTNER_V1',
+  dailyKey:'MTS_MONITOR_PARTNER_DAY_V1',
+  zone:'Europe/Moscow',
+  header:['Тип','Этап','Источник','Строка / ID','Объект',
+    'Состояние','Подробности','Что делать','Проверено (МСК)'],
+  maxConflicts:24,maxWarnings:12,
+  maxPropertyLength:8500
+});
+function mtsMonitorProps_(){return PropertiesService.getScriptProperties();}
+function mtsMonitorTime_(){
+  return Utilities.formatDate(new Date(),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+}
+function mtsMonitorDay_(){
+  return Utilities.formatDate(new Date(),MTS_MONITOR.zone,'yyyy-MM-dd');
+}
+function mtsMonitorSafe_(raw,max){
+  const clean=String(raw==null?'':raw)
+    .replace(/https?:\/\/\S+/gi,'[адрес скрыт]')
+    .replace(/(?:token|authorization|secret|password|oauth)\s*[:=]\s*\S+/gi,'[секрет скрыт]')
+    .replace(/bearer\s+\S+/gi,'Bearer [скрыто]')
+    .replace(/[\r\n\t]+/g,' ').replace(/\s+/g,' ').trim();
+  return clean.slice(0,max||210);
+}
+function mtsMonitorPartnerSnapshot_(report,error){
+  // Routine empty optional fields are not actionable monitoring errors.
+  const actionable=((report&&report.warnings)||[]).filter(s=>
+    !/поле «[^»]+» пусто; сохранено старое значение/i.test(String(s)));
+  const snapshot={
+    at:new Date().toISOString(),
+    checkedAt:mtsMonitorTime_(),
+    status:error?'error':'checked',
+    checked:Number(report&&report.scanned)||0,
+    total:Number(report&&report.total)||0,
+    error:error?mtsMonitorSafe_(error,180):'',
+    conflictCount:Array.isArray(report&&report.conflicts)?report.conflicts.length:0,
+    warningCount:actionable.length,
+    conflicts:((report&&report.conflicts)||[]).slice(0,MTS_MONITOR.maxConflicts)
+      .map(s=>mtsMonitorSafe_(s,190)),
+    warnings:actionable.slice(0,MTS_MONITOR.maxWarnings)
+      .map(s=>mtsMonitorSafe_(s,190))
+  };
+  // Apps Script ScriptProperties limits a value to 9 KB.
+  let data=JSON.stringify(snapshot);
+  while(data.length>MTS_MONITOR.maxPropertyLength&&snapshot.warnings.length){
+    snapshot.warnings.pop();data=JSON.stringify(snapshot);
+  }
+  while(data.length>MTS_MONITOR.maxPropertyLength&&snapshot.conflicts.length){
+    snapshot.conflicts.pop();data=JSON.stringify(snapshot);
+  }
+  if(data.length>MTS_MONITOR.maxPropertyLength)
+    throw Error('Не удалось сохранить сводку сверки партнёров.');
+  mtsMonitorProps_().setProperty(MTS_MONITOR.partnerKey,data);
+  return snapshot;
+}
+function mtsMonitorPartnerRead_(){
+  const raw=mtsMonitorProps_().getProperty(MTS_MONITOR.partnerKey);
+  if(!raw)return null;
+  try{
+    const s=JSON.parse(raw);
+    if(!s||!s.at||!Array.isArray(s.conflicts)||!Array.isArray(s.warnings))
+      throw Error('Состояние неизвестно');
+    return s;
+  }catch(_){return {status:'error',checkedAt:'',error:'Повреждён снимок сверки партнёров.',
+    conflicts:[],warnings:[],conflictCount:0,warningCount:0};}
+}
+function mtsMonitorClassifyConversion_(status){
+  const s=String(status||'').trim().toLowerCase();
+  if(['canceled','cancelled','failed','error'].includes(s)||
+     /^ошибка|^запрос отправлен/i.test(s))
+    return 'Проблема';
+  if(['waiting','processing','конвертация уже выполняется',
+    'найдена, не конвертирована'].includes(s))
+    return 'В работе';
+  return '';
+}
+function mtsMonitorClassifyYandex_(status){
+  const s=String(status||'').trim().toLowerCase();
+  if(/^ошибка|^запрос отправлен/i.test(s)||['failed','error'].includes(s))
+    return 'Проблема';
+  if(['в процессе','ожидание','ожидает загрузки'].includes(s))
+    return 'В работе';
+  return '';
+}
+function mtsMonitorCollect_(book){
+  const checked=mtsMonitorTime_(),rows=[],push=(type,stage,source,ref,title,status,details,action)=>{
+    rows.push([type,stage,source,ref,title,status,
+      mtsMonitorSafe_(details,320),action,checked]);
+  };
+  const recordings=book.getSheetByName(MTS_REC.sheetName);
+  if(recordings&&recordings.getLastRow()>1){
+    const map=mtsRecColumns_(recordings),idx=name=>
+      (map[mtsRoomsNormalize_(name)]||0)-1;
+    const col={id:idx('ID записи'),title:idx('Дисциплина'),
+      teacher:idx('Преподаватель'),conv:idx('Статус конвертации'),
+      yd:idx('Яндекс: статус'),ydErr:idx('Яндекс: ошибка'),
+      diag:idx('МТС: диагностика'),action:idx('МТС: действие'),
+      mp4:idx('MP4 ссылка'),ydLink:idx('Яндекс: ссылка')};
+    if(col.conv<0||col.yd<0||col.id<0)
+      throw Error('В «МТС Записи» отсутствуют необходимые столбцы статусов.');
+    const count=recordings.getLastRow()-1;
+    const data=recordings.getRange(2,1,count,recordings.getLastColumn())
+      .getDisplayValues();
+    for(let i=0;i<data.length;i++){
+      const item=data[i],v=key=>col[key]<0?'':String(item[col[key]]||'').trim();
+      const id=v('id'),ref='строка '+(i+2)+(id?' / ID '+id:''),
+        title=v('title')||v('teacher')||'Запись '+(id||i+2);
+      const status=v('conv'),y=v('yd');
+      const state=mtsMonitorClassifyConversion_(status);
+      if(state){
+        const action=state==='Проблема'?
+          /cancell?ed/i.test(status)?'Конвертация → Повторить все canceled (вручную)':
+          'Конвертация → Диагностировать ошибки':
+          'Автоматическая конвертация';
+        push(state,'Конвертация','МТС Записи',ref,title,status,
+          v('diag')||'Текущее состояние МТС Линк',v('action')||action);
+      }
+      const yState=mtsMonitorClassifyYandex_(y);
+      if(yState)push(yState,'Архивирование','МТС Записи',ref,title,y,
+        v('ydErr')||'Состояние загрузки на Яндекс Диск',
+        yState==='Проблема'?'Архивирование → Проверить загрузку / повторить':
+          'Автоматическая проверка Яндекс');
+      if(!state&&status.toLowerCase()==='completed'&&!y&&v('mp4')&&!v('ydLink')){
+        push('В работе','Архивирование','МТС Записи',ref,title,
+          'MP4 готов — ожидает загрузки','','Автоматическая загрузка на Яндекс');
+      }
+    }
+  }
+  const snapshot=mtsMonitorPartnerRead_();
+  const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
+  let dailyTrigger=false;
+  try{
+    dailyTrigger=ScriptApp.getProjectTriggers().some(t=>
+      t.getHandlerFunction()==='mtsMonitorDaily');
+  }catch(_){/* This is reported as an unverified schedule, never assumed enabled. */}
+  if(!auto||!dailyTrigger){
+    push('Проблема','Автоматизация','Настройки','—','Расписание',
+      'Ежедневная сверка не включена',
+      auto?'Отсутствует ежедневный триггер mtsMonitorDaily.':
+        'Главный переключатель автоматизации выключен.',
+      'Автоматизация → Состояние расписаний / Настроить автоматизацию');
+  }
+  if(!snapshot){
+    push('Проблема','Сверка партнёров','МТС Партнёры','—','Все партнёры',
+      'Нет результатов ежедневной сверки',
+      'Проверка партнёров ещё не запускалась после установки мониторинга.',
+      'Диагностика → Обновить мониторинг и сверить');
+  }else{
+    const date=Date.parse(snapshot.at||'');
+    if(snapshot.status==='error'){
+      push('Проблема','Сверка партнёров','МТС Партнёры','—','Все партнёры',
+        'Проверка не завершилась',snapshot.error,
+        'Проверьте доступ к таблицам партнёров и повторите сверку');
+    }
+    if(Number.isFinite(date)&&Date.now()-date>36*3600000){
+      push('Проблема','Сверка партнёров','МТС Партнёры','—','Все партнёры',
+        'Данные сверки устарели','Последняя проверка: '+snapshot.checkedAt,
+        'Проверить автоматизацию / запустить ручную сверку');
+    }
+    for(const message of snapshot.conflicts)
+      push('Проблема','Сверка партнёров','Таблицы партнёров','—','Сопоставление',
+        'Конфликт сопоставления',message,'Партнёры → Синхронизация → Сверить');
+    for(const message of snapshot.warnings)
+      push('Проблема','Сверка партнёров','Таблицы партнёров','—','Проверка данных',
+        'Требует внимания',message,'Проверить исходные данные партнёра');
+    const extra=Math.max(0,snapshot.conflictCount-snapshot.conflicts.length)+
+      Math.max(0,snapshot.warningCount-snapshot.warnings.length);
+    if(extra)push('Проблема','Сверка партнёров','Таблицы партнёров','—','Дополнительные замечания',
+      'Есть ещё '+extra+' сообщений',
+      'В мониторинге показана только первая часть проблем; для полного списка выполните «Сверить — все строки».',
+      'Партнёры → Синхронизация → Сверить — все строки');
+  }
+  let cycle=null;
+  try{cycle=JSON.parse(mtsMonitorProps_().getProperty('MTS_CYCLE_STATE_V1')||'null');}catch(_){}
+  if(cycle&&cycle.status==='error')
+    push('Проблема','Полный цикл','Автоматизация','—','Автоматизация',
+      'Ошибка цикла',cycle.lastError||'Ошибка выполнения полного цикла',
+      'Автоматизация → Статус полного цикла');
+  else if(cycle&&['running','pending'].includes(cycle.status))
+    push('В работе','Полный цикл','Автоматизация','—','Автоматизация',
+      'Цикл '+cycle.status,'Этап №'+(Number(cycle.stage)+1),
+      'Автоматизация → Статус полного цикла');
+  let retry=null;
+  try{retry=JSON.parse(mtsMonitorProps_().getProperty('MTS_REC_RETRY_CANCELED_ALL_V1')||'null');}catch(_){}
+  if(retry&&retry.stats)
+    push('В работе','Повтор canceled','МТС Записи','—','Массовый повтор',
+      'Очередь активна','Новых запросов: '+(retry.stats.started||0)+
+        '; проверено: '+(retry.stats.checked||0)+
+        '; следующая строка: '+(retry.next||2),
+      'Конвертация → Остановить очередь / повторить все canceled');
+  // Never show successful/completed entries. Problems appear before active jobs.
+  rows.sort((a,b)=>{
+    const pa=a[0]==='Проблема'?0:1,pb=b[0]==='Проблема'?0:1;
+    return pa-pb||a[1].localeCompare(b[1],'ru')||a[3].localeCompare(b[3],'ru');
+  });
+  return {rows,checked,partnerChecked:snapshot?snapshot.checkedAt:'нет',
+    problems:rows.filter(x=>x[0]==='Проблема').length,
+    active:rows.filter(x=>x[0]==='В работе').length};
+}
+function mtsMonitorSheet_(book){
+  let sh=book.getSheetByName(MTS_MONITOR.sheet);
+  if(!sh){
+    sh=book.insertSheet(MTS_MONITOR.sheet);
+    sh.setFrozenRows(4);
+    sh.getRange(4,1,1,MTS_MONITOR.header.length)
+      .setValues([MTS_MONITOR.header]).setFontWeight('bold');
+    sh.getRange(1,1).setValue('МТС Линк — текущие операции и проблемы')
+      .setFontWeight('bold').setFontSize(14);
+    sh.getRange(3,1).setValue('Это представление создаётся автоматически. Исходные строки не перемещаются.');
+  }else{
+    const actual=sh.getRange(4,1,1,MTS_MONITOR.header.length).getDisplayValues()[0];
+    if(actual.some((text,i)=>text!==MTS_MONITOR.header[i]))
+      throw Error('Лист «'+MTS_MONITOR.sheet+
+        '» уже существует с другими заголовками. Ничего не перезаписано.');
+  }
+  return sh;
+}
+function mtsMonitorRefresh_(){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return {skipped:true,reason:'Лист занят другим процессом'};
+  try{
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    const summary=mtsMonitorCollect_(book),sh=mtsMonitorSheet_(book);
+    const old=Math.max(0,sh.getLastRow()-4),total=Math.max(old,summary.rows.length);
+    const rows=summary.rows.concat(
+      Array.from({length:total-summary.rows.length},()=>Array(MTS_MONITOR.header.length).fill('')));
+    if(rows.length){
+      const need=4+rows.length;
+      if(sh.getMaxRows()<need)sh.insertRowsAfter(sh.getMaxRows(),need-sh.getMaxRows());
+      sh.getRange(5,1,rows.length,MTS_MONITOR.header.length).setValues(rows);
+    }
+    sh.getRange(2,1,1,4).setValues([[
+      'Ошибок: '+summary.problems,'В работе: '+summary.active,
+      'Обновлено: '+summary.checked,
+      'Партнёры сверены: '+summary.partnerChecked
+    ]]);
+    return {...summary,sheet:sh};
+  }finally{lock.releaseLock();}
+}
+/** One independent daily READ-ONLY partner check, including weekends.
+ * Runs via dedicated daily trigger; avoids long partner reads inside MP4 polling.
+ */
+function mtsMonitorScheduled_(){
+  const props=mtsMonitorProps_();
+  if(props.getProperty('MTS_AUTO_ENABLED')!=='true')
+    return {skipped:true,reason:'Автоматизация отключена'};
+  const day=mtsMonitorDay_();
+  let due=false;
+  const lock=LockService.getScriptLock();
+  if(lock.tryLock(1000)){
+    try{
+      if(props.getProperty(MTS_MONITOR.dailyKey)!==day){
+        props.setProperty(MTS_MONITOR.dailyKey,day);
+        due=true;
+      }
+    }finally{lock.releaseLock();}
+  }
+  if(due){
+    try{
+      const report=mtsPartnerRun_({scope:'all',dryRun:true});
+      mtsMonitorPartnerSnapshot_(report);
+    }catch(e){
+      mtsMonitorPartnerSnapshot_(null,e&&e.message||e);
+      Logger.log('Мониторинг: сверка партнёров не завершена: '+
+        mtsMonitorSafe_(e&&e.message||e,160));
+    }
+  }
+  return mtsMonitorRefresh_();
+}
+function mtsMonitorDaily(){return mtsMonitorScheduled_();}
+function mtsMonitorOpenFromMenu(){
+  try{
+    const result=mtsMonitorRefresh_();
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    const sheet=book.getSheetByName(MTS_MONITOR.sheet);
+    if(sheet)SpreadsheetApp.setActiveSheet(sheet);
+    if(result.skipped)SpreadsheetApp.getUi().alert(
+      'Мониторинг временно занят другим процессом. Повторите открытие.');
+    return result;
+  }catch(e){mtsRoomsError_(e);}
+}
+function mtsMonitorCheckNowFromMenu(){
+  try{
+    // A manual read-only scan can refresh partner findings on demand.
+    const report=mtsPartnerRun_({scope:'all',dryRun:true});
+    mtsMonitorPartnerSnapshot_(report);
+    const summary=mtsMonitorRefresh_();
+    if(!summary.skipped)SpreadsheetApp.setActiveSheet(summary.sheet);
+    SpreadsheetApp.getUi().alert(
+      'Мониторинг: проблем '+(summary.problems||0)+
+      ', активных операций '+(summary.active||0)+
+      '. Сверка партнёров выполнена без изменения исходных таблиц.');
+    return summary;
+  }catch(e){
+    try{
+      mtsMonitorPartnerSnapshot_(null,e&&e.message||e);
+      mtsMonitorRefresh_();
+    }catch(_){}
+    mtsRoomsError_(e);
+  }
+}
