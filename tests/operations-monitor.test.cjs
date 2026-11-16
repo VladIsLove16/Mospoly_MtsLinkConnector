@@ -67,6 +67,7 @@ function fixture({enabled=true,day='2026-11-16',scanFail=false}={}){
       deleteProperty:k=>props.delete(k)
     })},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    ScriptApp:{getProjectTriggers:()=>[{getHandlerFunction:()=> 'mtsMonitorDaily'}]},
     Utilities:{formatDate:(_date,_zone,format)=>{
       assert.equal(_zone,'Europe/Moscow');
       return format==='yyyy-MM-dd'?day:'16.11.2026 13:00:00';
@@ -164,4 +165,11 @@ test('monitor does not retry canceled conversions or run recording, Yandex, meet
  assert.equal(f.scans,1);
  assert.ok(view.rows.some(r=>r[5]==='canceled'));
  assert.equal(f.data[1][3],'canceled');
+});
+
+test('monitor reports missing daily trigger even if auto-enabled flag is true',()=>{
+ const f=fixture({enabled:true});
+ f.ctx.ScriptApp.getProjectTriggers=()=>[];
+ const view=f.ctx.mtsMonitorCollect_(f.book);
+ assert.ok(view.rows.some(x=>x[5]==='Ежедневная сверка не включена'));
 });
