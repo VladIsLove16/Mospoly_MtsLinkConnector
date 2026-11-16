@@ -78,10 +78,10 @@ function mtsRecViewerFind_(id,session,date){
       'API не подтвердил ID записи и sessionId'};
   const raw=matched[0].link||
     (matched[0].record&&matched[0].record.link)||'';
-  const url=mtsRecSpecificViewerUrl_(matched[0]);
-  if(!url)return {kind:'no-url',url:'',
-    reason:raw?'API не вернул ссылку на конкретный файл записи или ID не совпал':
-      'API не вернул ссылку на просмотр'};
+  const diagnostics={};
+  const url=mtsRecSpecificViewerUrl_(matched[0],diagnostics);
+  if(!url)return {kind:raw?'invalid-url':'no-url',url:'',
+    reason:diagnostics.reason||'Не удалось определить ссылку конкретной записи.'};
   return {kind:'ok',url,reason:''};
 }
 function mtsRecViewerCols_(sh){
@@ -147,7 +147,7 @@ function mtsRecViewerFinalize_(state,report){
     add(savedLinks,String(row[4]),id);
   }
   const stats={scanned:rows.length,matched:0,replace:0,duplicateApi:0,
-    duplicateSaved:0,notfound:0,noUrl:0,invalid:0,error:0};
+    duplicateSaved:0,notfound:0,noUrl:0,invalidUrl:0,invalid:0,error:0};
   const updates=[];
   for(const row of rows){
     const id=String(row[1]||''),saved=String(row[4]||''),
@@ -168,6 +168,7 @@ function mtsRecViewerFinalize_(state,report){
       else{status='ОБНОВИТЬ';stats.replace++;}
     }else if(raw==='НЕ НАЙДЕНО')stats.notfound++;
     else if(raw==='НЕТ ССЫЛКИ API')stats.noUrl++;
+    else if(raw==='ССЫЛКА API ОТКЛОНЕНА')stats.invalidUrl++;
     else if(raw==='ОШИБКА API')stats.error++;
     else stats.invalid++;
     if(saved&&savedLinks.get(saved)?.size>1){
@@ -226,6 +227,7 @@ function mtsRecViewerScanRun_(continued){
         }
         const status={ok:'API OK',data:'НЕПОЛНЫЕ ДАННЫЕ',
           notfound:'НЕ НАЙДЕНО','no-url':'НЕТ ССЫЛКИ API',
+          'invalid-url':'ССЫЛКА API ОТКЛОНЕНА',
           error:'ОШИБКА API'}[result.kind]||'ОШИБКА API';
         report.getRange(row,1,1,8).setValues([[
           row,r.id,r.session,r.date,r.saved,result.url||'',
@@ -249,6 +251,7 @@ function mtsRecViewerScanRun_(continued){
         '; повторяющихся URL в ответе API: '+s.duplicateApi+
         '; не найдено: '+s.notfound+
         '; без ссылки API: '+s.noUrl+
+        '; неподдерживаемых ссылок API: '+s.invalidUrl+
         '; ошибки API: '+s.error+
         '; неполные/повторяющиеся ID: '+s.invalid;
     }else{

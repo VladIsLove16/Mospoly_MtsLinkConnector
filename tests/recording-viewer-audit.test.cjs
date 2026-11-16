@@ -109,7 +109,7 @@ function fixture({rows=[item('2134432087'),item('2134645031'),
   // Load the actual canonical URL helper without overriding the Sheet fixture
   // and its API client with the rest of Recordings.js.
   const recording=fs.readFileSync(path.join(__dirname,'../src/Recordings.js'),'utf8');
-  const start=recording.indexOf('function mtsRecSpecificViewerUrl_(record){');
+  const start=recording.indexOf('function mtsRecSpecificViewerUrl_(');
   const end=recording.indexOf('/** Source metadata',start);
   assert.ok(start>0&&end>start);
   vm.runInContext(recording.slice(start,end),ctx,{filename:'RecordViewerHelper.js'});
@@ -268,8 +268,11 @@ test('mismatched record-file suffix from API is rejected, never silently repaire
   const full=REC_PREFIX+'3000/record-file/9999999999';
   const f=fixture({rows,apiLinks:new Map([[id,full]])});
   const report=f.ctx.mtsRecViewerAuditFromMenu();
-  assert.equal(report.stats.noUrl,1);
+  assert.equal(report.stats.invalidUrl,1);
+  assert.equal(report.stats.noUrl,0);
   assert.equal(report.stats.replace,0);
+  assert.equal(f.report.rows[1][6],'ССЫЛКА API ОТКЛОНЕНА');
+  assert.match(f.report.rows[1][7],/ID записи/);
   assert.equal(f.ctx.mtsRecViewerApplyFromMenu().stats.changed,0);
 });
 test('record-new landing can only gain a file suffix after exact API session match',()=>{
@@ -280,4 +283,36 @@ test('record-new landing can only gain a file suffix after exact API session mat
   const scan=f.ctx.mtsRecViewerAuditFromMenu();
   assert.equal(scan.stats.notfound,1);
   assert.equal(scan.stats.replace,0);
+});
+
+test('verified API eventSession may differ from routing ID in my.mts-link.ru URL',()=>{
+  const id='2134432087';
+  const f=fixture({rows:[item(id)],apiLinks:new Map([
+    [id,'https://my.mts-link.ru/j/57009065/12345678999/record-new/3000?tracking=1']
+  ])});
+  const report=f.ctx.mtsRecViewerAuditFromMenu();
+  assert.equal(report.complete,true);
+  assert.equal(report.stats.replace,1);
+  assert.equal(report.stats.noUrl,0);
+  assert.equal(report.stats.invalidUrl,0);
+  assert.equal(f.report.rows[1][5],
+    'https://my.mts-link.ru/57009065/12345678999/record-new/3000/record-file/'+id);
+  assert.equal(f.ctx.mtsRecViewerApplyFromMenu().stats.changed,1);
+});
+
+test('invalid URL and missing API link have different detailed statuses',()=>{
+  const id='2134432087';
+  const f=fixture({rows:[item(id)],apiLinks:new Map([[id,
+    'https://my.mts-link.ru/some/unexpected/url']])});
+  let r=f.ctx.mtsRecViewerAuditFromMenu();
+  assert.equal(r.stats.invalidUrl,1);
+  assert.equal(r.stats.noUrl,0);
+  assert.equal(f.report.rows[1][6],'ССЫЛКА API ОТКЛОНЕНА');
+  assert.match(f.report.rows[1][7],/путь не распознан/);
+  f.links.set(id,'');
+  r=f.ctx.mtsRecViewerAuditFromMenu();
+  assert.equal(r.stats.invalidUrl,0);
+  assert.equal(r.stats.noUrl,1);
+  assert.equal(f.report.rows[1][6],'НЕТ ССЫЛКИ API');
+  assert.match(f.report.rows[1][7],/не вернул ссылку/);
 });

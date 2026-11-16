@@ -172,7 +172,7 @@ test('permanent meeting viewer URL links to the precise record ID, not the commo
   assert.equal(f.ctx.mtsRecSpecificViewerUrl_({
     id:2172890851,eventSession:{id:100},
     link:'https://my.mts-link.ru/j/185585765/26984390372/record-new/26519018423'
-  }),'','foreign session is invalid');
+  }),link,'URL room token can differ from API eventSession.id');
   assert.equal(f.ctx.mtsRecSpecificViewerUrl_({
     id:2172890851,eventSession:{id:26984390372},
     link:link.replace('/record-file/2172890851','/record-file/999999999')

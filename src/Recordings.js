@@ -201,23 +201,34 @@ function mtsRecViewLink_(url) {
  * (and, when present, the session) can we add /record-file/{record ID}.
  * Never invent record-new IDs, accept a conflicting file suffix or publish.
  */
-function mtsRecSpecificViewerUrl_(record){
+function mtsRecSpecificViewerUrl_(record,diagnostics){
   const r=record&&typeof record==='object'?record:{},
     nested=r.record&&typeof r.record==='object'?r.record:{};
   const id=String(r.id!=null?r.id:nested.id!=null?nested.id:'').trim();
-  const raw=mtsRecViewLink_(r.link||nested.link);
-  if(!raw)return '';
-  // Legacy Webinar links have other formats. Do not rewrite an unfamiliar
-  // host or path: the MTS-specific per-record rule is only for my.mts-link.ru.
+  const source=r.link||nested.link;
+  const raw=mtsRecViewLink_(source);
+  const explain=message=>{
+    if(diagnostics&&typeof diagnostics==='object')diagnostics.reason=message;
+    return '';
+  };
+  if(!raw)return explain(source?
+    'МТС вернул ссылку с неподдерживаемым доменом или небезопасным форматом.':
+    'МТС не вернул ссылку просмотра.');
+  // Legacy Webinar URLs cannot safely be transformed into MTS's modern
+  // /record-file/ path. Leave them untouched (and keep collision detection).
   if(!/^https:\/\/my\.mts-link\.ru\//i.test(raw))return raw;
-  if(!/^\d+$/.test(id))return '';
-  const parsed=/^https:\/\/my\.mts-link\.ru\/(?:j\/)?(\d+)\/(\d+)\/record-new\/(\d+)(?:\/record-file\/(\d+))?\/?$/i.exec(raw);
-  if(!parsed)return '';
-  const session=r.eventSession&&r.eventSession.id!=null?String(r.eventSession.id):
-    nested.eventSession&&nested.eventSession.id!=null?
-      String(nested.eventSession.id):'';
-  if(session&&session!==parsed[2])return '';
-  if(parsed[4]&&parsed[4]!==id)return '';
+  if(!/^\d+$/.test(id))
+    return explain('Не получен числовой ID конкретной записи из API МТС.');
+  const parsed=/^https:\/\/my\.mts-link\.ru\/(?:j\/)?(\d+)\/(\d+)\/record-new\/(\d+)(?:\/record-file\/(\d+))?\/?(?:[?#][^\s]*)?$/i.exec(raw);
+  if(!parsed)return explain('API вернул ссылку my.mts-link.ru, но её путь не распознан. '+
+    'Ожидается /[j/]ORG/ROOM/record-new/ACTIVITY[/record-file/ID].');
+  // Important: the second URL segment is a room/link routing identifier,
+  // NOT necessarily eventSession.id. Official GET /records responses already
+  // show they can differ. The calling audit independently verifies both
+  // record.id and eventSession.id against the sheet before reaching here.
+  if(parsed[4]&&parsed[4]!==id)
+    return explain('Ссылка API содержит /record-file/'+parsed[4]+
+      ', но подтверждённый ID записи: '+id+'. Подмена запрещена.');
   return 'https://my.mts-link.ru/'+parsed[1]+'/'+parsed[2]+
     '/record-new/'+parsed[3]+'/record-file/'+id;
 }
