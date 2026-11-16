@@ -689,7 +689,7 @@ function mtsPartnerPlan_(opts){
         const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
         if(partnerLinks.has(scopeKey)){
           const prev=partnerLinks.get(scopeKey);
-          conflicts.push('Партнёр «'+ref.partnerName+'»: Одна ссылка указана '
+          conflicts.push('Партнёр «'+ref.partnerName+'»: Одна ссылка указана '+
             'в строках '+prev.row+' и '+r.row+'. Проверьте обе строки.');
           continue;
         }
