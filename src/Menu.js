@@ -49,21 +49,18 @@ function onOpen(){
 
   const recordings=ui.createMenu('Записи')
     .addItem('Открыть журнал «МТС Записи»', 'mtsLogged_mtsRecOpenRegister')
-    .addSubMenu(ui.createMenu('Поиск и проверка')
-      .addItem('Найти записи — выделенные', 'mtsLogged_mtsBulkDiscoverSelected')
-      .addItem('Найти записи — весь лист', 'mtsLogged_mtsBulkDiscoverAll')
-      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
-      .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
-      .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
-      .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
-      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
+    .addSubMenu(ui.createMenu('Поиск записей')
+      .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
+      .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
+      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu'))
     .addSubMenu(ui.createMenu('Конвертация')
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
       .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
       .addItem('Проверить конвертации — выделенные (до 10)', 'mtsLogged_mtsBulkCheckSelected')
       .addItem('Проверить конвертации — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckAll')
       .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
-      .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected'))
+      .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected')
+      .addItem('Повторить все canceled — весь лист', 'mtsLogged_mtsRecRetryCanceledAll'))
     .addSubMenu(ui.createMenu('Архивирование — Яндекс Диск')
       .addItem('Загрузить — выделенные', 'mtsLogged_mtsBulkUploadSelected')
       .addItem('Загрузить — весь лист', 'mtsLogged_mtsBulkUploadAll')
@@ -72,10 +69,15 @@ function onOpen(){
       .addItem('Повторить неудачную загрузку — одна запись', 'mtsLogged_mtsYdRetryFailedSelected')
       .addItem('Сверить файлы в настроенной папке (только чтение)', 'mtsLogged_mtsYdArchiveVerifyFromMenu')
       .addItem('Применить проверенные пути архива', 'mtsLogged_mtsYdArchiveApplyFromMenu'))
-    .addSubMenu(ui.createMenu('Скачать или экспортировать')
+    .addSubMenu(ui.createMenu('Скачивание и экспорт')
       .addItem('Скачать MP4 на компьютер', 'mtsLogged_mtsRecDownloadToComputer')
       .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
-    .addSubMenu(ui.createMenu('Удаление исходника — необратимо')
+    .addSubMenu(ui.createMenu('Данные и ссылки записей')
+      .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
+      .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
+      .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
+      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
+    .addSubMenu(ui.createMenu('Удаление исходников — необратимо')
       .addItem('Удалить исходную запись МТС — одна строка', 'mtsLogged_mtsRecDeleteSelected'));
 
   const partners=ui.createMenu('Партнёры')
@@ -265,6 +267,10 @@ function mtsLogged_mtsRecDiagFromMenu(){
 function mtsLogged_mtsRecRetryCanceledSelected(){
   return mtsMenuAuditRun_("Конвертация",
     "Повторить canceled — выбранная запись",()=>mtsRecRetryCanceledSelected());
+}
+function mtsLogged_mtsRecRetryCanceledAll(){
+  return mtsMenuAuditRun_("Конвертация",
+    "Повторить все canceled — весь лист",()=>mtsRecRetryCanceledAll());
 }
 function mtsLogged_mtsBulkConvertSelected(){
   return mtsMenuAuditRun_("Записи","Конвертировать — выделенные",()=>mtsBulkConvertSelected());
