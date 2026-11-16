@@ -246,10 +246,10 @@ test('verified, uniquely matched empty XLSM link uses the backed-up Excel writer
     writes.push({id,sheet,row,col,oldLink,newLink});
     return {updated:true,backup:'https://drive.google.com/test-backup'};
   };
-  const preview=f.context.mtsPartnerRun_({dryRun:true,scope:'all'});
+  const preview=f.context.mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
   assert.equal(preview.conflicts.length,0);
   assert.equal(writes.length,0,'preview must not write XLSM bytes');
-  const result=f.context.mtsPartnerRun_({dryRun:false,scope:'all'});
+  const result=f.context.mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
   assert.equal(result.conflicts.length,0,result.conflicts.join('; '));
   assert.equal(writes.length,1);
   assert.deepEqual(writes[0],{
