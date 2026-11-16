@@ -5,14 +5,14 @@ const crypto=require('node:crypto');
 const source=fs.readFileSync(path.join(__dirname,'../src/RecordingRetryCanceledBulk.js'),'utf8');
 
 function fixture({statuses=['canceled','cancelled','canceled','canceled'],
-  decline=false,busy=[],block=[],ambiguous=[],httpError={}}={}){
+  decline=false,busy=[],block=[],ambiguous=[],httpError={},failLockOn=0}={}){
   const rows=statuses.map((status,i)=>({
     'ID записи':String(100+i),'ID конвертации':String(900+i),
     'ID сессии':String(700+i),'Статус конвертации':status
   }));
   const props=new Map(),calls=[],triggers=[],log=[],alerts=[],audits=[];
   const cols={'id записи':1,'статус конвертации':2};
-  let serial=0;
+  let serial=0,lockCalls=0;
   const sh={
     getSheetId:()=>40,getLastRow:()=>rows.length+1,
     getRange:(row,col,n)=>{
@@ -37,7 +37,7 @@ function fixture({statuses=['canceled','cancelled','canceled','canceled'],
       setProperty:(key,value)=>props.set(key,String(value)),
       deleteProperty:key=>props.delete(key)
     })},
-    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>++lockCalls!==failLockOn,releaseLock(){}})},
     ScriptApp:{
       getProjectTriggers:()=>triggers,
       deleteTrigger:t=>{triggers.splice(triggers.indexOf(t),1);},
@@ -166,4 +166,15 @@ test('API HTTP 429 pauses attempts and requires explicit resume',()=>{
   f.context.mtsRecRetryCanceledAll();
   drain(f);
   assert.equal(f.calls.filter(x=>x[0]==='post').length,2);
+});
+
+test('initial queue survives competing GAS script lock and automatically continues',()=>{
+  const f=fixture({statuses:['canceled'],failLockOn:2});
+  const first=f.context.mtsRecRetryCanceledAll();
+  assert.equal(first.queued,true);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.triggers.length,1);
+  assert.equal(f.props.has('MTS_REC_RETRY_CANCELED_ALL_V1'),true);
+  drain(f);
+  assert.equal(f.calls.filter(x=>x[0]==='post').length,1);
 });
