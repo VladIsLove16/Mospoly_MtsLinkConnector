@@ -32,6 +32,8 @@ function fixture(){
   mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
   mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
   mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
+  mtsMonitorOpenFromMenu:()=>{calls.push(['monitor-open']);},
+  mtsMonitorCheckNowFromMenu:()=>{calls.push(['monitor-refresh']);return {problems:2};},
   mtsRecRetryCanceledAll:()=>{calls.push(['canceled-all']);return {complete:false};},
   mtsRecRetryCanceledAllStop:()=>{calls.push(['canceled-stop']);},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
@@ -44,10 +46,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 75 commands are routed through declared static journal wrappers',()=>{
+test('all 77 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,75);
+ assert.equal(f.items.length,77);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -209,4 +211,20 @@ test('all canceled retry has separate audited start and stop commands in convers
  assert.deepEqual(f.calls,[['canceled-all'],['canceled-stop']]);
  assert.equal(f.audits.length,4);
  assert.ok(f.audits.every(x=>x[5]==='Конвертация'));
+});
+
+
+test('monitor menu has a quiet view and separate audited on-demand reconciliation',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const open=f.items.find(x=>x.handler==='mtsLogged_mtsMonitorOpenFromMenu');
+ const check=f.items.find(x=>x.handler==='mtsLogged_mtsMonitorCheckNowFromMenu');
+ assert.ok(open&&check);
+ assert.match(open.label,/текущих операций/);
+ assert.match(check.label,/сверить партнёров/);
+ f.ctx.mtsLogged_mtsMonitorOpenFromMenu();
+ assert.equal(f.audits.length,0,'opening read-only view should be quiet');
+ assert.equal(f.ctx.mtsLogged_mtsMonitorCheckNowFromMenu().problems,2);
+ assert.deepEqual(f.calls,[['monitor-open'],['monitor-refresh']]);
+ assert.equal(f.audits.length,2);
+ assert.ok(f.audits.every(x=>x[5]==='Диагностика'));
 });
