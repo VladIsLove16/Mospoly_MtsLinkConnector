@@ -87,16 +87,16 @@ function mtsRecRetryAllBusy_(text){
 function mtsRecRetryAllRun_(interactive){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(20000)){
-    if(!interactive){
-      // Time-trigger invocations are one-shot; do not abandon the queue
-      // if a concurrent full cycle or diagnostic operation holds ScriptLock.
-      if(mtsRecRetryAllRead_()){
-        mtsRecRetryAllClearTriggers_();
-        mtsRecRetryAllSchedule_(MTS_REC_RETRY_ALL.busyMs);
-      }
-      return {skipped:true,reason:'Другая операция выполняется'};
+    // Time-trigger invocations are one-shot; do not abandon the queue
+    // if a concurrent full cycle or diagnostic operation holds ScriptLock.
+    if(mtsRecRetryAllRead_()){
+      mtsRecRetryAllClearTriggers_();
+      mtsRecRetryAllSchedule_(MTS_REC_RETRY_ALL.busyMs);
     }
-    throw Error('Массовый повтор: сейчас выполняется другая операция.');
+    if(interactive)SpreadsheetApp.getUi().alert(
+      'Очередь создана, но сейчас идёт другая операция. '+
+      'Автоматическая обработка начнётся при следующем срабатывании.');
+    return {queued:true,reason:'Другая операция выполняется'};
   }
   try{
     let state=mtsRecRetryAllRead_();
