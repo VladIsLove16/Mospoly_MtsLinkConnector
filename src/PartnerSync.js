@@ -25,6 +25,34 @@ function mtsPartnerLink_(value){
   if(!m)throw Error('Некорректная HTTPS-ссылка на постоянную встречу: '+raw);
   return m[1].toLowerCase()+(m[2]||'/').replace(/\/+$/,'').toLowerCase();
 }
+/** Identifier is optional: only official MTS hosts and complete session URLs qualify.
+ * Never infer a meeting from teacher, subject or a bare event ID.
+ */
+function mtsPartnerMtsSession_(value){
+  let canonical='';
+  try{canonical=mtsPartnerLink_(value);}catch(_){return '';}
+  const host=canonical.split('/')[0];
+  if(!/(?:^|\.)(?:mts-link\.ru|webinar\.ru)$/.test(host))return '';
+  const match=/\/(?:j\/)?[^/]+\/\d+\/session\/(\d+)$/.exec(canonical);
+  return match?match[1]:'';
+}
+/** Provisional no-link delivery is allowed only for a verified master meeting.
+ * A plain HTTPS string is not sufficient proof that the URL is ours to send.
+ */
+function mtsPartnerVerifiedMasterLink_(m,sh,h){
+  const col=h['ссылка'];if(!m||!col||!m.link)return false;
+  if(typeof mtsRoomsReadState_!=='function')return false;
+  let state;
+  try{state=mtsRoomsReadState_(sh.getRange(m.row,col));}
+  catch(_){return false;}
+  if(!state||!state.eventId||!state.sessionId||!state.link)return false;
+  const record=mtsPartnerGet_(m,h,'ссылка');
+  try{
+    if(mtsPartnerLink_(record)===mtsPartnerLink_(state.link))return true;
+  }catch(_){return false;}
+  const first=mtsPartnerMtsSession_(record),second=mtsPartnerMtsSession_(state.link);
+  return !!first&&first===second&&String(state.sessionId)===first;
+}
 function mtsPartnerHeader_(sh){
   const h={};
   sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].forEach((v,i)=>{
