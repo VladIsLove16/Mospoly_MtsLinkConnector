@@ -1,0 +1,159 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../src/RecordingRetryCanceled.js'),'utf8');
+
+function fixture(custom={}){
+  const values={
+    'ID записи':'1001','ID конвертации':'9001',
+    'ID сессии':'7001','Дата записи':'2026-11-12T12:00:00Z',
+    'Статус конвертации':'canceled','MP4 ссылка':'',
+    'Прогресс конвертации, %':'42','Комментарий':'',
+    'МТС: диагностика':'Конвертация отменена','МТС: действие':'Проверить вручную',
+    'Яндекс: путь':'','Яндекс: операция':'','Яндекс: статус':'',
+    ...(custom.values||{})
+  };
+  const cols={
+    'id сессии':1,'статус конвертации':2,
+    'яндекс: путь':3,'яндекс: операция':4,'яндекс: статус':5
+  };
+  const localRows=custom.localRows||[
+    {session:'7001',status:'canceled'}
+  ];
+  const remote=custom.remote||[
+    {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}}
+  ];
+  const meetings=custom.meetings||[
+    {id:7001,createdByUser:{id:5}},{id:7002,createdByUser:{id:5}}
+  ];
+  const api=[],audit=[],errors=[],alerts=[],flushes=[],diag=[];
+  const ui={
+    Button:{YES:'YES',NO:'NO'},ButtonSet:{YES_NO:'YES_NO'},
+    alert:(...args)=>{alerts.push(args);return custom.decline?'NO':'YES';}
+  };
+  let posted=0;
+  const c={
+    row:2,sh:{getLastRow:()=>localRows.length+1,
+      getRange:(row,col,n)=>{
+        assert.equal(row,2);assert.equal(n,localRows.length);
+        if(col===1)return {getDisplayValues:()=>localRows.map(x=>[x.session])};
+        if(col===2)return {getDisplayValues:()=>localRows.map(x=>[x.status])};
+        throw Error('Unexpected column '+col);
+      }},
+    get:name=>String(values[name]??''),
+    set:(name,value)=>{values[name]=String(value);}
+  };
+  const sandbox={
+    mtsRecSelected_:()=>c,
+    mtsRecContext_:()=>c,
+    mtsRecColumns_:()=>cols,
+    mtsRoomsNormalize_:x=>String(x).toLowerCase(),
+    mtsRoomsApi_:(method,url,payload)=>{
+      api.push([method,url,payload]);
+      if(method==='get')return custom.getResult||{id:9001,recordFileId:1001,state:'canceled'};
+      posted++;
+      if(custom.postError)throw Error(custom.postError);
+      if(custom.postNoId)return {};
+      return {id:9002};
+    },
+    mtsRoomsListAll_:endpoint=>{
+      api.push(['list',endpoint]);
+      if(endpoint==='eventsessions/endless')return meetings;
+      if(endpoint.startsWith('converted-records?from='))return remote;
+      throw Error('Unexpected list '+endpoint);
+    },
+    mtsRecordingAuditEvent_:(...args)=>audit.push(args),
+    mtsRecDiagSanitize_:s=>String(s).slice(0,150),
+    mtsRecDiagObserve_:()=>diag.push(values['Статус конвертации']),
+    SpreadsheetApp:{getUi:()=>ui,flush:()=>flushes.push(values['Статус конвертации'])},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    Logger:{log:()=>{}},
+    mtsRoomsError_:e=>errors.push(String(e.message||e))
+  };
+  const ctx=vm.createContext(sandbox);
+  vm.runInContext(source,ctx,{filename:'RecordingRetryCanceled.js'});
+  return {ctx,c,values,remote,api,audit,errors,alerts,flushes,diag,get posted(){return posted;}};
+}
+
+test('a confirmed canceled conversion can be retried once, with previous ID audited',()=>{
+  const f=fixture();
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.errors.length,0);
+  assert.equal(f.posted,1);
+  assert.equal(f.values['ID конвертации'],'9002');
+  assert.equal(f.values['Статус конвертации'],'waiting');
+  assert.match(f.values['Комментарий'],/старый ID 9001, новый ID 9002/);
+  assert.deepEqual(f.flushes,['Запрос отправлен — проверить']);
+  assert.equal(f.audit.length,2);
+  assert.equal(f.diag.at(-1),'waiting');
+});
+
+test('completed remote state is never retried even if sheet says canceled',()=>{
+  const f=fixture({getResult:{id:9001,state:'completed'}});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,0);
+  assert.equal(f.values['Статус конвертации'],'canceled');
+  assert.match(f.errors[0],/больше не подтверждает canceled/);
+});
+
+test('an existing second completed conversion blocks duplicate creation',()=>{
+  const f=fixture({remote:[
+    {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}},
+    {id:9008,state:'completed',recordFile:{id:1001,eventSession:{id:7001}}}
+  ]});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,0);
+  assert.match(f.errors[0],/уже есть конвертация/);
+});
+
+test('another owner-busy conversion prevents POST',()=>{
+  const f=fixture({remote:[
+    {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}},
+    {id:9010,state:'processing',recordFile:{id:1002,eventSession:{id:7002}}}
+  ]});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,0);
+  assert.match(f.errors[0],/другая незавершённая/);
+});
+
+test('a missing remote-history entry must stop, not reset state',()=>{
+  const f=fixture({remote:[]});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,0);
+  assert.equal(f.values['ID конвертации'],'9001');
+  assert.match(f.errors[0],/не найдена в полном списке/);
+});
+
+test('unknown POST result stops all retries and leaves visible ambiguity',()=>{
+  const f=fixture({postNoId:true});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,1);
+  assert.equal(f.values['ID конвертации'],'');
+  assert.equal(f.values['Статус конвертации'],'Ошибка запуска — проверить вручную');
+  assert.match(f.values['Комментарий'],/Предыдущая canceled: 9001/);
+  assert.equal(f.diag.at(-1),'Ошибка запуска — проверить вручную');
+  assert.match(f.errors[0],/Не повторяйте вручную/);
+});
+
+test('pre-existing MP4/Yandex artifacts block the retry',()=>{
+  const f=fixture({values:{'Яндекс: путь':'disk:/test.mp4'}});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.posted,0);
+  assert.match(f.errors[0],/следы загрузки/);
+});
+
+test('declining prompt never calls MTS API',()=>{
+  const f=fixture({decline:true});
+  f.ctx.mtsRecRetryCanceledSelected();
+  assert.equal(f.api.length,0);
+  assert.equal(f.posted,0);
+});
+
+test('menu exposes only an explicit one-record retry, not automatic retry',()=>{
+  const menu=fs.readFileSync(path.join(__dirname,'../src/Menu.js'),'utf8');
+  assert.match(menu,/Повторить canceled — выбранная запись/);
+  assert.match(menu,/function mtsLogged_mtsRecRetryCanceledSelected/);
+  const automation=fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'),'utf8');
+  assert.match(automation,/\['completed','failed','canceled','cancelled'\]/);
+});
