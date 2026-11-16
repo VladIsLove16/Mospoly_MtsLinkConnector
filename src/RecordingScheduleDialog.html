@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <style>
+    :root{font-family:Arial,sans-serif;color:#202124}
+    body{padding:14px 18px;margin:0;font-size:13px}
+    h2{font-size:17px;margin:0 0 8px}
+    p{color:#5f6368;line-height:1.45;margin:0 0 14px}
+    .item{display:flex;justify-content:space-between;align-items:center;
+      border-bottom:1px solid #e8eaed;padding:11px 0;gap:16px}
+    .item label{font-weight:600;flex:1}
+    .item small{display:block;color:#5f6368;font-weight:400;margin-top:4px}
+    select{width:171px;padding:7px;border:1px solid #dadce0;border-radius:5px;
+      background:#fff;color:#202124}
+    select:disabled,button:disabled{opacity:.55}
+    .notice{margin:14px 0;color:#5f6368;font-size:12px;line-height:1.45}
+    .actions{display:flex;justify-content:flex-end;gap:9px;margin-top:14px}
+    button{border:1px solid #dadce0;border-radius:5px;padding:9px 18px;cursor:pointer}
+    button.primary{border-color:#1a73e8;background:#1a73e8;color:white}
+    #status{min-height:18px;margin-top:8px;line-height:1.5}
+    #status.error{color:#b3261e}#status.ok{color:#137333}
+  </style>
+</head>
+<body>
+  <h2>Расписание операций</h2>
+  <p>Часовой пояс — Москва. «Рабочие часы» означают будни с 09:00 до 18:00.
+    Настройки общие для всех запусков проекта и действуют со следующего срабатывания триггера.</p>
+  <div id="fields">
+    <div class="item"><label for="meetings">Полный цикл: партнёры и встречи
+      <small>Два запуска: около 09:15 и 16:15 по будням</small></label>
+      <select id="meetings"><option value="work">Два раза в день</option><option value="off">Выключено</option></select></div>
+    <div class="item"><label for="discover">Поиск новых записей
+      <small>Два дневных окна, включая резервный поиск</small></label>
+      <select id="discover"><option value="work">Два раза в день</option><option value="off">Выключено</option></select></div>
+    <div class="item"><label for="convert">Запуск новых MP4-конвертаций
+      <small>Для записей, найденных ранее</small></label>
+      <select id="convert"></select></div>
+    <div class="item"><label for="check">Проверка MP4-конвертаций
+      <small>Уже отправленные запросы к МТС Линк</small></label>
+      <select id="check"></select></div>
+    <div class="item"><label for="upload">Загрузка на Яндекс Диск
+      <small>Готовые MP4 и разрешённые автоматические повторы</small></label>
+      <select id="upload"></select></div>
+    <div class="item"><label for="uploadCheck">Проверка загрузок на Яндекс
+      <small>Подтверждение уже отправленных файлов</small></label>
+      <select id="uploadCheck"></select></div>
+  </div>
+  <div id="notice" class="notice">Загрузка настроек…</div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div class="actions">
+    <button type="button" onclick="google.script.host.close()">Закрыть</button>
+    <button id="save" class="primary" type="button" disabled>Сохранить</button>
+  </div>
+  <script>
+    'use strict';
+    const keys=['meetings','discover','convert','check','upload','uploadCheck'];
+    for(const name of ['convert','check','upload','uploadCheck']){
+      document.getElementById(name).innerHTML=
+        '<option value="work">Будни 09–18</option>'+
+        '<option value="always">Круглосуточно</option>'+
+        '<option value="off">Выключено</option>';
+    }
+    const save=document.getElementById('save'),status=document.getElementById('status');
+    function error(e){status.className='error';status.textContent='Ошибка: '+String(e.message||e);save.disabled=false;}
+    function render(result){
+      const policy=result.policy;
+      for(const name of keys)document.getElementById(name).value=policy[name];
+      document.getElementById('notice').textContent=
+        (result.automationEnabled?'Автоматизация включена. ':'Автоматизация сейчас выключена. ')+
+        (result.autoUploadEnabled?'Загрузка на Яндекс разрешена. ':
+          'Для загрузки на Яндекс также нужно включить общую автоматизацию.')+
+        'Существующие триггеры пересоздавать не требуется. Отменённые (canceled) конвертации не перезапускаются автоматически.';
+      save.disabled=false;
+    }
+    save.onclick=function(){
+      save.disabled=true;status.textContent='Сохранение…';status.className='';
+      const payload={version:1};
+      for(const name of keys)payload[name]=document.getElementById(name).value;
+      google.script.run.withSuccessHandler(function(result){
+        render(result);status.className='ok';
+        status.textContent='Сохранено. Новые правила действуют со следующего запуска.';
+      }).withFailureHandler(error).mtsRecordingScheduleSaveSettings(payload);
+    };
+    google.script.run.withSuccessHandler(render).withFailureHandler(error)
+      .mtsRecordingScheduleGetSettings();
+  </script>
+</body>
+</html>
