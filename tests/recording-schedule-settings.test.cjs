@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const schedule=fs.readFileSync(path.join(__dirname,'../src/RecordingSchedule.js'),'utf8');
 const settings=fs.readFileSync(path.join(__dirname,'../src/RecordingScheduleSettings.js'),'utf8');
-const form=fs.readFileSync(path.join(__dirname,'../src/RecordingScheduleSettings.html'),'utf8');
+const form=fs.readFileSync(path.join(__dirname,'../src/RecordingScheduleDialog.html'),'utf8');
 function fixture(){
   const props=new Map([['MTS_AUTO_ENABLED','true'],['MTS_AUTO_RECORDINGS','true'],
     ['MTS_RECORD_SCHEDULE_ENABLED','true'],['MTS_RECORD_AUTO_UPLOAD','true']]);
@@ -69,7 +69,7 @@ test('invalid persisted JSON fails closed instead of silently enabling new work'
 test('opening settings dialog reads only the public HTML form',()=>{
   const f=fixture();
   f.context.mtsRecordingScheduleSettingsFromMenu();
-  assert.deepEqual(f.readFiles,['RecordingScheduleSettings']);
+  assert.deepEqual(f.readFiles,['RecordingScheduleDialog']);
   assert.equal(f.ui.length,1);
   assert.equal(f.audit.length,0);
 });
