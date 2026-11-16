@@ -651,3 +651,18 @@ test('approval notes are not reported as ready links in unlinked check or import
   const plan=f.c.mtsPartnerImportPlan_();
   assert.ok(!plan.warnings.some(x=>x.includes('Некорректная HTTPS-ссылка')));
 });
+
+test('the same exact meeting link matches across unrelated partner/master row numbers',()=>{
+  const f=fixture();
+  f.main.rows.splice(1,0,['','','','','','']); // meeting moves to master row 3
+  f.partner.rows.splice(1,0,['','','','','']);
+  f.partner.rows.splice(2,0,['','','','','']); // partner meeting moves to row 4
+  f.partner.rows[3][4]='https://meet.example/42';
+  f.partner.rows[3][0]='Обновлённая дисциплина';
+  const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(preview.conflicts.length,0,preview.conflicts.join('; '));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(f.main.rows[2][0],'Обновлённая дисциплина');
+  assert.equal(f.main.rows[1][0],'','the preceding blank main row stays blank');
+});
