@@ -581,17 +581,41 @@ function mtsPartnerPlan_(opts){
     'ссылка',MTS_PARTNERS.partnerName])
     if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field+
       '. При необходимости выполните «Настроить список партнёров».');
-  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),unassignedLinks=new Set(),conflicts=[],warnings=[];
+  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),
+    bySession=new Map(),bySignature=new Map(),
+    allByLink=new Map(),allBySession=new Map(),
+    unassignedLinks=new Set(),conflicts=[],warnings=[];
+  const remember=(map,key,item)=>{
+    if(!map.has(key))map.set(key,[]);
+    map.get(key).push(item);
+  };
   for(const m of masters){
-    try{m.link=mtsPartnerLink_(mtsPartnerGet_(m,mh,'ссылка'));}
+    const raw=mtsPartnerGet_(m,mh,'ссылка');
+    // Many master rows are intentionally pending teacher/discipline approval:
+    // their "ссылка" cells contain notes, not an attempted meeting URL.
+    if(!raw||!/^https?:\/\//i.test(raw))continue;
+    try{m.link=mtsPartnerLink_(raw);}
     catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));continue;}
-    if(m.link){
-      const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
-      if(!owner){unassignedLinks.add(m.link);continue;}
-      const key=mtsPartnerScopedLink_(owner,m.link);
-      if(byLink.has(key))conflicts.push('Повтор ссылки у одного партнёра в основном листе: '+owner+' / '+m.link);
-      else byLink.set(key,m);
+    if(!m.link)continue;
+    const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
+    remember(allByLink,m.link,m);
+    const session=mtsPartnerMtsSession_(raw);
+    if(session)remember(allBySession,session,m);
+    if(!owner){unassignedLinks.add(m.link);continue;}
+    const scopeKey=mtsPartnerScopedLink_(owner,m.link);
+    if(byLink.has(scopeKey))
+      conflicts.push('Повтор ссылки у партнёра «'+owner+
+        '» в основном листе: строки '+byLink.get(scopeKey).row+' и '+m.row+'.');
+    else byLink.set(scopeKey,m);
+    if(session&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
+      const key=mtsPartnerNorm_(owner)+'|'+session;
+      if(bySession.has(key))conflicts.push('Один проверенный ID сессии у партнёра «'+
+        owner+'» соответствует двум основным строкам: '+
+        bySession.get(key).row+' и '+m.row+'.');
+      else bySession.set(key,m);
     }
+    const signature=mtsPartnerSignature_(m,mh);
+    if(signature)remember(bySignature,mtsPartnerNorm_(owner)+'|'+signature,m);
   }
   const selected=new Set();
   if(!all){
