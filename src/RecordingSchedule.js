@@ -274,7 +274,17 @@ function mtsRecordingScheduleRun_(mode){
 }
 function mtsRecordingScheduleMorning(){return mtsRecordingScheduleRun_('discover');}
 function mtsRecordingScheduleAfternoon(){return mtsRecordingScheduleRun_('discover');}
-function mtsRecordingSchedulePoll(){return mtsRecordingScheduleRun_('poll');}
+function mtsRecordingSchedulePoll(){
+  try{return mtsRecordingScheduleRun_('poll');}
+  finally{
+    // Daily partner comparison and derived sheet refresh are independent of
+    // recording/MP4 work. Monitoring must not cause retries or block the poll.
+    if(typeof mtsMonitorScheduled_==='function'){
+      try{mtsMonitorScheduled_();}
+      catch(e){Logger.log('МТС Контроль: не удалось обновить мониторинг.');}
+    }
+  }
+}
 /**
  * Install scheduler, but DO NOT enable it. Gates are configured via script
  * properties after test deployment and an explicit pilot approval.
