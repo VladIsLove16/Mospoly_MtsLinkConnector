@@ -4,11 +4,13 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const source=fs.readFileSync(path.resolve(__dirname,'../src/RecordingSchedule.js'),'utf8');
 function fixture({weekday='2026-10-29',hour=10,minute=25,active=true,enabled=true,
-  autoUpload=false,existing=[],completedSlot=true,discoveryComplete=true}={}){
+  autoUpload=false,existing=[],completedSlot=true,discoveryComplete=true,
+  schedulePolicy=null}={}){
   const calls=[],properties=new Map(),triggers=existing.map(handler=>({getHandlerFunction:()=>handler}));
   if(enabled)for(const key of ['MTS_AUTO_ENABLED','MTS_AUTO_RECORDINGS','MTS_RECORD_SCHEDULE_ENABLED'])
     properties.set(key,'true');
   if(autoUpload)properties.set('MTS_RECORD_AUTO_UPLOAD','true');
+  if(schedulePolicy)properties.set('MTS_RECORD_WORKFLOW_SCHEDULE_V1',JSON.stringify(schedulePolicy));
   if(completedSlot)properties.set('MTS_RECORD_DISCOVERY_COMPLETED_SLOT',
     weekday+(hour>=16?'-afternoon':'-morning'));
   const headers=['Статус конвертации','ID конвертации','Яндекс: путь',
@@ -59,14 +61,22 @@ test('a disabled schedule never invokes API helpers',()=>{
   assert.equal(f.ctx.mtsRecordingScheduleMorning().skipped,true);
   assert.equal(f.calls.length,0);
 });
-test('outside Moscow work hours and on weekends no requests occur',()=>{
+test('nights and weekends check existing MP4 without discovery or new conversions',()=>{
   for(const scenario of [{hour:8},{hour:18},{weekday:'2026-10-31',hour:11}]){
     const f=fixture(scenario);
     assert.equal(f.ctx.mtsRecordingScheduleMorning().skipped,true);
-    assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
-    assert.equal(f.calls.length,0);
+    assert.equal(f.ctx.mtsRecordingSchedulePoll().mode,'poll');
+    assert.deepEqual(f.calls,['check','uploadCheck']);
   }
 });
+test('nighttime and weekends remain fully idle with an empty queue',()=>{
+  for(const scenario of [{hour:8,active:false},{weekday:'2026-10-31',hour:11,active:false}]){
+    const f=fixture({...scenario,completedSlot:false});
+    assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
 test('idle polling never loads meeting index or calls MTS API',()=>{
   const f=fixture({active:false});
   const result=f.ctx.mtsRecordingSchedulePoll();
@@ -239,7 +249,7 @@ test('a failed discovery is retried no earlier than 30 minutes within same windo
   assert.equal(f.calls.filter(x=>x==='discover').length,2);
 });
 
-test('weekends, after 18:00 and idle ticks never use API discovery',()=>{
+test('weekends and after 18:00 never discover new recordings',()=>{
   for(const scenario of [
     {weekday:'2026-10-31',hour:10,minute:25},
     {hour:18,minute:0},{hour:8,minute:55}
@@ -248,4 +258,57 @@ test('weekends, after 18:00 and idle ticks never use API discovery',()=>{
     assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
     assert.deepEqual(f.calls,[]);
   }
+});
+
+function policy(overrides={}){
+  return {version:1,meetings:'work',discover:'work',convert:'work',
+    check:'always',upload:'always',uploadCheck:'always',...overrides};
+}
+test('saved work-only policy disables nighttime polling without rebuilding triggers',()=>{
+  const f=fixture({hour:20,schedulePolicy:policy({
+    check:'work',upload:'work',uploadCheck:'work'
+  })});
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.deepEqual(f.calls,[]);
+  f.properties.set('MTS_RECORD_WORKFLOW_SCHEDULE_V1',JSON.stringify(policy()));
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().mode,'poll');
+  assert.deepEqual(f.calls,['check','uploadCheck']);
+});
+test('convert may be enabled overnight explicitly without enabling discovery',()=>{
+  const f=fixture({hour:23,active:false,schedulePolicy:policy({convert:'always'})});
+  f.rows[0]=['Найдена, не конвертирована','','','','','','15','100'];
+  const r=f.ctx.mtsRecordingSchedulePoll();
+  assert.equal(r.mode,'poll');
+  assert.deepEqual(f.calls,['index','check','convert','uploadCheck']);
+  assert.equal(f.calls.includes('discover'),false);
+});
+test('night upload respects separate Yandex opt-in and operation switch',()=>{
+  const f=fixture({hour:21,autoUpload:true,active:false});
+  f.rows[0]=['completed','91','','','','','15','100'];
+  const result=f.ctx.mtsRecordingSchedulePoll();
+  assert.equal(result.mode,'poll');
+  assert.deepEqual(f.calls,['check','upload','uploadCheck']);
+  const off=fixture({hour:21,autoUpload:true,active:false,schedulePolicy:policy({upload:'off'})});
+  off.rows[0]=['completed','91','','','','','15','100'];
+  assert.equal(off.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.deepEqual(off.calls,[]);
+});
+test('canceled rows never become automatic nighttime retries',()=>{
+  const f=fixture({hour:22,autoUpload:true});
+  f.rows[0]=['canceled','91','','','','','15','100'];
+  assert.equal(f.ctx.mtsRecordingSchedulePending_(),false);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.deepEqual(f.calls,[]);
+});
+test('disabled discovery cannot run in a daytime fallback slot',()=>{
+  const f=fixture({hour:10,active:false,completedSlot:false,
+    schedulePolicy:policy({discover:'off'})});
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.ctx.mtsRecordingScheduleMorning().skipped,true);
+  assert.deepEqual(f.calls,[]);
+});
+test('invalid schedule fails closed before invoking any automatic worker',()=>{
+  const f=fixture({hour:20,schedulePolicy:{...policy(),check:'invented'}});
+  assert.throws(()=>f.ctx.mtsRecordingSchedulePoll(),/режим расписания/);
+  assert.deepEqual(f.calls,[]);
 });

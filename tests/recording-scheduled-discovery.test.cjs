@@ -6,9 +6,11 @@ const source=fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'
 
 function fixture({alreadyComplete=false,scanComplete=true,added=4}={}){
   const calls=[],logs=[],marks=[];
+  const properties=new Map([['MTS_RECORD_AUTO_UPLOAD','true']]);
   let completed=alreadyComplete;
   const ctx=vm.createContext({
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    PropertiesService:{getScriptProperties:()=>({getProperty:key=>properties.get(key)||''})},
     Logger:{log:s=>logs.push(s)}
   });
   vm.runInContext(source,ctx);
@@ -32,7 +34,7 @@ function fixture({alreadyComplete=false,scanComplete=true,added=4}={}){
   const run=opts=>ctx.mtsAutoRecordingsRun_({
     deadline:Date.now()+60000,...opts
   });
-  return {run,calls,marks,logs};
+  return {run,calls,marks,logs,ctx,properties};
 }
 
 test('scheduled full cycle marks morning/afternoon scan so fallback avoids duplicates',()=>{
@@ -70,4 +72,29 @@ test('manual full-cycle search always runs even if scheduled slot was complete',
   assert.equal(result.discover.added,4);
   assert.deepEqual(f.marks,[]);
   assert.equal(f.calls.filter(x=>x==='discover').length,1);
+});
+
+test('scheduled operations obey disabled policy without affecting explicit manual cycle',()=>{
+  const f=fixture();
+  f.ctx.mtsRecordingScheduleAllowed_=name=>!['discover','convert','upload'].includes(name);
+  const result=f.run({scheduled:true});
+  assert.equal(result.discover.skipped,true);
+  assert.equal(result.discover.complete,true);
+  assert.equal(f.calls.includes('discover'),false);
+  assert.equal(f.calls.includes('convert'),false);
+  assert.equal(f.calls.includes('upload'),false);
+  assert.equal(f.calls.includes('check'),true);
+  assert.equal(f.calls.includes('uploadCheck'),true);
+  f.calls.length=0;
+  f.run({scheduled:false});
+  assert.equal(f.calls.includes('discover'),true);
+  assert.equal(f.calls.includes('convert'),true);
+  assert.equal(f.calls.includes('upload'),true);
+});
+test('scheduled Yandex uploads require original MTS_RECORD_AUTO_UPLOAD flag',()=>{
+  const f=fixture();
+  f.properties.delete('MTS_RECORD_AUTO_UPLOAD');
+  f.run({scheduled:true});
+  assert.equal(f.calls.includes('upload'),false);
+  assert.equal(f.calls.includes('uploadCheck'),true);
 });

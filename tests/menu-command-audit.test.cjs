@@ -35,16 +35,17 @@ function fixture(){
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
+  mtsRecordingScheduleSettingsFromMenu:()=>{calls.push(['schedule-dialog']);},
   mtsUnifiedStatusFromMenu:()=>undefined
  });
  vm.runInContext(source,ctx,{filename:'Menu.js'});
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 72 commands are routed through declared static journal wrappers',()=>{
+test('all 73 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,72);
+ assert.equal(f.items.length,73);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -181,4 +182,15 @@ test('inline conversion diagnosis is a manually invoked audited command',()=>{
  assert.equal(f.ctx.mtsLogged_mtsRecDiagFromMenu().complete,true);
  assert.deepEqual(f.calls.map(x=>x[0]),['conversion-diagnose']);
  assert.ok(f.audits.every(x=>x[5]==='Диагностика конвертаций'));
+});
+
+test('schedule settings dialog is under settings, does not audit mere opening',()=>{
+ const f=fixture();
+ f.ctx.onOpen();
+ const item=f.items.find(x=>x.handler==='mtsLogged_mtsRecordingScheduleSettingsFromMenu');
+ assert.ok(item);
+ assert.match(item.label,/Расписание обработки/);
+ f.ctx.mtsLogged_mtsRecordingScheduleSettingsFromMenu();
+ assert.deepEqual(f.calls,[['schedule-dialog']]);
+ assert.equal(f.audits.length,0,'the actual change is audited by the save handler');
 });

@@ -96,6 +96,7 @@ function onOpen(){
       .addItem('Передать ссылки — весь лист', 'mtsLogged_mtsPartnerDeliverAll'));
 
   const settings=ui.createMenu('Настройки')
+    .addItem('Расписание обработки встреч и записей', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
     .addSubMenu(ui.createMenu('Листы и отображение')
       .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
       .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets'))
@@ -333,6 +334,10 @@ function mtsLogged_mtsPartnerDeliverSelected(){
 }
 function mtsLogged_mtsPartnerDeliverAll(){
   return mtsMenuAuditRun_("Синхронизация ссылок","Передать ссылки — весь лист",()=>mtsPartnerDeliverAll());
+}
+function mtsLogged_mtsRecordingScheduleSettingsFromMenu(){
+  return mtsMenuAuditRun_('Настройки',
+    'Расписание обработки встреч и записей',()=>mtsRecordingScheduleSettingsFromMenu(),true);
 }
 function mtsLogged_mtsRecLayoutSetupFromMenu(){
   return mtsMenuAuditRun_("Настройки","Настроить лист «МТС Записи» (порядок и видимость)",()=>mtsRecLayoutSetupFromMenu());

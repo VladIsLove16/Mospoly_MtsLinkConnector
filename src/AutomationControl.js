@@ -56,7 +56,7 @@ function mtsUnifiedStatusFromMenu(){
     const lines=['Единая автоматизация: '+(s.configured?'НАСТРОЕНА':'ТРЕБУЕТ ПРОВЕРКИ'),
       'Два полных цикла: ~09:15 и ~16:15 по будням, МСК',
       'Новые записи: утром и вечером, независимо от ошибок предшествующих этапов полного цикла',
-      'Проверка незавершённых записей: каждые 10 минут с 09:00 до 18:00, пн–пт',
+      'Проверки и загрузки: каждые 10 минут по настройкам операций (включая ночь)',
       'Установлены: '+(s.present.join(', ')||'нет'),
       'Отсутствуют: '+(s.missing.join(', ')||'нет'),
       'Старые/конфликтующие: '+(s.legacy.join(', ')||'нет'),
@@ -66,6 +66,14 @@ function mtsUnifiedStatusFromMenu(){
       'Пауза полного цикла: '+(s.paused?'ДА':'нет'),
       'Публичные ссылки Яндекса: '+(s.publicSharing?'ВКЛЮЧЕНЫ — проверьте настройки':'выключены'),
       'Удаление записей: только вручную, никогда по расписанию.'];
+    if(typeof mtsRecordingScheduleConfig_==='function'){
+      const c=mtsRecordingScheduleConfig_();
+      const titles={work:'будни 09–18 МСК',always:'круглосуточно',off:'выключено'};
+      lines.push('Расписание операций: встречи '+titles[c.meetings]+
+        ', поиск '+titles[c.discover]+', старт MP4 '+titles[c.convert]+
+        ', проверка MP4 '+titles[c.check]+', загрузка Яндекс '+titles[c.upload]+
+        ', проверка Яндекс '+titles[c.uploadCheck]);
+    }
     if(typeof mtsRecordingDiscoveryState_==='function'){
       const d=mtsRecordingDiscoveryState_();
       lines.push('Последний завершённый поиск: '+d.lastAt,
@@ -188,6 +196,9 @@ function mtsUnifiedDisableFromMenu(){
   }catch(e){mtsRoomsError_(e);}
 }
 function mtsUnifiedScheduledRun_(){
+  if(typeof mtsRecordingScheduleAllowed_==='function'&&
+     !mtsRecordingScheduleAllowed_('meetings'))
+    return {skipped:true,reason:'Полный цикл выключен настройкой расписания'};
   if(!mtsRecordingScheduleWindow_())return {skipped:true,reason:'Вне рабочего времени по Москве'};
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty('MTS_RECORD_SCHEDULE_ENABLED')!=='true')
