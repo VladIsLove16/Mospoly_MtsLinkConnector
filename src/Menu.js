@@ -20,6 +20,7 @@ function onOpen(){
     .addItem('Запустить / продолжить полный цикл вручную', 'mtsLogged_mtsCycleRunFromMenu')
     .addItem('Статус полного цикла', 'mtsLogged_mtsCycleShowStatus')
     .addItem('Открыть журнал обработки', 'mtsLogged_mtsCycleOpenJournal')
+    .addItem('Открыть мониторинг текущих операций', 'mtsLogged_mtsMonitorOpenFromMenu')
     .addSeparator()
     .addItem('Приостановить продолжения', 'mtsLogged_mtsCyclePause')
     .addItem('Возобновить после паузы', 'mtsLogged_mtsCycleResume');
@@ -112,6 +113,7 @@ function onOpen(){
   const diagnostics=ui.createMenu('Диагностика')
     .addItem('Версия программы', 'mtsLogged_mtsVersionFromMenu')
     .addItem('Проверить конфигурацию', 'mtsLogged_mtsHealthCheckFromMenu')
+    .addItem('Обновить мониторинг и сверить партнёров', 'mtsLogged_mtsMonitorCheckNowFromMenu')
     .addItem('Проверить API и сотрудников', 'mtsLogged_mtsRoomsTestApi')
     .addItem('Проверить подключение Яндекс Диска', 'mtsLogged_mtsYdTestConnection')
     .addItem('Проверить свободные комнаты', 'mtsLogged_mtsRoomsCheckCapacity')
@@ -176,6 +178,14 @@ function mtsLogged_mtsCycleShowStatus(){
 }
 function mtsLogged_mtsCycleOpenJournal(){
   return mtsMenuAuditRun_("Автоматизация","Открыть журнал обработки",()=>mtsCycleOpenJournal(),true);
+}
+function mtsLogged_mtsMonitorOpenFromMenu(){
+  return mtsMenuAuditRun_("Автоматизация",
+    "Открыть мониторинг текущих операций",()=>mtsMonitorOpenFromMenu(),true);
+}
+function mtsLogged_mtsMonitorCheckNowFromMenu(){
+  return mtsMenuAuditRun_("Диагностика",
+    "Обновить мониторинг и сверить партнёров",()=>mtsMonitorCheckNowFromMenu());
 }
 function mtsLogged_mtsCyclePause(){
   return mtsMenuAuditRun_("Автоматизация","Приостановить продолжения",()=>mtsCyclePause());
