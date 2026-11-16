@@ -211,3 +211,24 @@ test('Excel mapped source reads vertically merged teacher without editing origin
   assert.equal(source.mergedValuesExpanded,2);
   assert.equal(f.writes(),0);
 });
+
+
+test('Google Apps Script XmlService unprefixed attributes never receive an empty namespace',()=>{
+  const f=fixture();
+  const element={
+    getAttribute(...args){
+      if(args.length!==1)throw Error('Аргумент не может быть пустым: namespace');
+      return args[0]==='Id'?{getValue:()=> 'rId1'}:null;
+    }
+  };
+  assert.equal(f.context.mtsXlsmAttr_(element,'Id'),'rId1');
+  const ns={uri:'http://schemas.openxmlformats.org/officeDocument/2006/relationships'};
+  const qualified={
+    getAttribute(...args){
+      assert.equal(args.length,2,'qualified r:id requires namespace');
+      assert.equal(args[1],ns);
+      return {getValue:()=> 'rId2'};
+    }
+  };
+  assert.equal(f.context.mtsXlsmAttr_(qualified,'id',ns),'rId2');
+});
