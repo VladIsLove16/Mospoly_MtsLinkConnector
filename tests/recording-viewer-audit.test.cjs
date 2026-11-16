@@ -109,7 +109,7 @@ function fixture({rows=[item('2134432087'),item('2134645031'),
   // Load the actual canonical URL helper without overriding the Sheet fixture
   // and its API client with the rest of Recordings.js.
   const recording=fs.readFileSync(path.join(__dirname,'../src/Recordings.js'),'utf8');
-  const start=recording.indexOf('function mtsRecSpecificViewerUrl_(record){');
+  const start=recording.indexOf('function mtsRecSpecificViewerUrl_(');
   const end=recording.indexOf('/** Source metadata',start);
   assert.ok(start>0&&end>start);
   vm.runInContext(recording.slice(start,end),ctx,{filename:'RecordViewerHelper.js'});
