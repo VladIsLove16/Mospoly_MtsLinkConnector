@@ -86,7 +86,7 @@ test('unlinked partner row is a warning, not an implicit match or a write',()=>{
   const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
   assert.equal(result.planned,0);
   assert.equal(result.conflicts.length,0);
-  assert.ok(result.warnings.some(x=>x.includes('ссылка не указана')));
+  assert.ok(result.warnings.some(x=>x.includes('у партнёра нет ссылки')));
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
 });
 test('explicit delivery writes link, then sync survives changing teacher and subject',()=>{
@@ -528,7 +528,7 @@ test('sync fills a blank partner link from one verified master row without switc
   f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
     eventId:'42',sessionId:'99',link:'https://meet.example/42',ownerId:'1'
   }));
-  const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  const preview=f.c.mtsPartnerPlan_({dryRun:true,scope:'all'});
   assert.equal(preview.conflicts.length,0);
   assert.equal(preview.plan.length,1);
   assert.equal(preview.plan[0].ops.filter(x=>x.side==='partner').length,1);
