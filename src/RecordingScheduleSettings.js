@@ -32,7 +32,7 @@ function mtsRecordingScheduleSaveSettings(value){
   }finally{lock.releaseLock();}
 }
 function mtsRecordingScheduleSettingsFromMenu(){
-  const out=HtmlService.createHtmlOutputFromFile('RecordingScheduleSettings')
+  const out=HtmlService.createHtmlOutputFromFile('RecordingScheduleDialog')
     .setWidth(580).setHeight(650);
   SpreadsheetApp.getUi().showModalDialog(out,'Расписание автоматизации');
 }
