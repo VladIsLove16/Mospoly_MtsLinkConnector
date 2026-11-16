@@ -277,10 +277,10 @@ function mtsRecordingScheduleAfternoon(){return mtsRecordingScheduleRun_('discov
 function mtsRecordingSchedulePoll(){
   try{return mtsRecordingScheduleRun_('poll');}
   finally{
-    // Daily partner comparison and derived sheet refresh are independent of
-    // recording/MP4 work. Monitoring must not cause retries or block the poll.
-    if(typeof mtsMonitorScheduled_==='function'){
-      try{mtsMonitorScheduled_();}
+    // Local operational view refresh is independent of recording/MP4 work.
+    // Partner API reconciliation runs on its own daily trigger, not here.
+    if(typeof mtsMonitorRefresh_==='function'){
+      try{mtsMonitorRefresh_();}
       catch(e){Logger.log('МТС Контроль: не удалось обновить мониторинг.');}
     }
   }
