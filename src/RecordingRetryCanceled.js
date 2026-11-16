@@ -1,12 +1,44 @@
 /**
- * Explicit, single-record retry for an MTS conversion canceled in the cabinet.
- *
- * Never runs from the unattended queue. We do not "reset" canceled in a sheet:
- * the previous conversion ID is retained in the journal and only a new,
- * confirmed POST creates a new conversion.
+ * Approved retry of a canceled MTS recording uses the EXISTING conversion
+ * worker. The operator marks canceled -> "Повтор конвертации" once. The old
+ * conversion ID stays intact until fresh source checks and a write-ahead POST.
+ * No extra queue, trigger, or automatic approval of canceled records.
  */
+const MTS_REC_RETRY_PENDING='Повтор конвертации';
 function mtsRecRetryStatus_(value){
   return String(value||'').trim().toLowerCase();
+}
+function mtsRecRetryPending_(status){
+  return mtsRecRetryStatus_(status)===mtsRecRetryStatus_(MTS_REC_RETRY_PENDING);
+}
+/** Local preflight only: approving retry does NOT call MTS or issue a POST. */
+function mtsRecRetryMark_(c){
+  if(!['canceled','cancelled'].includes(mtsRecRetryStatus_(c.get('Статус конвертации'))))
+    throw Error('Пометить на повтор можно только canceled/cancelled.');
+  const id=c.get('ID записи'),old=c.get('ID конвертации'),
+    session=c.get('ID сессии');
+  if(!/^\d+$/.test(id)||!/^\d+$/.test(old)||!/^\d+$/.test(session))
+    throw Error('Нужны числовые ID записи, прежней конвертации и сессии.');
+  if(c.get('MP4 ссылка')||mtsRecRetryOptional_(c,'Яндекс: путь')||
+     mtsRecRetryOptional_(c,'Яндекс: операция')||
+     mtsRecRetryOptional_(c,'Яндекс: статус')==='Загружено')
+    throw Error('У записи уже есть MP4 или следы загрузки на Яндекс.');
+  const before=c.get('Статус конвертации');
+  const note='Повтор конвертации разрешён пользователем; прежний статус '+
+    before+', старый ID конвертации '+old+'. Ожидает проверки МТС.';
+  // The old ID is NOT cleared; the normal conversion-status checker must skip
+  // pending retries so it cannot restore stale "canceled" from that old ID.
+  c.set('Комментарий',note);
+  c.set('Статус конвертации',MTS_REC_RETRY_PENDING);
+  if(typeof mtsRecDiagObserve_==='function'){
+    try{mtsRecDiagObserve_(c,null);}catch(e){Logger.log('Диагностика повтора недоступна.');}
+  }
+  if(typeof mtsRecordingAuditEvent_==='function')
+    try{mtsRecordingAuditEvent_('Повтор canceled',c,'ожидает',
+      'Подтверждён переход '+before+' -> '+MTS_REC_RETRY_PENDING+
+      '; прежняя конвертация '+old+'; запись '+id);}
+    catch(e){Logger.log('Журнал разрешения повтора недоступен.');}
+  return {recordId:id,oldId:old,sessionId:session};
 }
 function mtsRecRetryOptional_(c,name){
   const cols=mtsRecColumns_(c.sh);
@@ -24,12 +56,13 @@ function mtsRecRetryRecordDate_(value){
  * All checks are read-only; a failed check leaves the sheet unchanged.
  * Old conversion must be canceled both locally and at the source.
  */
-function mtsRecRetryCheckCanceled_(c){
+function mtsRecRetryCheckCanceled_(c,opts){
+  opts=opts||{};
   const status=mtsRecRetryStatus_(c.get('Статус конвертации'));
   const recordId=c.get('ID записи'),oldId=c.get('ID конвертации');
   const sessionId=c.get('ID сессии');
-  if(!['canceled','cancelled'].includes(status))
-    throw Error('Повтор разрешён только для canceled/cancelled. Текущий статус: '+status);
+  if(!['canceled','cancelled',mtsRecRetryStatus_(MTS_REC_RETRY_PENDING)].includes(status))
+    throw Error('Повтор не разрешён. Текущий статус: '+status);
   if(!/^\d+$/.test(recordId)||!/^\d+$/.test(oldId)||!/^\d+$/.test(sessionId))
     throw Error('Нужны числовые ID записи, отменённой конвертации и сессии.');
   if(c.get('MP4 ссылка')||mtsRecRetryOptional_(c,'Яндекс: путь')||
@@ -41,8 +74,14 @@ function mtsRecRetryCheckCanceled_(c){
   const remoteStatus=mtsRecRetryStatus_(old&&old.state);
   if(old&&old.id!=null&&String(old.id)!==oldId)
     throw Error('МТС вернул другой ID конвертации.');
-  if(old&&old.recordFileId!=null&&String(old.recordFileId)!==recordId)
+  const remoteRecord=old&&(old.recordFileId!=null?old.recordFileId:
+    old.recordFile&&old.recordFile.id);
+  if(remoteRecord!=null&&String(remoteRecord)!==recordId)
     throw Error('МТС вернул конвертацию другой записи.');
+  const remoteSession=old&&old.recordFile&&old.recordFile.eventSession&&
+    old.recordFile.eventSession.id;
+  if(remoteSession!=null&&String(remoteSession)!==sessionId)
+    throw Error('МТС вернул конвертацию другой сессии.');
   if(!['canceled','cancelled'].includes(remoteStatus))
     throw Error('МТС больше не подтверждает canceled: '+(remoteStatus||'статус неизвестен'));
 
@@ -54,12 +93,15 @@ function mtsRecRetryCheckCanceled_(c){
 
   const from=new Date(Math.max(0,mtsRecRetryRecordDate_(c.get('Дата записи'))-2*86400000))
     .toISOString().slice(0,10);
-  const history=mtsRoomsListAll_('converted-records?from='+encodeURIComponent(from));
+  const history=Array.isArray(opts.history)?opts.history:
+    mtsRoomsListAll_('converted-records?from='+encodeURIComponent(from));
   const same=history.filter(item=>item&&item.recordFile&&
     String(item.recordFile.id)===recordId);
-  if(!same.some(item=>String(item.id)===oldId))
-    throw Error('Отменённая конвертация не найдена в полном списке МТС за выбранный период. '+
-      'Проверьте даты и статус вручную; автоматический повтор небезопасен.');
+  // The converted-records listing can omit old canceled jobs. A fresh GET
+  // /records/conversions/{oldId} is authoritative for old status/identity.
+  // If that GET provides no record identity, require exact ID in the listing.
+  if(remoteRecord==null&&!same.some(item=>String(item.id)===oldId))
+    throw Error('МТС не подтвердил, какой записи принадлежит старая конвертация.');
 
   // Another conversion of this record may already exist. Failure/cancelation
   // of older attempts is acceptable, a completed or active/unknown state is not.
@@ -108,29 +150,21 @@ function mtsRecRetryCanceledSelected(){
     if(!['canceled','cancelled'].includes(
         mtsRecRetryStatus_(first.get('Статус конвертации'))))
       throw Error('Выделите строку со статусом canceled на листе «МТС Записи».');
-    if(ui.alert('Повтор отменённой конвертации',
+    if(ui.alert('Разрешить повторную конвертацию',
       'Запись '+recordId+', старая конвертация '+oldId+'.\n'+
-      'МТС Линк считает canceled отменой через кабинет.\n'+
-      'Проверить API, отсутствие другой готовой/активной конвертации и '+
-      'отправить ОДИН новый запрос на создание MP4?\n'+
-      'Автоматического повтора после ошибки не будет.',
+      'Перевести запись в «Повтор конвертации»? Обычная автоматизация '+
+      'проверит МТС и запустит новый MP4, когда это будет безопасно.\n'+
+      'Прежний ID остаётся до подтверждённого запуска.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-
     const lock=LockService.getScriptLock();
     if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
     try{
       const c=mtsRecContext_(first.sh,first.row);
       if(c.get('ID записи')!==recordId||c.get('ID конвертации')!==oldId)
         throw Error('Строка изменилась после подтверждения; повтор отменён.');
-      const checked=mtsRecRetryCheckCanceled_(c);
-      const result=mtsRecRetrySubmit_(c,checked);
-      if(result.adopted){
-        ui.alert('МТС подтвердил уже выполняющуюся конвертацию '+result.newId+
-          '. Новый запрос не отправлялся.');
-      }else{
-        ui.alert('Новая конвертация запущена.\nСтарая: '+checked.oldId+
-          '\nНовая: '+result.newId+'\nДальше её подхватит обычный опрос.');
-      }
+      mtsRecRetryMark_(c);
+      ui.alert('Запись '+recordId+' ожидает повторной конвертации. '+
+        'Новый запрос отправит обычная автоматизация после проверки МТС.');
     }finally{lock.releaseLock();}
   }catch(e){mtsRoomsError_(e);}
 }
