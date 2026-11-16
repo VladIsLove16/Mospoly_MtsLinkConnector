@@ -12,7 +12,10 @@ function mtsXlsmText_(element){
   return result;
 }
 function mtsXlsmAttr_(element,name,ns){
-  const a=element&&element.getAttribute(name,ns);
+  if(!element)return '';
+  // GAS XmlService.getAttribute(name, namespace) rejects undefined/empty
+  // namespace. Unprefixed OOXML attributes use the ONE-argument overload.
+  const a=ns?element.getAttribute(name,ns):element.getAttribute(name);
   return a?a.getValue():'';
 }
 function mtsXlsmXml_(files,name){
