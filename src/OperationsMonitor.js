@@ -30,6 +30,9 @@ function mtsMonitorSafe_(raw,max){
   return clean.slice(0,max||210);
 }
 function mtsMonitorPartnerSnapshot_(report,error){
+  // Routine empty optional fields are not actionable monitoring errors.
+  const actionable=((report&&report.warnings)||[]).filter(s=>
+    !/поле «[^»]+» пусто; сохранено старое значение/i.test(String(s)));
   const snapshot={
     at:new Date().toISOString(),
     checkedAt:mtsMonitorTime_(),
@@ -38,12 +41,11 @@ function mtsMonitorPartnerSnapshot_(report,error){
     total:Number(report&&report.total)||0,
     error:error?mtsMonitorSafe_(error,180):'',
     conflictCount:Array.isArray(report&&report.conflicts)?report.conflicts.length:0,
-    warningCount:Array.isArray(report&&report.warnings)?report.warnings.length:0,
+    warningCount:actionable.length,
     conflicts:((report&&report.conflicts)||[]).slice(0,MTS_MONITOR.maxConflicts)
       .map(s=>mtsMonitorSafe_(s,190)),
-    warnings:((report&&report.warnings)||[]).filter(s=>
-      !/поле «[^»]+» пусто; сохранено старое значение/i.test(String(s)))
-      .slice(0,MTS_MONITOR.maxWarnings).map(s=>mtsMonitorSafe_(s,190))
+    warnings:actionable.slice(0,MTS_MONITOR.maxWarnings)
+      .map(s=>mtsMonitorSafe_(s,190))
   };
   // Apps Script ScriptProperties limits a value to 9 KB.
   let data=JSON.stringify(snapshot);
