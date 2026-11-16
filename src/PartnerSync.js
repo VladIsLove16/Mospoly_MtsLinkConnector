@@ -47,11 +47,13 @@ function mtsPartnerVerifiedMasterLink_(m,sh,h){
   catch(_){return false;}
   if(!state||!state.eventId||!state.sessionId||!state.link)return false;
   const record=mtsPartnerGet_(m,h,'ссылка');
+  const first=mtsPartnerMtsSession_(record),second=mtsPartnerMtsSession_(state.link);
+  if(first&&String(state.sessionId)!==first)return false;
+  if(second&&String(state.sessionId)!==second)return false;
   try{
     if(mtsPartnerLink_(record)===mtsPartnerLink_(state.link))return true;
   }catch(_){return false;}
-  const first=mtsPartnerMtsSession_(record),second=mtsPartnerMtsSession_(state.link);
-  return !!first&&first===second&&String(state.sessionId)===first;
+  return !!first&&first===second;
 }
 function mtsPartnerHeader_(sh){
   const h={};
