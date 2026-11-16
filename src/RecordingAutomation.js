@@ -135,7 +135,9 @@ function mtsAutoConvert_(ctx){
   const seenOwners=new Set();
   const candidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
-    if(!owner||seenOwners.has(owner)||c.get('Статус конвертации')!=='Найдена, не конвертирована'||
+    if(!owner||seenOwners.has(owner)||
+       !['Найдена, не конвертирована',MTS_REC_RETRY_PENDING]
+         .includes(c.get('Статус конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
     seenOwners.add(owner);
     return true;
@@ -152,6 +154,45 @@ function mtsAutoConvert_(ctx){
   for(const c of candidates){
     if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
     const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
+    const retry=mtsRecRetryPending_(c.get('Статус конвертации'));
+    // The old conversion ID is deliberately retained for a retry. Do not
+    // re-adopt its canceled remote status and undo the operator's approval.
+    if(retry){
+      if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+      let checked;
+      try{
+        checked=mtsRecRetryCheckCanceled_(c,
+          {history:Array.isArray(remote.history)?remote.history:undefined});
+      }catch(e){
+        const code=Number(e&&e.httpCode)||0;
+        const msg=typeof mtsRecRetryAllSafeText_==='function'?
+          mtsRecRetryAllSafeText_(e):
+          String(e&&e.message||e).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,180);
+        const note='Повтор конвертации: пока не запущено. Прежний ID '+
+          c.get('ID конвертации')+'. Причина: '+msg;
+        if(c.get('Комментарий')!==note){
+          c.set('Комментарий',note);
+          if(typeof mtsRecordingAuditEvent_==='function')
+            try{mtsRecordingAuditEvent_('Повтор canceled',c,'ожидает проверки',msg);}
+            catch(_){}
+        }
+        // Permission/rate limit errors must not hammer other record IDs in
+        // this invocation; future scheduled checks may resume safely.
+        if([401,403,429].includes(code))break;
+        continue;
+      }
+      try{
+        const result=mtsRecRetrySubmit_(c,checked);
+        if(result.started){started++;usedOwners.add(owner);remote.busy.add(owner);}
+        else if(result.adopted){existing++;usedOwners.add(owner);remote.busy.add(owner);}
+      }catch(e){
+        // mtsRecRetrySubmit_ writes an unknown-POST marker and NEVER resends
+        // the request. No automatic retry of an ambiguous submission.
+        Logger.log('Запрос повтора '+id+' требует проверки: '+
+          String(e&&e.message||e).slice(0,120));
+      }
+      continue;
+    }
     const old=remote.conversions.get(id);
     if(old&&old.id){
       c.set('ID конвертации',String(old.id));
@@ -190,7 +231,9 @@ function mtsAutoConvert_(ctx){
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
-    !['completed','failed','canceled','cancelled'].includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
+    !['completed','failed','canceled','cancelled',
+      mtsRecRetryStatus_(MTS_REC_RETRY_PENDING)]
+      .includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
   const progress=mtsRecProgressIndex_(cands);
   for(const c of cands){
     if(Date.now()>ctx.deadline)break;
