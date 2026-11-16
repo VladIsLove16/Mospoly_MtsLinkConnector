@@ -133,12 +133,17 @@ function mtsMonitorCollect_(book){
   }
   const snapshot=mtsMonitorPartnerRead_();
   const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
-  const poll=mtsMonitorProps_().getProperty('MTS_RECORD_SCHEDULE_ENABLED')==='true';
-  if(!auto||!poll){
+  let dailyTrigger=false;
+  try{
+    dailyTrigger=ScriptApp.getProjectTriggers().some(t=>
+      t.getHandlerFunction()==='mtsMonitorDaily');
+  }catch(_){/* This is reported as an unverified schedule, never assumed enabled. */}
+  if(!auto||!dailyTrigger){
     push('Проблема','Автоматизация','Настройки','—','Расписание',
       'Ежедневная сверка не включена',
-      'Единое расписание выключено или не подтверждено.',
-      'Автоматизация → Состояние расписаний');
+      auto?'Отсутствует ежедневный триггер mtsMonitorDaily.':
+        'Главный переключатель автоматизации выключен.',
+      'Автоматизация → Состояние расписаний / Настроить автоматизацию');
   }
   if(!snapshot){
     push('Проблема','Сверка партнёров','МТС Партнёры','—','Все партнёры',
@@ -242,8 +247,7 @@ function mtsMonitorRefresh_(){
  */
 function mtsMonitorScheduled_(){
   const props=mtsMonitorProps_();
-  if(props.getProperty('MTS_AUTO_ENABLED')!=='true'||
-     props.getProperty('MTS_RECORD_SCHEDULE_ENABLED')!=='true')
+  if(props.getProperty('MTS_AUTO_ENABLED')!=='true')
     return {skipped:true,reason:'Автоматизация отключена'};
   const day=mtsMonitorDay_();
   let due=false;
