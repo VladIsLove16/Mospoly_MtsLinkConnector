@@ -581,7 +581,7 @@ function mtsBulkRemoteConversions_(selected, owners) {
     const state=String(item.state||'').toLowerCase();
     if(owner && state && !/^(completed|failed|error|canceled|cancelled)$/.test(state)) busy.add(owner);
   }
-  return {conversions,busy};
+  return {conversions,busy,history:remote};
 }
 
 function mtsBulkConvertSelected() { return mtsBulkConvert_('selected'); }
