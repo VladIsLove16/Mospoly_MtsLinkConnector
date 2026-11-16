@@ -77,7 +77,7 @@ function mtsMonitorClassifyConversion_(status){
      /^ошибка|^запрос отправлен/i.test(s))
     return 'Проблема';
   if(['waiting','processing','конвертация уже выполняется',
-    'найдена, не конвертирована'].includes(s))
+    'найдена, не конвертирована','повтор конвертации'].includes(s))
     return 'В работе';
   return '';
 }
@@ -118,9 +118,13 @@ function mtsMonitorCollect_(book){
         const action=state==='Проблема'?
           /cancell?ed/i.test(status)?'Конвертация → Повторить все canceled (вручную)':
           'Конвертация → Диагностировать ошибки':
+          /повтор конвертации/i.test(status)?'Автоматическая повторная конвертация':
           'Автоматическая конвертация';
         push(state,'Конвертация','МТС Записи',ref,title,status,
-          v('diag')||'Текущее состояние МТС Линк',v('action')||action);
+          /повтор конвертации/i.test(status)?'Ожидает безопасного повтора. '+
+            (col.action>=0&&v('action')?'':'')+(v('diag')||''):
+            (v('diag')||'Текущее состояние МТС Линк'),
+          /повтор конвертации/i.test(status)?action:(v('action')||action));
       }
       const yState=mtsMonitorClassifyYandex_(y);
       if(yState)push(yState,'Архивирование','МТС Записи',ref,title,y,
