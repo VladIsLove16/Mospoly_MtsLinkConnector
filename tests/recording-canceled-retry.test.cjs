@@ -76,71 +76,92 @@ function fixture(custom={}){
   return {ctx,c,values,remote,api,audit,errors,alerts,flushes,diag,get posted(){return posted;}};
 }
 
-test('a confirmed canceled conversion can be retried once, with previous ID audited',()=>{
+test('selected canceled is marked pending without POST and keeps historical conversion ID',()=>{
   const f=fixture();
   f.ctx.mtsRecRetryCanceledSelected();
   assert.equal(f.errors.length,0);
+  assert.equal(f.posted,0);
+  assert.equal(f.api.length,0);
+  assert.equal(f.values['ID конвертации'],'9001');
+  assert.equal(f.values['Статус конвертации'],'Повтор конвертации');
+  assert.match(f.values['Комментарий'],/старый ID конвертации 9001/);
+  assert.equal(f.audit.length,1);
+});
+
+test('worker verifies old canceled by exact ID and then submits once',()=>{
+  const f=fixture();
+  f.ctx.mtsRecRetryMark_(f.c);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  const result=f.ctx.mtsRecRetrySubmit_(f.c,checked);
+  assert.equal(result.started,true);
   assert.equal(f.posted,1);
   assert.equal(f.values['ID конвертации'],'9002');
   assert.equal(f.values['Статус конвертации'],'waiting');
   assert.match(f.values['Комментарий'],/старый ID 9001, новый ID 9002/);
   assert.deepEqual(f.flushes,['Запрос отправлен — проверить']);
-  assert.equal(f.audit.length,2);
-  assert.equal(f.diag.at(-1),'waiting');
 });
 
-test('completed remote state is never retried even if sheet says canceled',()=>{
-  const f=fixture({getResult:{id:9001,state:'completed'}});
-  f.ctx.mtsRecRetryCanceledSelected();
+test('completed remote status blocks retry after approval',()=>{
+  const f=fixture({getResult:{id:9001,state:'completed',recordFileId:1001}});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /больше не подтверждает canceled/);
   assert.equal(f.posted,0);
-  assert.equal(f.values['Статус конвертации'],'canceled');
-  assert.match(f.errors[0],/больше не подтверждает canceled/);
+  assert.equal(f.values['Статус конвертации'],'Повтор конвертации');
 });
 
-test('an existing second completed conversion blocks duplicate creation',()=>{
+test('already completed second conversion blocks a new POST',()=>{
   const f=fixture({remote:[
     {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}},
     {id:9008,state:'completed',recordFile:{id:1001,eventSession:{id:7001}}}
   ]});
-  f.ctx.mtsRecRetryCanceledSelected();
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),/уже есть конвертация/);
   assert.equal(f.posted,0);
-  assert.match(f.errors[0],/уже есть конвертация/);
 });
 
-test('another owner-busy conversion prevents POST',()=>{
+test('owner-busy remote conversion delays retry',()=>{
   const f=fixture({remote:[
     {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}},
     {id:9010,state:'processing',recordFile:{id:1002,eventSession:{id:7002}}}
   ]});
-  f.ctx.mtsRecRetryCanceledSelected();
-  assert.equal(f.posted,0);
-  assert.match(f.errors[0],/другая незавершённая/);
-});
-
-test('a missing remote-history entry must stop, not reset state',()=>{
-  const f=fixture({remote:[]});
-  f.ctx.mtsRecRetryCanceledSelected();
-  assert.equal(f.posted,0);
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),/другая незавершённая/);
   assert.equal(f.values['ID конвертации'],'9001');
-  assert.match(f.errors[0],/не найдена в полном списке/);
+  assert.equal(f.posted,0);
 });
 
-test('unknown POST result stops all retries and leaves visible ambiguity',()=>{
+test('missing historical canceled listing is okay when exact GET verifies record',()=>{
+  const f=fixture({remote:[]});
+  f.ctx.mtsRecRetryMark_(f.c);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  assert.equal(checked.oldId,'9001');
+  assert.equal(f.posted,0);
+});
+test('missing identity in exact GET and list blocks unsafe retry',()=>{
+  const f=fixture({remote:[],getResult:{id:9001,state:'canceled'}});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /не подтвердил, какой записи/);
+  assert.equal(f.posted,0);
+});
+
+test('unknown POST result leaves manual-only unknown marker, never retry status',()=>{
   const f=fixture({postNoId:true});
-  f.ctx.mtsRecRetryCanceledSelected();
+  f.ctx.mtsRecRetryMark_(f.c);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetrySubmit_(f.c,checked),/Не повторяйте вручную/);
   assert.equal(f.posted,1);
   assert.equal(f.values['ID конвертации'],'');
   assert.equal(f.values['Статус конвертации'],'Ошибка запуска — проверить вручную');
   assert.match(f.values['Комментарий'],/Предыдущая canceled: 9001/);
-  assert.equal(f.diag.at(-1),'Ошибка запуска — проверить вручную');
-  assert.match(f.errors[0],/Не повторяйте вручную/);
 });
 
-test('pre-existing MP4/Yandex artifacts block the retry',()=>{
+test('existing MP4/Yandex artifacts prevent marking canceled to retry',()=>{
   const f=fixture({values:{'Яндекс: путь':'disk:/test.mp4'}});
-  f.ctx.mtsRecRetryCanceledSelected();
+  assert.throws(()=>f.ctx.mtsRecRetryMark_(f.c),/следы загрузки/);
+  assert.equal(f.values['Статус конвертации'],'canceled');
   assert.equal(f.posted,0);
-  assert.match(f.errors[0],/следы загрузки/);
 });
 
 test('declining prompt never calls MTS API',()=>{
@@ -157,5 +178,5 @@ test('menu exposes individual and one-click bulk retry, never unattended retries
   assert.match(menu,/Остановить очередь повторов canceled/);
   assert.match(menu,/function mtsLogged_mtsRecRetryCanceledSelected/);
   const automation=fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'),'utf8');
-  assert.match(automation,/\['completed','failed','canceled','cancelled'\]/);
+  assert.match(automation,/Повтор конвертации/);
 });
