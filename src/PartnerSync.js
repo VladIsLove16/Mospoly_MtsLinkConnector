@@ -636,45 +636,112 @@ function mtsPartnerPlan_(opts){
         continue;
       }
     }catch(e){conflicts.push('Партнёр '+ref.partnerName+': '+String(e.message||e));continue;}
+    const unlinkedCounts=new Map();
     for(const r of rows){
-      let link;
-      try{link=mtsPartnerLink_(mtsPartnerGet_(r,h,'ссылка'));}
-      catch(e){warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+': '+String(e.message||e));continue;}
-      if(!link){
-        if(r.key)warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+
-          ': ссылка не указана. Для дальнейшей синхронизации требуется создать '+
-          'постоянную встречу или передать уже созданную ссылку.');
-        continue;
-      }
+      const raw=mtsPartnerGet_(r,h,'ссылка');
+      if(raw||!r.key)continue;
+      const sig=mtsPartnerSignature_(r,h);
+      if(sig)unlinkedCounts.set(sig,(unlinkedCounts.get(sig)||0)+1);
+    }
+    // Explicit links take precedence over any provisional, no-link match.
+    // This also avoids assigning a master row to a blank duplicate first.
+    const ordered=rows.filter(r=>!!mtsPartnerGet_(r,h,'ссылка'))
+      .concat(rows.filter(r=>!mtsPartnerGet_(r,h,'ссылка')));
+    for(const r of ordered){
+      const raw=mtsPartnerGet_(r,h,'ссылка');
+      let link='',m=null;
       const unique=ref.partnerId+'|'+r.row;
-      const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
-      if(link){
-        if(partnerLinks.has(scopeKey))conflicts.push('Одна ссылка повторяется в листе партнёра '+ref.partnerName+': '+link);
-        else partnerLinks.set(scopeKey,unique);
+      if(!raw){
+        if(!r.key)continue; // An intentionally incomplete partner row is normal.
+        const signature=mtsPartnerSignature_(r,h);
+        const count=unlinkedCounts.get(signature)||0;
+        if(count>1){
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': несколько строк без ссылки имеют одинаковые преподавателя/дисциплину; '+
+            'ссылка автоматически не назначается.');
+          continue;
+        }
+        const candidates=bySignature.get(
+          mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
+        if(candidates.length===1&&
+           mtsPartnerVerifiedMasterLink_(candidates[0],main,mh)){
+          m=candidates[0];
+        }else{
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': у партнёра нет ссылки; '+
+            (candidates.length>1?'найдено несколько основных строк с такими данными.':
+             candidates.length===1?'основная строка '+candidates[0].row+
+               ' не имеет проверенной привязки к встрече.':
+               'совпадающая основная встреча не найдена по преподавателю, '+
+               'дисциплине и email.')+
+            ' Существующие ссылки не изменены.');
+          continue;
+        }
+      }else{
+        if(!/^https?:\/\//i.test(raw)){
+          // Commentary in the link column is not a meeting URL.
+          // An unapproved meeting must not block unrelated partner rows.
+          continue;
+        }
+        try{link=mtsPartnerLink_(raw);}
+        catch(e){warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+
+          ': '+String(e.message||e));continue;}
+        const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
+        if(partnerLinks.has(scopeKey)){
+          const prev=partnerLinks.get(scopeKey);
+          conflicts.push('Партнёр «'+ref.partnerName+'»: одна ссылка указана '+
+            'в строках '+prev.row+' и '+r.row+'. Проверьте обе строки.');
+          continue;
+        }
+        partnerLinks.set(scopeKey,{row:r.row});
+        m=byLink.get(scopeKey)||null;
+        const sid=mtsPartnerMtsSession_(raw);
+        if(!m&&sid)m=bySession.get(mtsPartnerNorm_(ref.partnerName)+'|'+sid)||null;
+        if(!m){
+          const matches=allByLink.get(link)||
+            (sid?allBySession.get(sid):null)||[];
+          if(matches.length){
+            const matchesText=matches.map(other=>
+              'основная строка '+other.row+', партнёр «'+
+              (mtsPartnerGet_(other,mh,MTS_PARTNERS.partnerName)||'не указан')+'»')
+              .join('; ');
+            conflicts.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+              ': встреча найдена, но не привязана к этому партнёру ('+
+              matchesText+'). Проверьте столбец «Партнёр» в основном листе.');
+          }else{
+            conflicts.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+              ': ссылка не сопоставлена с основным листом по URL или '+
+              'проверенному ID сессии (номера строк совпадать не должны).');
+          }
+          continue;
+        }
+        if(!m.link){
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': основная строка '+m.row+' не имеет готовой ссылки.');
+          continue;
+        }
       }
-      let m=link?byLink.get(scopeKey)||null:null;
-      if(link&&!m&&unassignedLinks.has(link)){
-        conflicts.push('Ссылка '+link+' есть в основном листе без указанного партнёра. Сначала заполните «Партнёр».');
+      const owner=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
+      if(owner!==mtsPartnerNorm_(ref.partnerName)){
+        conflicts.push('Основная строка '+m.row+' относится к партнёру «'+
+          (owner||'не указан')+'», а строка '+r.row+
+          ' — к «'+ref.partnerName+'».');continue;
+      }
+      if(claimed.has(m.row)){
+        const previous=claimed.get(m.row);
+        if(link){
+          conflicts.push('Основная строка '+m.row+
+            ': на неё претендуют «'+previous.partnerName+'» (строка '+
+            previous.row+') и «'+ref.partnerName+'» (строка '+r.row+
+            '). Проверьте ссылки в ОБЕИХ партнёрских строках.');
+        }else{
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': основная строка '+m.row+' уже сопоставлена с '+
+            'партнёрской строкой '+previous.row+'; пустая ссылка не передана.');
+        }
         continue;
       }
-      if(link&&!m){
-        conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+
-          ': ссылка не найдена в основной таблице — проверьте привязку вручную.');
-        continue;
-      }
-      if(m){
-        const existing=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
-        if(existing&&existing!==mtsPartnerNorm_(ref.partnerName)){
-          conflicts.push('Ссылка или строка '+m.row+' привязана к другому партнёру.');continue;
-        }
-        if(claimed.has(m.row)){
-          conflicts.push('Несколько партнёрских строк претендуют на основную строку '+m.row);continue;
-        }
-        claimed.set(m.row,unique);
-      }
-      // Ordinary synchronization only processes already-created meetings.
-      // Missing links and absent teacher+subject pairs have a separate check.
-      if(!m||!m.link)continue;
+      claimed.set(m.row,{partnerName:ref.partnerName,row:r.row});
       if(!all&&!selected.has(m.row))continue;
       items.push({p:r,ph:h,m,ref,source:unique,link,readOnly,columnMap});
     }
