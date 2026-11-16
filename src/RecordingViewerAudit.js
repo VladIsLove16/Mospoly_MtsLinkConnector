@@ -6,8 +6,10 @@
  * Phase 2: separately approved application of ONLY distinct, freshly
  * reverified API links, after logging the original URL.
  *
- * API URLs may have IDs different from the online record ID.
- * NEVER construct or modify "record-new/..." from ID.
+ * The original record-new page is NOT specific to one file in a permanent
+ * meeting. Build only the verified /record-file/{recordID} tail when GET
+ * /records returns exact record ID and session matching the sheet.
+ * NEVER invent or replace "record-new/{...}" from the record ID.
  * NEVER publish/share any record or alter conversion/Yandex state.
  */
 const MTS_REC_VIEW_AUDIT=Object.freeze({
@@ -76,9 +78,9 @@ function mtsRecViewerFind_(id,session,date){
       'API не подтвердил ID записи и sessionId'};
   const raw=matched[0].link||
     (matched[0].record&&matched[0].record.link)||'';
-  const url=mtsRecViewLink_(raw);
+  const url=mtsRecSpecificViewerUrl_(matched[0]);
   if(!url)return {kind:'no-url',url:'',
-    reason:raw?'API вернул ссылку вне разрешённого формата':
+    reason:raw?'API не вернул ссылку на конкретный файл записи или ID не совпал':
       'API не вернул ссылку на просмотр'};
   return {kind:'ok',url,reason:''};
 }
