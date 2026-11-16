@@ -98,7 +98,7 @@ test('80 selected rows are all processed, not silently truncated at 50',()=>{
   assert.equal(f.records.length,80);
   assert.equal(f.apiCalls.length,4);
   assert.match(f.reports.at(-1).message,/Обработано встреч всего: 80 из 80/);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
 test('time limit stores progress and the next invocation resumes with remaining owners',()=>{
   const f=fixture({count:80,owners:4,apiTime:100000});
@@ -106,12 +106,12 @@ test('time limit stores progress and the next invocation resumes with remaining 
   assert.equal(f.records.length,40);
   assert.equal(f.apiCalls.length,2);
   assert.match(f.reports.at(-1).message,/40 из 80/);
-  assert.equal(f.properties.size,1);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,1);
   f.ctx.mtsBulkDiscoverSelected();
   assert.equal(f.records.length,80);
   assert.equal(f.apiCalls.length,4);
   assert.match(f.reports.at(-1).message,/80 из 80/);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
   // New full pass must be idempotent: records are not appended twice.
   f.ctx.mtsBulkDiscoverSelected();
   assert.equal(f.records.length,80);
@@ -133,11 +133,11 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   const f=fixture({count:160,owners:4,noSelection:true});
   f.ctx.mtsBulkBindAll();
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,150);
-  assert.equal(f.properties.size,1);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,1);
   assert.match(f.reports.at(-1).message,/150 из 160/);
   f.ctx.mtsBulkBindAll();
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
 test('menu groups operations in six task sections and pairs selected/all inside task submenus',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
