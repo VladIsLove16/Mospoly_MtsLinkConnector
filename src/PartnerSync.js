@@ -786,9 +786,18 @@ function mtsPartnerPlan_(opts){
           warnings.push(ref.partnerName+', строка '+p.row+': поле «'+field+'» пусто; сохранено старое значение.');
       }
       const masterLink=mtsPartnerGet_(m,mh,'ссылка');
-      if(masterLink&&!link&&!item.readOnly)ops.push({side:'partner',field:'ссылка',value:masterLink});
-      else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link)
-        conflicts.push('Разные ссылки на встречу: '+p.key);
+      if(masterLink&&!link&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
+        ops.push({side:'partner',field:'ссылка',value:masterLink});
+      }else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link){
+        // MTS Link URLs may change host/organiser alias after ownership
+        // transfer while the verified session ID remains the same.
+        const masterId=mtsPartnerMtsSession_(masterLink);
+        const partnerId=mtsPartnerMtsSession_(mtsPartnerGet_(p,ph,'ссылка'));
+        if(!masterId||masterId!==partnerId||
+           !mtsPartnerVerifiedMasterLink_(m,main,mh))
+          conflicts.push('Разные ссылки: основная строка '+m.row+
+            ' и «'+ref.partnerName+'», строка '+p.row+'.');
+      }
     }
     if(ops.length)plan.push({item,ops});
   }
@@ -821,9 +830,28 @@ function mtsPartnerRun_(opts){
         cell.setValue(op.value);report.applied++;
       }
       for(const op of entry.ops.filter(o=>o.side==='partner')){
-        const cell=p.sh.getRange(p.row,entry.item.columnMap[mtsPartnerNorm_(op.field)]);
-        if(String(cell.getDisplayValue()||'').trim())throw Error('Ссылка у партнёра изменилась в строке '+p.row);
-        cell.setValue(op.value);report.applied++;
+        const column=entry.item.columnMap[mtsPartnerNorm_(op.field)];
+        if(op.field!=='ссылка'||!column)
+          throw Error('Неизвестное поле для передачи партнёру.');
+        const mainCell=main.getRange(m.row,mh['ссылка']);
+        if(String(mainCell.getDisplayValue()||'').trim()!==op.value||
+           !mtsPartnerVerifiedMasterLink_(m,main,mh))
+          throw Error('Ссылка или подтверждённые ID основной встречи изменились: строка '+
+            m.row+'. Повторите проверку.');
+        if(entry.item.readOnly){
+          const result=mtsPartnerXlsmUpdateLink_(entry.item.ref.tableId,
+            entry.item.ref.sheetName,p.row,column,'',op.value);
+          if(result.updated)report.applied++;
+        }else{
+          const cell=p.sh.getRange(p.row,column);
+          if(String(cell.getDisplayValue()||'').trim())
+            throw Error('Ссылка у партнёра изменилась в строке '+p.row);
+          cell.setValue(op.value);
+          if(mtsPartnerLink_(cell.getDisplayValue())!==mtsPartnerLink_(op.value))
+            throw Error('Переданная ссылка не подтверждена у партнёра: строка '+p.row);
+          mtsPartnerCopyNote_(mainCell,cell);
+          report.applied++;
+        }
       }
     }
     if(plan.scope==='all'){
