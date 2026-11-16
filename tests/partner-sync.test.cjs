@@ -521,3 +521,88 @@ test('partner sync preview does not masquerade as completed write',()=>{
   assert.equal(result.dryRun,true);
   assert.equal(f.audit.length,0);
 });
+
+
+test('sync fills a blank partner link from one verified master row without switching sheets',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42',ownerId:'1'
+  }));
+  const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(preview.conflicts.length,0);
+  assert.equal(preview.plan.length,1);
+  assert.equal(preview.plan[0].ops.filter(x=>x.side==='partner').length,1);
+  assert.equal(f.partner.rows[1][4],'','preview never writes to partner');
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(result.applied,1);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.match(f.partner.getRange(2,5).getNote(),/sessionId":"99/);
+  assert.equal(f.c.mtsPartnerRun_({dryRun:false,scope:'all'}).applied,0,
+    'second sync does not resend already delivered URL');
+});
+test('partner links match verified MTS session despite different host and organiser alias',()=>{
+  const f=fixture();
+  const mainUrl='https://my.mts-link.ru/j/creator/501/session/902';
+  const partnerUrl='https://events.webinar.ru/other/501/session/902';
+  f.main.rows[1][4]=mainUrl;
+  f.partner.rows[1]=['История','Новый преподаватель','new@example.edu',
+    'manager@example.edu',partnerUrl];
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'501',sessionId:'902',link:mainUrl,ownerId:'1'
+  }));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0,result.conflicts.join('; '));
+  assert.equal(f.main.rows[1][0],'История');
+  assert.equal(f.main.rows[1][4],mainUrl,'do not replace verified master URL');
+  assert.equal(f.partner.rows[1][4],partnerUrl,'do not rewrite partner alias');
+});
+test('a matching URL assigned to a different partner reports exact master row and owner',()=>{
+  const f=fixture();
+  f.main.rows[1][5]='Другой партнёр';
+  f.partner.rows[1][4]='https://meet.example/42';
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,1);
+  assert.match(plan.conflicts[0],/основная строка 2/);
+  assert.match(plan.conflicts[0],/Другой партнёр/);
+  assert.doesNotMatch(plan.conflicts[0],/не найдена в основной таблице/);
+});
+test('approval-note placeholders and empty teaching rows do not create false URL errors',()=>{
+  const f=fixture();
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.main.rows.push(['','', '', '', 'преподаватель не прошел согласование у РТК ИТ','Партнёр А']);
+  f.partner.rows.push(['','','','','']);
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,0,plan.conflicts.join('; '));
+  assert.equal(plan.warnings.filter(x=>x.includes('Некорректная HTTPS')).length,0);
+  assert.equal(plan.warnings.filter(x=>x.includes('строка 3')).length,0);
+});
+test('a partner row with only verified meeting link updates no fields to empty',()=>{
+  const f=fixture();
+  f.partner.rows[1]=['','','','','https://meet.example/42'];
+  const before=f.main.rows[1].slice();
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(result.applied,0);
+  assert.deepEqual(f.main.rows[1],before);
+});
+test('two source rows with the same URL identify their exact row numbers',()=>{
+  const f=fixture();
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.partner.rows.push(['','','','','https://meet.example/42?different=1']);
+  const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.ok(result.conflicts.some(x=>/строках 2 и 3/.test(x)),
+    'conflict should point to both partner rows, not a mysterious master number');
+});
+test('duplicate blank partner signatures cannot both claim one verified master meeting',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42'
+  }));
+  f.partner.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu','']);
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.ok(result.warnings.some(x=>x.includes('несколько строк без ссылки')));
+  assert.equal(f.partner.rows[1][4],'');
+  assert.equal(f.partner.rows[2][4],'');
+});
