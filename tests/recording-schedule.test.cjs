@@ -314,7 +314,7 @@ test('invalid schedule fails closed before invoking any automatic worker',()=>{
 });
 
 test('ten-minute poll refreshes monitoring even when no recording tasks remain',()=>{
- const f=fixture({active:false,completedSlot:false});
+ const f=fixture({active:false,completedSlot:true});
  f.ctx.mtsMonitorScheduled_=()=>{f.calls.push('monitor');return {checked:true};};
  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
  assert.deepEqual(f.calls,['monitor'],
