@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 class Sheet {
-  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();this.merges=[];}
+  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();this.hyperlinks=new Map();this.merges=[];}
   getName(){return this.name;}
   getSheetId(){return this.name;}
   getLastRow(){return this.rows.length;}
@@ -22,6 +22,9 @@ class Sheet {
       getDisplayValues:()=>Array.from({length:n},(_,i)=>
         Array.from({length:width},(_,j)=>String((sheet.rows[row+i-1]||[])[col+j-1]??''))),
       getDisplayValue:()=>String((sheet.rows[row-1]||[])[col-1]??''),
+      getRichTextValue:()=>({getLinkUrl:()=>sheet.hyperlinks.get(row+':'+col)||null}),
+      getRichTextValues:()=>Array.from({length:n},(_,i)=>Array.from({length:width},(_,j)=>
+        ({getLinkUrl:()=>sheet.hyperlinks.get((row+i)+':'+(col+j))||null}))),
       getNote:()=>sheet.notes.get(row+':'+col)||'',
       setNote:value=>sheet.notes.set(row+':'+col,value),
       setValue:value=>{while(sheet.rows.length<row)sheet.rows.push([]);
@@ -605,4 +608,20 @@ test('duplicate blank partner signatures cannot both claim one verified master m
   assert.ok(result.warnings.some(x=>x.includes('несколько строк без ссылки')));
   assert.equal(f.partner.rows[1][4],'');
   assert.equal(f.partner.rows[2][4],'');
+});
+
+test('a labeled rich-text hyperlink is matched by its URL, not its displayed label',()=>{
+  const f=fixture();
+  f.main.rows[1][4]='Открыть встречу';
+  f.partner.rows[1]=['Новая дисциплина','Иванов','teacher@example.edu',
+    'manager@example.edu','Перейти'];
+  f.main.hyperlinks.set('2:5','https://meet.example/42');
+  f.partner.hyperlinks.set('2:5','https://meet.example/42?utm=partner');
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,0,plan.conflicts.join('; '));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(f.main.rows[1][0],'Новая дисциплина');
+  assert.equal(f.main.rows[1][4],'Открыть встречу',
+    'do not replace the existing hyperlink label');
 });
