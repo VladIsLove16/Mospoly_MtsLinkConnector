@@ -23,7 +23,8 @@ function mtsPartnerImportPlan_(opts){
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
-    if(!text)continue;
+    // Approval notes and other free text in this column are not URL errors.
+    if(!text||!/^https?:\/\//i.test(text))continue;
     try{
       const link=mtsPartnerLink_(text);
       const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);

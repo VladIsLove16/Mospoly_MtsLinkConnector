@@ -4,7 +4,7 @@
  */
 function mtsPartnersApplySelected() {
   const ui = SpreadsheetApp.getUi();
-  const preview = mtsPartnerRun_({dryRun:true, scope:'selected'});
+  const preview = mtsPartnerRun_({dryRun:true, scope:'selected', deliverMissingLinks:true});
   if (preview.conflicts.length) {
     ui.alert('Синхронизация остановлена из-за конфликтов.\n' + mtsPartnerShow_(preview));
     return;
@@ -14,7 +14,7 @@ function mtsPartnersApplySelected() {
     '. Никакие несвязанные строки изменяться не будут.',
     ui.ButtonSet.YES_NO);
   if (choice !== ui.Button.YES) return;
-  const result = mtsPartnerRun_({dryRun:false, scope:'selected'});
+  const result = mtsPartnerRun_({dryRun:false, scope:'selected', deliverMissingLinks:true});
   Logger.log(JSON.stringify(result));
   ui.alert(mtsPartnerShow_(result));
 }

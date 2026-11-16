@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 class Sheet {
-  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();this.merges=[];}
+  constructor(name,values) {this.name=name;this.rows=values.map(v=>v.slice());this.validation=null;this.notes=new Map();this.hyperlinks=new Map();this.merges=[];}
   getName(){return this.name;}
   getSheetId(){return this.name;}
   getLastRow(){return this.rows.length;}
@@ -22,6 +22,9 @@ class Sheet {
       getDisplayValues:()=>Array.from({length:n},(_,i)=>
         Array.from({length:width},(_,j)=>String((sheet.rows[row+i-1]||[])[col+j-1]??''))),
       getDisplayValue:()=>String((sheet.rows[row-1]||[])[col-1]??''),
+      getRichTextValue:()=>({getLinkUrl:()=>sheet.hyperlinks.get(row+':'+col)||null}),
+      getRichTextValues:()=>Array.from({length:n},(_,i)=>Array.from({length:width},(_,j)=>
+        ({getLinkUrl:()=>sheet.hyperlinks.get((row+i)+':'+(col+j))||null}))),
       getNote:()=>sheet.notes.get(row+':'+col)||'',
       setNote:value=>sheet.notes.set(row+':'+col,value),
       setValue:value=>{while(sheet.rows.length<row)sheet.rows.push([]);
@@ -86,7 +89,7 @@ test('unlinked partner row is a warning, not an implicit match or a write',()=>{
   const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
   assert.equal(result.planned,0);
   assert.equal(result.conflicts.length,0);
-  assert.ok(result.warnings.some(x=>x.includes('ссылка не указана')));
+  assert.ok(result.warnings.some(x=>x.includes('у партнёра нет ссылки')));
   assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before);
 });
 test('explicit delivery writes link, then sync survives changing teacher and subject',()=>{
@@ -520,4 +523,146 @@ test('partner sync preview does not masquerade as completed write',()=>{
   const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
   assert.equal(result.dryRun,true);
   assert.equal(f.audit.length,0);
+});
+
+
+test('sync fills a blank partner link from one verified master row without switching sheets',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42',ownerId:'1'
+  }));
+  const preview=f.c.mtsPartnerPlan_({dryRun:true,scope:'all',deliverMissingLinks:true});
+  assert.equal(preview.conflicts.length,0);
+  assert.equal(preview.plan.length,1);
+  assert.equal(preview.plan[0].ops.filter(x=>x.side==='partner').length,1);
+  assert.equal(f.partner.rows[1][4],'','preview never writes to partner');
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(result.applied,1);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+  assert.match(f.partner.getRange(2,5).getNote(),/sessionId":"99/);
+  assert.equal(f.c.mtsPartnerRun_({dryRun:false,scope:'all'}).applied,0,
+    'second sync does not resend already delivered URL');
+});
+test('partner links match verified MTS session despite different host and organiser alias',()=>{
+  const f=fixture();
+  const mainUrl='https://my.mts-link.ru/j/creator/501/session/902';
+  const partnerUrl='https://events.webinar.ru/other/501/session/902';
+  f.main.rows[1][4]=mainUrl;
+  f.partner.rows[1]=['История','Новый преподаватель','new@example.edu',
+    'manager@example.edu',partnerUrl];
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'501',sessionId:'902',link:mainUrl,ownerId:'1'
+  }));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0,result.conflicts.join('; '));
+  assert.equal(f.main.rows[1][0],'История');
+  assert.equal(f.main.rows[1][4],mainUrl,'do not replace verified master URL');
+  assert.equal(f.partner.rows[1][4],partnerUrl,'do not rewrite partner alias');
+});
+test('a matching URL assigned to a different partner reports exact master row and owner',()=>{
+  const f=fixture();
+  f.main.rows[1][5]='Другой партнёр';
+  f.partner.rows[1][4]='https://meet.example/42';
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,1);
+  assert.match(plan.conflicts[0],/основная строка 2/);
+  assert.match(plan.conflicts[0],/Другой партнёр/);
+  assert.doesNotMatch(plan.conflicts[0],/не найдена в основной таблице/);
+});
+test('approval-note placeholders and empty teaching rows do not create false URL errors',()=>{
+  const f=fixture();
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.main.rows.push(['','', '', '', 'преподаватель не прошел согласование у РТК ИТ','Партнёр А']);
+  f.partner.rows.push(['','','','','']);
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,0,plan.conflicts.join('; '));
+  assert.equal(plan.warnings.filter(x=>x.includes('Некорректная HTTPS')).length,0);
+  assert.equal(plan.warnings.filter(x=>x.includes('строка 3')).length,0);
+});
+test('a partner row with only verified meeting link updates no fields to empty',()=>{
+  const f=fixture();
+  f.partner.rows[1]=['','','','','https://meet.example/42'];
+  const before=f.main.rows[1].slice();
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(result.applied,0);
+  assert.deepEqual(f.main.rows[1],before);
+});
+test('two source rows with the same URL identify their exact row numbers',()=>{
+  const f=fixture();
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.partner.rows.push(['','','','','https://meet.example/42?different=1']);
+  const result=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.ok(result.conflicts.some(x=>/строках 2 и 3/.test(x)),
+    'conflict should point to both partner rows, not a mysterious master number');
+});
+test('duplicate blank partner signatures cannot both claim one verified master meeting',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42'
+  }));
+  f.partner.rows.push(['Математика','Иванов','teacher@example.edu','manager@example.edu','']);
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.ok(result.warnings.some(x=>x.includes('несколько строк без ссылки')));
+  assert.equal(f.partner.rows[1][4],'');
+  assert.equal(f.partner.rows[2][4],'');
+});
+
+test('a labeled rich-text hyperlink is matched by its URL, not its displayed label',()=>{
+  const f=fixture();
+  f.main.rows[1][4]='Открыть встречу';
+  f.partner.rows[1]=['Новая дисциплина','Иванов','teacher@example.edu',
+    'manager@example.edu','Перейти'];
+  f.main.hyperlinks.set('2:5','https://meet.example/42');
+  f.partner.hyperlinks.set('2:5','https://meet.example/42?utm=partner');
+  const plan=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(plan.conflicts.length,0,plan.conflicts.join('; '));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(f.main.rows[1][0],'Новая дисциплина');
+  assert.equal(f.main.rows[1][4],'Открыть встречу',
+    'do not replace the existing hyperlink label');
+});
+
+test('unattended sync never writes previously missing partner meeting URLs',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42'
+  }));
+  const report=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(report.conflicts.length,0);
+  assert.equal(f.partner.rows[1][4],'',
+    'unattended daily partner sync cannot silently send missing links');
+  const manual=f.c.mtsPartnerRun_({
+    dryRun:false,scope:'all',deliverMissingLinks:true
+  });
+  assert.equal(manual.applied,1);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
+});
+
+test('approval notes are not reported as ready links in unlinked check or import',()=>{
+  const f=fixture();
+  f.main.rows[1][4]='преподаватель не прошел согласование у РТК ИТ';
+  const check=f.c.mtsPartnerCheckUnlinked_();
+  assert.equal(check.ready.length,0,'placeholder is not a ready meeting');
+  assert.equal(check.present.length,1);
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.ok(!plan.warnings.some(x=>x.includes('Некорректная HTTPS-ссылка')));
+});
+
+test('the same exact meeting link matches across unrelated partner/master row numbers',()=>{
+  const f=fixture();
+  f.main.rows.splice(1,0,['','','','','','']); // meeting moves to master row 3
+  f.partner.rows.splice(1,0,['','','','','']);
+  f.partner.rows.splice(2,0,['','','','','']); // partner meeting moves to row 4
+  f.partner.rows[3][4]='https://meet.example/42';
+  f.partner.rows[3][0]='Обновлённая дисциплина';
+  const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+  assert.equal(preview.conflicts.length,0,preview.conflicts.join('; '));
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(result.conflicts.length,0);
+  assert.equal(f.main.rows[2][0],'Обновлённая дисциплина');
+  assert.equal(f.main.rows[1][0],'','the preceding blank main row stays blank');
 });

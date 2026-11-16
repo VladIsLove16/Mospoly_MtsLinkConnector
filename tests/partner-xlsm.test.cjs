@@ -211,3 +211,49 @@ test('Excel mapped source reads vertically merged teacher without editing origin
   assert.equal(source.mergedValuesExpanded,2);
   assert.equal(f.writes(),0);
 });
+
+
+test('Google Apps Script XmlService unprefixed attributes never receive an empty namespace',()=>{
+  const f=fixture();
+  const element={
+    getAttribute(...args){
+      if(args.length!==1)throw Error('Аргумент не может быть пустым: namespace');
+      return args[0]==='Id'?{getValue:()=> 'rId1'}:null;
+    }
+  };
+  assert.equal(f.context.mtsXlsmAttr_(element,'Id'),'rId1');
+  const ns={uri:'http://schemas.openxmlformats.org/officeDocument/2006/relationships'};
+  const qualified={
+    getAttribute(...args){
+      assert.equal(args.length,2,'qualified r:id requires namespace');
+      assert.equal(args[1],ns);
+      return {getValue:()=> 'rId2'};
+    }
+  };
+  assert.equal(f.context.mtsXlsmAttr_(qualified,'id',ns),'rId2');
+});
+
+test('verified, uniquely matched empty XLSM link uses the backed-up Excel writer',()=>{
+  const f=fixture({noLink:true});
+  const url='https://my.mts-link.ru/j/catalog/888/session/999';
+  f.main.rows.push(['Математика','Иванов Иван','contact@partner.edu',
+    '',url,'Каталог']);
+  f.context.mtsRoomsReadState_=()=>({
+    eventId:'888',sessionId:'999',link:url
+  });
+  const writes=[];
+  f.context.mtsPartnerXlsmUpdateLink_=(id,sheet,row,col,oldLink,newLink)=>{
+    writes.push({id,sheet,row,col,oldLink,newLink});
+    return {updated:true,backup:'https://drive.google.com/test-backup'};
+  };
+  const preview=f.context.mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
+  assert.equal(preview.conflicts.length,0);
+  assert.equal(writes.length,0,'preview must not write XLSM bytes');
+  const result=f.context.mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
+  assert.equal(result.conflicts.length,0,result.conflicts.join('; '));
+  assert.equal(writes.length,1);
+  assert.deepEqual(writes[0],{
+    id:'1_FGxWJ206k45PwEWJjV-mR322Xog8qKL',
+    sheet:'Лист1',row:4,col:4,oldLink:'',newLink:url
+  });
+});

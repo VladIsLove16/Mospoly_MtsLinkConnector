@@ -25,6 +25,36 @@ function mtsPartnerLink_(value){
   if(!m)throw Error('Некорректная HTTPS-ссылка на постоянную встречу: '+raw);
   return m[1].toLowerCase()+(m[2]||'/').replace(/\/+$/,'').toLowerCase();
 }
+/** Identifier is optional: only official MTS hosts and complete session URLs qualify.
+ * Never infer a meeting from teacher, subject or a bare event ID.
+ */
+function mtsPartnerMtsSession_(value){
+  let canonical='';
+  try{canonical=mtsPartnerLink_(value);}catch(_){return '';}
+  const host=canonical.split('/')[0];
+  if(!/(?:^|\.)(?:mts-link\.ru|webinar\.ru)$/.test(host))return '';
+  const match=/\/(?:j\/)?[^/]+\/\d+\/session\/(\d+)$/.exec(canonical);
+  return match?match[1]:'';
+}
+/** Provisional no-link delivery is allowed only for a verified master meeting.
+ * A plain HTTPS string is not sufficient proof that the URL is ours to send.
+ */
+function mtsPartnerVerifiedMasterLink_(m,sh,h){
+  const col=h['ссылка'];if(!m||!col||!m.link)return false;
+  if(typeof mtsRoomsReadState_!=='function')return false;
+  let state;
+  try{state=mtsRoomsReadState_(sh.getRange(m.row,col));}
+  catch(_){return false;}
+  if(!state||!state.eventId||!state.sessionId||!state.link)return false;
+  const record=mtsPartnerGet_(m,h,'ссылка');
+  const first=mtsPartnerMtsSession_(record),second=mtsPartnerMtsSession_(state.link);
+  if(first&&String(state.sessionId)!==first)return false;
+  if(second&&String(state.sessionId)!==second)return false;
+  try{
+    if(mtsPartnerLink_(record)===mtsPartnerLink_(state.link))return true;
+  }catch(_){return false;}
+  return !!first&&first===second;
+}
 function mtsPartnerHeader_(sh){
   const h={};
   sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].forEach((v,i)=>{
@@ -92,10 +122,40 @@ function mtsPartnerExpandMergedValues_(sh,rows,h){
   }
   return filled;
 }
+/** Read the real URL of a Google Sheets hyperlink with a text label.
+ * Never rewrite the source value or silently prefer a rich-text target over
+ * an already explicit HTTPS cell value.
+ */
+function mtsPartnerCellUrl_(cell){
+  const visible=String(cell.getDisplayValue()||'').trim();
+  if(/^https?:\/\//i.test(visible))return visible;
+  if(typeof cell.getRichTextValue==='function'){
+    const rich=cell.getRichTextValue();
+    const target=rich&&typeof rich.getLinkUrl==='function'?rich.getLinkUrl():'';
+    if(target&&/^https:\/\//i.test(target))return target;
+  }
+  return visible;
+}
 function mtsPartnerRows_(sh,h,opts){
   if(sh.getLastRow()<2)return [];
   const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
     .map((values,i)=>({sh,row:i+2,values,key:'',link:''}));
+  // A partner may show a human-readable label instead of the real meeting
+  // hyperlink. Use the rich-text target when the visible text is not a URL.
+  const urlCol=h['ссылка'];
+  if(urlCol){
+    const col=sh.getRange(2,urlCol,rows.length,1);
+    if(typeof col.getRichTextValues==='function'){
+      const links=col.getRichTextValues();
+      for(let i=0;i<rows.length;i++){
+        const visible=String(rows[i].values[urlCol-1]||'').trim();
+        if(/^https?:\/\//i.test(visible))continue;
+        const rich=links[i]&&links[i][0],target=rich&&
+          typeof rich.getLinkUrl==='function'?rich.getLinkUrl():'';
+        if(target&&/^https:\/\//i.test(target))rows[i].values[urlCol-1]=target;
+      }
+    }
+  }
   if(opts&&opts.expandMerged){
     const filled=mtsPartnerExpandMergedValues_(sh,rows,h);
     // Do not use this only as a warning: it is a useful import diagnostic.
@@ -329,8 +389,13 @@ function mtsPartnerCheckUnlinked_(){
         const label=ref.partnerName+', строка '+p.row+': '+p.key;
         if(matches.length>1)issues.push('Неоднозначно: '+label);
         else if(!matches.length)missing.push(label);
-        else if(mtsPartnerGet_(matches[0],mh,'ссылка'))ready.push(label);
-        else present.push(label);
+        else{
+          const masterLink=mtsPartnerGet_(matches[0],mh,'ссылка');
+          let valid=false;
+          try{valid=!!mtsPartnerLink_(masterLink);}catch(_){}
+          if(valid)ready.push(label);
+          else present.push(label); // An approval note is not a meeting.
+        }
       }
     }catch(e){issues.push(ref.partnerName+': '+String(e.message||e));}
   }
@@ -553,17 +618,41 @@ function mtsPartnerPlan_(opts){
     'ссылка',MTS_PARTNERS.partnerName])
     if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field+
       '. При необходимости выполните «Настроить список партнёров».');
-  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),unassignedLinks=new Set(),conflicts=[],warnings=[];
+  const masters=mtsPartnerRows_(main,mh),byLink=new Map(),
+    bySession=new Map(),bySignature=new Map(),
+    allByLink=new Map(),allBySession=new Map(),
+    unassignedLinks=new Set(),conflicts=[],warnings=[];
+  const remember=(map,key,item)=>{
+    if(!map.has(key))map.set(key,[]);
+    map.get(key).push(item);
+  };
   for(const m of masters){
-    try{m.link=mtsPartnerLink_(mtsPartnerGet_(m,mh,'ссылка'));}
+    const raw=mtsPartnerGet_(m,mh,'ссылка');
+    // Many master rows are intentionally pending teacher/discipline approval:
+    // their "ссылка" cells contain notes, not an attempted meeting URL.
+    if(!raw||!/^https?:\/\//i.test(raw))continue;
+    try{m.link=mtsPartnerLink_(raw);}
     catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));continue;}
-    if(m.link){
-      const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
-      if(!owner){unassignedLinks.add(m.link);continue;}
-      const key=mtsPartnerScopedLink_(owner,m.link);
-      if(byLink.has(key))conflicts.push('Повтор ссылки у одного партнёра в основном листе: '+owner+' / '+m.link);
-      else byLink.set(key,m);
+    if(!m.link)continue;
+    const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
+    remember(allByLink,m.link,m);
+    const session=mtsPartnerMtsSession_(raw);
+    if(session)remember(allBySession,session,m);
+    if(!owner){unassignedLinks.add(m.link);continue;}
+    const scopeKey=mtsPartnerScopedLink_(owner,m.link);
+    if(byLink.has(scopeKey))
+      conflicts.push('Повтор ссылки у партнёра «'+owner+
+        '» в основном листе: строки '+byLink.get(scopeKey).row+' и '+m.row+'.');
+    else byLink.set(scopeKey,m);
+    if(session&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
+      const key=mtsPartnerNorm_(owner)+'|'+session;
+      if(bySession.has(key))conflicts.push('Один проверенный ID сессии у партнёра «'+
+        owner+'» соответствует двум основным строкам: '+
+        bySession.get(key).row+' и '+m.row+'.');
+      else bySession.set(key,m);
     }
+    const signature=mtsPartnerSignature_(m,mh);
+    if(signature)remember(bySignature,mtsPartnerNorm_(owner)+'|'+signature,m);
   }
   const selected=new Set();
   if(!all){
@@ -584,45 +673,112 @@ function mtsPartnerPlan_(opts){
         continue;
       }
     }catch(e){conflicts.push('Партнёр '+ref.partnerName+': '+String(e.message||e));continue;}
+    const unlinkedCounts=new Map();
     for(const r of rows){
-      let link;
-      try{link=mtsPartnerLink_(mtsPartnerGet_(r,h,'ссылка'));}
-      catch(e){warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+': '+String(e.message||e));continue;}
-      if(!link){
-        if(r.key)warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+
-          ': ссылка не указана. Для дальнейшей синхронизации требуется создать '+
-          'постоянную встречу или передать уже созданную ссылку.');
-        continue;
-      }
+      const raw=mtsPartnerGet_(r,h,'ссылка');
+      if(raw||!r.key)continue;
+      const sig=mtsPartnerSignature_(r,h);
+      if(sig)unlinkedCounts.set(sig,(unlinkedCounts.get(sig)||0)+1);
+    }
+    // Explicit links take precedence over any provisional, no-link match.
+    // This also avoids assigning a master row to a blank duplicate first.
+    const ordered=rows.filter(r=>!!mtsPartnerGet_(r,h,'ссылка'))
+      .concat(rows.filter(r=>!mtsPartnerGet_(r,h,'ссылка')));
+    for(const r of ordered){
+      const raw=mtsPartnerGet_(r,h,'ссылка');
+      let link='',m=null;
       const unique=ref.partnerId+'|'+r.row;
-      const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
-      if(link){
-        if(partnerLinks.has(scopeKey))conflicts.push('Одна ссылка повторяется в листе партнёра '+ref.partnerName+': '+link);
-        else partnerLinks.set(scopeKey,unique);
+      if(!raw){
+        if(!r.key)continue; // An intentionally incomplete partner row is normal.
+        const signature=mtsPartnerSignature_(r,h);
+        const count=unlinkedCounts.get(signature)||0;
+        if(count>1){
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': несколько строк без ссылки имеют одинаковые преподавателя/дисциплину; '+
+            'ссылка автоматически не назначается.');
+          continue;
+        }
+        const candidates=bySignature.get(
+          mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
+        if(candidates.length===1&&
+           mtsPartnerVerifiedMasterLink_(candidates[0],main,mh)){
+          m=candidates[0];
+        }else{
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': у партнёра нет ссылки; '+
+            (candidates.length>1?'найдено несколько основных строк с такими данными.':
+             candidates.length===1?'основная строка '+candidates[0].row+
+               ' не имеет проверенной привязки к встрече.':
+               'совпадающая основная встреча не найдена по преподавателю, '+
+               'дисциплине и email.')+
+            ' Существующие ссылки не изменены.');
+          continue;
+        }
+      }else{
+        if(!/^https?:\/\//i.test(raw)){
+          // Commentary in the link column is not a meeting URL.
+          // An unapproved meeting must not block unrelated partner rows.
+          continue;
+        }
+        try{link=mtsPartnerLink_(raw);}
+        catch(e){warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+
+          ': '+String(e.message||e));continue;}
+        const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
+        if(partnerLinks.has(scopeKey)){
+          const prev=partnerLinks.get(scopeKey);
+          conflicts.push('Партнёр «'+ref.partnerName+'»: Одна ссылка указана '+
+            'в строках '+prev.row+' и '+r.row+'. Проверьте обе строки.');
+          continue;
+        }
+        partnerLinks.set(scopeKey,{row:r.row});
+        m=byLink.get(scopeKey)||null;
+        const sid=mtsPartnerMtsSession_(raw);
+        if(!m&&sid)m=bySession.get(mtsPartnerNorm_(ref.partnerName)+'|'+sid)||null;
+        if(!m){
+          const matches=allByLink.get(link)||
+            (sid?allBySession.get(sid):null)||[];
+          if(matches.length){
+            const matchesText=matches.map(other=>
+              'основная строка '+other.row+', партнёр «'+
+              (mtsPartnerGet_(other,mh,MTS_PARTNERS.partnerName)||'не указан')+'»')
+              .join('; ');
+            conflicts.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+              ': встреча найдена, но не привязана к этому партнёру ('+
+              matchesText+'). Проверьте столбец «Партнёр» в основном листе.');
+          }else{
+            conflicts.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+              ': ссылка не сопоставлена с основным листом по URL или '+
+              'проверенному ID сессии (номера строк совпадать не должны).');
+          }
+          continue;
+        }
+        if(!m.link){
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': основная строка '+m.row+' не имеет готовой ссылки.');
+          continue;
+        }
       }
-      let m=link?byLink.get(scopeKey)||null:null;
-      if(link&&!m&&unassignedLinks.has(link)){
-        conflicts.push('Ссылка '+link+' есть в основном листе без указанного партнёра. Сначала заполните «Партнёр».');
+      const owner=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
+      if(owner!==mtsPartnerNorm_(ref.partnerName)){
+        conflicts.push('Основная строка '+m.row+' относится к партнёру «'+
+          (owner||'не указан')+'», а строка '+r.row+
+          ' — к «'+ref.partnerName+'».');continue;
+      }
+      if(claimed.has(m.row)){
+        const previous=claimed.get(m.row);
+        if(link){
+          conflicts.push('Основная строка '+m.row+
+            ': на неё претендуют «'+previous.partnerName+'» (строка '+
+            previous.row+') и «'+ref.partnerName+'» (строка '+r.row+
+            '). Проверьте ссылки в ОБЕИХ партнёрских строках.');
+        }else{
+          warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
+            ': основная строка '+m.row+' уже сопоставлена с '+
+            'партнёрской строкой '+previous.row+'; пустая ссылка не передана.');
+        }
         continue;
       }
-      if(link&&!m){
-        conflicts.push('Партнёр '+ref.partnerName+', строка '+r.row+
-          ': ссылка не найдена в основной таблице — проверьте привязку вручную.');
-        continue;
-      }
-      if(m){
-        const existing=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
-        if(existing&&existing!==mtsPartnerNorm_(ref.partnerName)){
-          conflicts.push('Ссылка или строка '+m.row+' привязана к другому партнёру.');continue;
-        }
-        if(claimed.has(m.row)){
-          conflicts.push('Несколько партнёрских строк претендуют на основную строку '+m.row);continue;
-        }
-        claimed.set(m.row,unique);
-      }
-      // Ordinary synchronization only processes already-created meetings.
-      // Missing links and absent teacher+subject pairs have a separate check.
-      if(!m||!m.link)continue;
+      claimed.set(m.row,{partnerName:ref.partnerName,row:r.row});
       if(!all&&!selected.has(m.row))continue;
       items.push({p:r,ph:h,m,ref,source:unique,link,readOnly,columnMap});
     }
@@ -667,9 +823,19 @@ function mtsPartnerPlan_(opts){
           warnings.push(ref.partnerName+', строка '+p.row+': поле «'+field+'» пусто; сохранено старое значение.');
       }
       const masterLink=mtsPartnerGet_(m,mh,'ссылка');
-      if(masterLink&&!link&&!item.readOnly)ops.push({side:'partner',field:'ссылка',value:masterLink});
-      else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link)
-        conflicts.push('Разные ссылки на встречу: '+p.key);
+      if(masterLink&&!link&&opts.deliverMissingLinks===true&&
+         mtsPartnerVerifiedMasterLink_(m,main,mh)){
+        ops.push({side:'partner',field:'ссылка',value:masterLink});
+      }else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link){
+        // MTS Link URLs may change host/organiser alias after ownership
+        // transfer while the verified session ID remains the same.
+        const masterId=mtsPartnerMtsSession_(masterLink);
+        const partnerId=mtsPartnerMtsSession_(mtsPartnerGet_(p,ph,'ссылка'));
+        if(!masterId||masterId!==partnerId||
+           !mtsPartnerVerifiedMasterLink_(m,main,mh))
+          conflicts.push('Разные ссылки: основная строка '+m.row+
+            ' и «'+ref.partnerName+'», строка '+p.row+'.');
+      }
     }
     if(ops.length)plan.push({item,ops});
   }
@@ -702,9 +868,28 @@ function mtsPartnerRun_(opts){
         cell.setValue(op.value);report.applied++;
       }
       for(const op of entry.ops.filter(o=>o.side==='partner')){
-        const cell=p.sh.getRange(p.row,entry.item.columnMap[mtsPartnerNorm_(op.field)]);
-        if(String(cell.getDisplayValue()||'').trim())throw Error('Ссылка у партнёра изменилась в строке '+p.row);
-        cell.setValue(op.value);report.applied++;
+        const column=entry.item.columnMap[mtsPartnerNorm_(op.field)];
+        if(op.field!=='ссылка'||!column)
+          throw Error('Неизвестное поле для передачи партнёру.');
+        const mainCell=main.getRange(m.row,mh['ссылка']);
+        if(mtsPartnerCellUrl_(mainCell)!==op.value||
+           !mtsPartnerVerifiedMasterLink_(m,main,mh))
+          throw Error('Ссылка или подтверждённые ID основной встречи изменились: строка '+
+            m.row+'. Повторите проверку.');
+        if(entry.item.readOnly){
+          const result=mtsPartnerXlsmUpdateLink_(entry.item.ref.tableId,
+            entry.item.ref.sheetName,p.row,column,'',op.value);
+          if(result.updated)report.applied++;
+        }else{
+          const cell=p.sh.getRange(p.row,column);
+          if(String(cell.getDisplayValue()||'').trim())
+            throw Error('Ссылка у партнёра изменилась в строке '+p.row);
+          cell.setValue(op.value);
+          if(mtsPartnerLink_(cell.getDisplayValue())!==mtsPartnerLink_(op.value))
+            throw Error('Переданная ссылка не подтверждена у партнёра: строка '+p.row);
+          mtsPartnerCopyNote_(mainCell,cell);
+          report.applied++;
+        }
       }
     }
     if(plan.scope==='all'){
@@ -725,12 +910,12 @@ function mtsPartnerShow_(r){return [
   r.next==null?'Конец диапазона':'Продолжение с позиции '+r.next,
   r.conflicts.slice(0,12).join('\n'),(r.warnings||[]).slice(0,12).join('\n')
 ].filter(Boolean).join('\n');}
-function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
-function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
 function mtsPartnersApplyAll(){
-  const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all'});
+  const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
   if(pre.conflicts.length){ui.alert(mtsPartnerShow_(pre));return;}
   if(ui.alert('Синхронизация','Применить изменения порции? '+pre.planned+' объектов.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const result=mtsPartnerRun_({dryRun:false,scope:'all'});
+  const result=mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
   Logger.log(JSON.stringify(result));ui.alert(mtsPartnerShow_(result));
 }
