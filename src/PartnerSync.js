@@ -389,8 +389,13 @@ function mtsPartnerCheckUnlinked_(){
         const label=ref.partnerName+', строка '+p.row+': '+p.key;
         if(matches.length>1)issues.push('Неоднозначно: '+label);
         else if(!matches.length)missing.push(label);
-        else if(mtsPartnerGet_(matches[0],mh,'ссылка'))ready.push(label);
-        else present.push(label);
+        else{
+          const masterLink=mtsPartnerGet_(matches[0],mh,'ссылка');
+          let valid=false;
+          try{valid=!!mtsPartnerLink_(masterLink);}catch(_){}
+          if(valid)ready.push(label);
+          else present.push(label); // An approval note is not a meeting.
+        }
       }
     }catch(e){issues.push(ref.partnerName+': '+String(e.message||e));}
   }
