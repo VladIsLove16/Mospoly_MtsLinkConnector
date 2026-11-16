@@ -238,7 +238,7 @@ function mtsMonitorRefresh_(){
   }finally{lock.releaseLock();}
 }
 /** One independent daily READ-ONLY partner check, including weekends.
- * Reuses the existing 10-minute trigger; never creates another trigger.
+ * Runs via dedicated daily trigger; avoids long partner reads inside MP4 polling.
  */
 function mtsMonitorScheduled_(){
   const props=mtsMonitorProps_();
@@ -268,6 +268,7 @@ function mtsMonitorScheduled_(){
   }
   return mtsMonitorRefresh_();
 }
+function mtsMonitorDaily(){return mtsMonitorScheduled_();}
 function mtsMonitorOpenFromMenu(){
   try{
     const result=mtsMonitorRefresh_();
