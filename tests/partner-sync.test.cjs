@@ -531,12 +531,12 @@ test('sync fills a blank partner link from one verified master row without switc
   f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
     eventId:'42',sessionId:'99',link:'https://meet.example/42',ownerId:'1'
   }));
-  const preview=f.c.mtsPartnerPlan_({dryRun:true,scope:'all'});
+  const preview=f.c.mtsPartnerPlan_({dryRun:true,scope:'all',deliverMissingLinks:true});
   assert.equal(preview.conflicts.length,0);
   assert.equal(preview.plan.length,1);
   assert.equal(preview.plan[0].ops.filter(x=>x.side==='partner').length,1);
   assert.equal(f.partner.rows[1][4],'','preview never writes to partner');
-  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  const result=f.c.mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
   assert.equal(result.conflicts.length,0);
   assert.equal(result.applied,1);
   assert.equal(f.partner.rows[1][4],'https://meet.example/42');
@@ -624,4 +624,20 @@ test('a labeled rich-text hyperlink is matched by its URL, not its displayed lab
   assert.equal(f.main.rows[1][0],'Новая дисциплина');
   assert.equal(f.main.rows[1][4],'Открыть встречу',
     'do not replace the existing hyperlink label');
+});
+
+test('unattended sync never writes previously missing partner meeting URLs',()=>{
+  const f=fixture();
+  f.main.getRange(2,5).setNote('MTS_ROOMS_STATE_V1\n'+JSON.stringify({
+    eventId:'42',sessionId:'99',link:'https://meet.example/42'
+  }));
+  const report=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(report.conflicts.length,0);
+  assert.equal(f.partner.rows[1][4],'',
+    'unattended daily partner sync cannot silently send missing links');
+  const manual=f.c.mtsPartnerRun_({
+    dryRun:false,scope:'all',deliverMissingLinks:true
+  });
+  assert.equal(manual.applied,1);
+  assert.equal(f.partner.rows[1][4],'https://meet.example/42');
 });
