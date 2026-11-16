@@ -106,6 +106,8 @@ function fixture({rows=[item('2134432087'),item('2134645031'),
     },
     Logger:{log:()=>{}}
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/Recordings.js'),'utf8'),
+    ctx,{filename:'Recordings.js'});
   vm.runInContext(source,ctx,{filename:'RecordingViewerAudit.js'});
   return {ctx,sheet,shMap,links,props,calls,alerts,ui,journal,triggers,events,
     get report(){return shMap.get('МТС Проверка ссылок')},
@@ -135,28 +137,32 @@ test('apply repairs only unique reverified links, journals original URL before c
   assert.equal(result.complete,true);
   assert.equal(result.stats.changed,6);
   assert.deepEqual(f.sheet.rows.slice(1).map(r=>r[3]),
-    [...f.links.values()]);
+    f.sheet.rows.slice(1).map((r,i)=>
+      'https://my.mts-link.ru/57009065/27121321464/record-new/'+
+      (3000+i)+'/record-file/'+r[0]));
   assert.equal(f.sheet.writes.length,6);
   assert.equal(f.journal.filter(r=>r[3]==='подготовлено').length,6);
   assert.equal(f.journal.filter(r=>r[3]==='применено').length,6);
   const idx=f.events.findIndex(x=>x[1]==='подготовлено');
   assert.ok(idx>=0);
-  assert.ok(f.journal.some(r=>r[4].includes(wrong)&&r[4].includes(REC_PREFIX+'3000')));
+  assert.ok(f.journal.some(r=>r[4].includes(wrong)&&
+    r[4].includes('/record-new/3000/record-file/2134432087')));
   // Existing sheet is never touched by scanner before explicit approval.
   assert.equal(f.props.has('MTS_REC_VIEW_APPLY_V1'),false);
 });
 
-test('if API sends SAME viewer link for six different IDs, no URLs are applied',()=>{
+test('shared record-new landing link becomes DISTINCT per-file links after exact ID checks',()=>{
   const rows=[item('2134432087'),item('2134645031'),item('2147017301')];
   const links=new Map(rows.map(r=>[r['ID записи'],wrong]));
   const f=fixture({rows,apiLinks:links});
   const r=f.ctx.mtsRecViewerAuditFromMenu();
-  assert.equal(r.stats.duplicateApi,3);
-  assert.equal(r.stats.replace,0);
-  assert.equal(f.report.rows[1][6],'ДУБЛЬ API');
+  assert.equal(r.stats.duplicateApi,0);
+  assert.equal(r.stats.replace,3);
+  assert.equal(f.report.rows[1][6],'ОБНОВИТЬ');
   const apply=f.ctx.mtsRecViewerApplyFromMenu();
-  assert.equal(apply.stats.changed,0);
-  assert.equal(f.sheet.writes.length,0);
+  assert.equal(apply.stats.changed,3);
+  assert.equal(new Set(f.sheet.rows.slice(1).map(r=>r[3])).size,3);
+  assert.ok(f.sheet.rows.slice(1).every(r=>r[3].endsWith('/record-file/'+r[0])));
 });
 
 test('API response is scoped by BOTH record ID and session; rejects foreign session',()=>{
@@ -249,4 +255,24 @@ test('applying updated URLs is safe on repeated invocation',()=>{
   const r=f.ctx.mtsRecViewerApplyFromMenu();
   assert.equal(r.complete,true);
   assert.equal(f.sheet.writes.length,count);
+});
+
+test('mismatched record-file suffix from API is rejected, never silently repaired',()=>{
+  const id='2134432087';
+  const rows=[item(id)];
+  const full=REC_PREFIX+'3000/record-file/9999999999';
+  const f=fixture({rows,apiLinks:new Map([[id,full]])});
+  const report=f.ctx.mtsRecViewerAuditFromMenu();
+  assert.equal(report.stats.noUrl,1);
+  assert.equal(report.stats.replace,0);
+  assert.equal(f.ctx.mtsRecViewerApplyFromMenu().stats.changed,0);
+});
+test('record-new landing can only gain a file suffix after exact API session match',()=>{
+  const rows=[item('2134432087',wrong,'27121321464')];
+  const f=fixture({rows});
+  f.ctx.mtsRoomsApi_=()=>[{id:2134432087,eventSession:{id:1002},
+    link:REC_PREFIX+'3000'}];
+  const scan=f.ctx.mtsRecViewerAuditFromMenu();
+  assert.equal(scan.stats.notfound,1);
+  assert.equal(scan.stats.replace,0);
 });
