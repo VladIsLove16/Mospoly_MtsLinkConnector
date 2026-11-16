@@ -106,8 +106,13 @@ function fixture({rows=[item('2134432087'),item('2134645031'),
     },
     Logger:{log:()=>{}}
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/Recordings.js'),'utf8'),
-    ctx,{filename:'Recordings.js'});
+  // Load the actual canonical URL helper without overriding the Sheet fixture
+  // and its API client with the rest of Recordings.js.
+  const recording=fs.readFileSync(path.join(__dirname,'../src/Recordings.js'),'utf8');
+  const start=recording.indexOf('function mtsRecSpecificViewerUrl_(record){');
+  const end=recording.indexOf('/** Source metadata',start);
+  assert.ok(start>0&&end>start);
+  vm.runInContext(recording.slice(start,end),ctx,{filename:'RecordViewerHelper.js'});
   vm.runInContext(source,ctx,{filename:'RecordingViewerAudit.js'});
   return {ctx,sheet,shMap,links,props,calls,alerts,ui,journal,triggers,events,
     get report(){return shMap.get('МТС Проверка ссылок')},
