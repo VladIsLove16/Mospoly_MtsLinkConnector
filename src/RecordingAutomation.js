@@ -136,7 +136,7 @@ function mtsAutoConvert_(ctx){
   const candidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
     if(!owner||seenOwners.has(owner)||
-       !['Найдена, не конвертирована',MTS_REC_RETRY_PENDING]
+       !['Найдена, не конвертирована','Повтор конвертации']
          .includes(c.get('Статус конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
     seenOwners.add(owner);
@@ -154,7 +154,7 @@ function mtsAutoConvert_(ctx){
   for(const c of candidates){
     if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
     const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
-    const retry=mtsRecRetryPending_(c.get('Статус конвертации'));
+    const retry=c.get('Статус конвертации')==='Повтор конвертации';
     // The old conversion ID is deliberately retained for a retry. Do not
     // re-adopt its canceled remote status and undo the operator's approval.
     if(retry){
@@ -231,8 +231,7 @@ function mtsAutoConvert_(ctx){
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
-    !['completed','failed','canceled','cancelled',
-      mtsRecRetryStatus_(MTS_REC_RETRY_PENDING)]
+    !['completed','failed','canceled','cancelled','повтор конвертации']
       .includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
   const progress=mtsRecProgressIndex_(cands);
   for(const c of cands){
