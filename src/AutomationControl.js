@@ -11,7 +11,7 @@
  */
 const MTS_UNIFIED_SCHEDULE=Object.freeze({
   timezone:'Europe/Moscow',
-  expected:['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll'],
+  expected:['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll','mtsMonitorDaily'],
   legacy:['mtsCycleScheduled','mtsRecordingScheduleMorning',
     'mtsRecordingScheduleAfternoon','mtsAutoDaily',
     'mtsAutoPartnerDaily','mtsAutoMeetingDaily'],
@@ -55,6 +55,7 @@ function mtsUnifiedStatusFromMenu(){
     const s=mtsUnifiedSnapshot_();
     const lines=['Единая автоматизация: '+(s.configured?'НАСТРОЕНА':'ТРЕБУЕТ ПРОВЕРКИ'),
       'Два полных цикла: ~09:15 и ~16:15 по будням, МСК',
+      'Автоматическая сверка партнёров: ежедневно ~07:30 МСК, включая выходные',
       'Новые записи: утром и вечером, независимо от ошибок предшествующих этапов полного цикла',
       'Проверки и загрузки: каждые 10 минут по настройкам операций (включая ночь)',
       'Установлены: '+(s.present.join(', ')||'нет'),
@@ -103,7 +104,7 @@ function mtsUnifiedInstall_(){
     mtsUnifiedPreflight_();
     const old=mtsUnifiedSnapshot_();
     const existing=old.triggers;
-    const needed=['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll'];
+    const needed=['mtsUnifiedMorning','mtsUnifiedAfternoon','mtsRecordingSchedulePoll','mtsMonitorDaily'];
     const unwanted=new Set(MTS_UNIFIED_SCHEDULE.legacy);
     // First create missing targets. All new triggers are inert until flags set.
     const newlyCreated=[];
@@ -117,6 +118,12 @@ function mtsUnifiedInstall_(){
       if(!old.counts.mtsRecordingSchedulePoll) {
         const t=ScriptApp.newTrigger('mtsRecordingSchedulePoll')
           .timeBased().everyMinutes(10).create();
+        newlyCreated.push(t);
+      }
+      if(!old.counts.mtsMonitorDaily){
+        const t=ScriptApp.newTrigger('mtsMonitorDaily')
+          .timeBased().everyDays(1).atHour(7).nearMinute(30)
+          .inTimezone(MTS_UNIFIED_SCHEDULE.timezone).create();
         newlyCreated.push(t);
       }
     }catch(e){
@@ -154,7 +161,8 @@ function mtsUnifiedSetupFromMenu(){
     }
     if(ui.alert('Единая автоматизация МТС Линк',
       'Включить два полных цикла (~09:15 и ~16:15 МСК по будням) и проверку '+
-      'ожидающих записей каждые 10 минут?\n\n'+
+      'ожидающих записей каждые 10 минут, а также ежедневную сверку партнёров '+
+      'в 07:30 МСК (включая выходные)?\n\n'+
       'Это включает импорт новых строк партнёров, синхронизацию, создание и обновление встреч '+
       '(возможны уведомления участникам), конвертацию и ПРИВАТНУЮ загрузку MP4.\n'+
       'Публичный доступ Яндекса будет отключён; удаление записей не включается.\n'+
