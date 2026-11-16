@@ -641,3 +641,13 @@ test('unattended sync never writes previously missing partner meeting URLs',()=>
   assert.equal(manual.applied,1);
   assert.equal(f.partner.rows[1][4],'https://meet.example/42');
 });
+
+test('approval notes are not reported as ready links in unlinked check or import',()=>{
+  const f=fixture();
+  f.main.rows[1][4]='преподаватель не прошел согласование у РТК ИТ';
+  const check=f.c.mtsPartnerCheckUnlinked_();
+  assert.equal(check.ready.length,0,'placeholder is not a ready meeting');
+  assert.equal(check.present.length,1);
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.ok(!plan.warnings.some(x=>x.includes('Некорректная HTTPS-ссылка')));
+});
