@@ -194,6 +194,33 @@ function mtsRecViewLink_(url) {
       /\/api-storage\/download\//i.test(value))return '';
   return value;
 }
+/**
+ * A permanent MTS meeting has one shared record-new landing page, so a
+ * /record-new/... URL may play the latest recording instead of THIS record.
+ * Only after a fresh /records response has identified the numeric record ID
+ * (and, when present, the session) can we add /record-file/{record ID}.
+ * Never invent record-new IDs, accept a conflicting file suffix or publish.
+ */
+function mtsRecSpecificViewerUrl_(record){
+  const r=record&&typeof record==='object'?record:{},
+    nested=r.record&&typeof r.record==='object'?r.record:{};
+  const id=String(r.id!=null?r.id:nested.id!=null?nested.id:'').trim();
+  const raw=mtsRecViewLink_(r.link||nested.link);
+  if(!raw)return '';
+  // Legacy Webinar links have other formats. Do not rewrite an unfamiliar
+  // host or path: the MTS-specific per-record rule is only for my.mts-link.ru.
+  if(!/^https:\/\/my\.mts-link\.ru\//i.test(raw))return raw;
+  if(!/^\d+$/.test(id))return '';
+  const parsed=/^https:\/\/my\.mts-link\.ru\/(?:j\/)?(\d+)\/(\d+)\/record-new\/(\d+)(?:\/record-file\/(\d+))?\/?$/i.exec(raw);
+  if(!parsed)return '';
+  const session=r.eventSession&&r.eventSession.id!=null?String(r.eventSession.id):
+    nested.eventSession&&nested.eventSession.id!=null?
+      String(nested.eventSession.id):'';
+  if(session&&session!==parsed[2])return '';
+  if(parsed[4]&&parsed[4]!==id)return '';
+  return 'https://my.mts-link.ru/'+parsed[1]+'/'+parsed[2]+
+    '/record-new/'+parsed[3]+'/record-file/'+id;
+}
 /** Source metadata is the original online recording, NOT the converted MP4. */
 /** A viewer URL must never be assigned to two different online record IDs. */
 function mtsRecViewerUrlCollision_(sh,recordId,url){
@@ -218,7 +245,7 @@ function mtsRecSourceFields_(record) {
   return {
     'Размер исходной записи, байт': Number.isFinite(size) && size > 0 ? Math.round(size) : '',
     'Длительность записи, с': Number.isFinite(duration) && duration > 0 ? duration : '',
-    'МТС: просмотр записи': mtsRecViewLink_(file.link || nested.link)
+    'МТС: просмотр записи': mtsRecSpecificViewerUrl_(file)
   };
 }
 function mtsRecDurationText_(seconds) {

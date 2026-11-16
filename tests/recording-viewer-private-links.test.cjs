@@ -61,7 +61,7 @@ function fixture(){
       if(id==='2132598915')return [{id:2132598915,
         eventSession:{id:26589061196},link:'https://events.webinar.ru/example/55/record-new/2132598915'}];
       if(id==='2134732151')return [{id:2134732151,
-        eventSession:{id:26723704740},link:'https://my.mts-link.ru/example/55/record-new/2134732151'}];
+        eventSession:{id:26723704740},link:'https://my.mts-link.ru/j/185585765/26723704740/record-new/26519018423'}];
       throw Error('Unexpected API '+uri);
     },
     mtsRoomsItems_:data=>data,
@@ -109,7 +109,8 @@ test('refresh obtains exact record by id and session, does not enable record sha
   f.ctx.mtsRecRefreshViewerLinksSelected();
   const c=f.ctx.mtsRecColumns_(f.sh),field=c['мтс: просмотр записи']-1;
   assert.match(f.sh.rows[1][field],/record-new\/2132598915$/);
-  assert.match(f.sh.rows[2][field],/record-new\/2134732151$/);
+  assert.equal(f.sh.rows[2][field],
+    'https://my.mts-link.ru/185585765/26723704740/record-new/26519018423/record-file/2134732151');
   const recordReads=f.calls.filter(([,uri])=>uri.startsWith('records?'));
   assert.equal(recordReads.length,2);
   for(const [method,uri] of recordReads){
@@ -154,4 +155,26 @@ test('missing-only reconciliation is blocked from reintroducing an existing dupl
   const c=f.ctx.mtsRecContext_(f.sh,3);
   assert.throws(()=>c.set('МТС: просмотр записи',firstLink),/Одинаковая ссылка/);
   assert.equal(c.get('МТС: просмотр записи'),'');
+});
+
+test('permanent meeting viewer URL links to the precise record ID, not the common landing page',()=>{
+  const f=fixture(),link=f.ctx.mtsRecSpecificViewerUrl_({
+    id:2172890851,eventSession:{id:26984390372},
+    link:'https://my.mts-link.ru/j/185585765/26984390372/record-new/26519018423'
+  });
+  assert.equal(link,
+    'https://my.mts-link.ru/185585765/26984390372/record-new/26519018423/record-file/2172890851');
+  const other=f.ctx.mtsRecSpecificViewerUrl_({
+    id:2172890852,eventSession:{id:26984390372},
+    link:'https://my.mts-link.ru/j/185585765/26984390372/record-new/26519018423'
+  });
+  assert.notEqual(link,other,'same permanent meeting must not get same file URL');
+  assert.equal(f.ctx.mtsRecSpecificViewerUrl_({
+    id:2172890851,eventSession:{id:100},
+    link:'https://my.mts-link.ru/j/185585765/26984390372/record-new/26519018423'
+  }),'','foreign session is invalid');
+  assert.equal(f.ctx.mtsRecSpecificViewerUrl_({
+    id:2172890851,eventSession:{id:26984390372},
+    link:link.replace('/record-file/2172890851','/record-file/999999999')
+  }),'','file ID mismatch is rejected');
 });
