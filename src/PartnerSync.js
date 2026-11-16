@@ -816,7 +816,8 @@ function mtsPartnerPlan_(opts){
           warnings.push(ref.partnerName+', строка '+p.row+': поле «'+field+'» пусто; сохранено старое значение.');
       }
       const masterLink=mtsPartnerGet_(m,mh,'ссылка');
-      if(masterLink&&!link&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
+      if(masterLink&&!link&&opts.deliverMissingLinks===true&&
+         mtsPartnerVerifiedMasterLink_(m,main,mh)){
         ops.push({side:'partner',field:'ссылка',value:masterLink});
       }else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link){
         // MTS Link URLs may change host/organiser alias after ownership
@@ -902,12 +903,12 @@ function mtsPartnerShow_(r){return [
   r.next==null?'Конец диапазона':'Продолжение с позиции '+r.next,
   r.conflicts.slice(0,12).join('\n'),(r.warnings||[]).slice(0,12).join('\n')
 ].filter(Boolean).join('\n');}
-function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
-function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected'});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
 function mtsPartnersApplyAll(){
-  const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all'});
+  const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
   if(pre.conflicts.length){ui.alert(mtsPartnerShow_(pre));return;}
   if(ui.alert('Синхронизация','Применить изменения порции? '+pre.planned+' объектов.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const result=mtsPartnerRun_({dryRun:false,scope:'all'});
+  const result=mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
   Logger.log(JSON.stringify(result));ui.alert(mtsPartnerShow_(result));
 }
