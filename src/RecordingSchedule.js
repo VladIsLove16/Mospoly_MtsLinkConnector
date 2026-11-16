@@ -151,8 +151,8 @@ function mtsRecordingSchedulePending_(allowed){
     const at=k=>k?String(r[k-1]||'').trim():'';
     const state=at(status).toLowerCase();
     if(allowed.check&&id&&at(id)&&
-       !['completed','failed','canceled','cancelled'].includes(state))return true;
-    if(allowed.convert&&state==='найдена, не конвертирована'&&
+       !['completed','failed','canceled','cancelled','повтор конвертации'].includes(state))return true;
+    if(allowed.convert&&['найдена, не конвертирована','повтор конвертации'].includes(state)&&
        /^\d+$/.test(at(recordId))&&at(sessionId))
       return true; // other owner's slot may become free
     if(allowed.uploadCheck&&ypath&&at(ypath)&&ystatus&&
