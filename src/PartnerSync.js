@@ -120,10 +120,40 @@ function mtsPartnerExpandMergedValues_(sh,rows,h){
   }
   return filled;
 }
+/** Read the real URL of a Google Sheets hyperlink with a text label.
+ * Never rewrite the source value or silently prefer a rich-text target over
+ * an already explicit HTTPS cell value.
+ */
+function mtsPartnerCellUrl_(cell){
+  const visible=String(cell.getDisplayValue()||'').trim();
+  if(/^https?:\/\//i.test(visible))return visible;
+  if(typeof cell.getRichTextValue==='function'){
+    const rich=cell.getRichTextValue();
+    const target=rich&&typeof rich.getLinkUrl==='function'?rich.getLinkUrl():'';
+    if(target&&/^https:\/\//i.test(target))return target;
+  }
+  return visible;
+}
 function mtsPartnerRows_(sh,h,opts){
   if(sh.getLastRow()<2)return [];
   const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues()
     .map((values,i)=>({sh,row:i+2,values,key:'',link:''}));
+  // A partner may show a human-readable label instead of the real meeting
+  // hyperlink. Use the rich-text target when the visible text is not a URL.
+  const urlCol=h['ссылка'];
+  if(urlCol){
+    const col=sh.getRange(2,urlCol,rows.length,1);
+    if(typeof col.getRichTextValues==='function'){
+      const links=col.getRichTextValues();
+      for(let i=0;i<rows.length;i++){
+        const visible=String(rows[i].values[urlCol-1]||'').trim();
+        if(/^https?:\/\//i.test(visible))continue;
+        const rich=links[i]&&links[i][0],target=rich&&
+          typeof rich.getLinkUrl==='function'?rich.getLinkUrl():'';
+        if(target&&/^https:\/\//i.test(target))rows[i].values[urlCol-1]=target;
+      }
+    }
+  }
   if(opts&&opts.expandMerged){
     const filled=mtsPartnerExpandMergedValues_(sh,rows,h);
     // Do not use this only as a warning: it is a useful import diagnostic.
@@ -834,7 +864,7 @@ function mtsPartnerRun_(opts){
         if(op.field!=='ссылка'||!column)
           throw Error('Неизвестное поле для передачи партнёру.');
         const mainCell=main.getRange(m.row,mh['ссылка']);
-        if(String(mainCell.getDisplayValue()||'').trim()!==op.value||
+        if(mtsPartnerCellUrl_(mainCell)!==op.value||
            !mtsPartnerVerifiedMasterLink_(m,main,mh))
           throw Error('Ссылка или подтверждённые ID основной встречи изменились: строка '+
             m.row+'. Повторите проверку.');
