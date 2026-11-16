@@ -8,7 +8,7 @@ const crypto=require('node:crypto');
 
 const source=fs.readFileSync(path.resolve(__dirname,'../src/BulkOperations.js'),'utf8');
 
-function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=count+1}={}) {
+function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=count+1,activeTab='Дисциплины'}={}) {
   const notes=new Map(), records=[], reports=[], apiCalls=[], properties=new Map();
   let tick=0;
   for(let row=2;row<count+2;row++) {
@@ -33,11 +33,13 @@ function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=cou
     setProperty:(key,value)=>properties.set(key,value),
     deleteProperty:key=>properties.delete(key)
   };
+  properties.set('MTS_MASTER_SHEET','Дисциплины');
+  const active=activeTab==='Дисциплины'?sh:{getName:()=>activeTab};
   const ctx=vm.createContext({
     Date:{now:()=>tick},
     SpreadsheetApp:{
-      getActiveSheet:()=>sh,
-      getActiveSpreadsheet:()=>({getId:()=> 'spreadsheet-1'}),
+      getActiveSheet:()=>active,
+      getActiveSpreadsheet:()=>({getId:()=> 'spreadsheet-1',getSheetByName:n=>n==='Дисциплины'?sh:null}),
       getActiveRangeList:()=>{
         if(noSelection)throw Error('No selection allowed in all mode');
         return {getRanges:()=>[{getRow:()=>2,getLastRow:()=>selectionEnd}]};
@@ -60,6 +62,11 @@ function fixture({count=80,owners=4,apiTime=0,noSelection=false,selectionEnd=cou
         createdByUser:{id:Number(x.ownerId),email:'room@example.org'}
       }));
       throw Error('Unexpected API: '+route);
+    },
+    mtsAutoMaster_:()=>{
+      const name=props.getProperty('MTS_MASTER_SHEET');
+      if(!name)throw Error('MTS_MASTER_SHEET не настроен.');
+      return name==='Дисциплины'?sh:null;
     },
     mtsRecFromDate_:()=> '2026-01-01 00:00:00',
     mtsRecSheet_:()=>({name:'МТС Записи'}),
@@ -91,7 +98,7 @@ test('80 selected rows are all processed, not silently truncated at 50',()=>{
   assert.equal(f.records.length,80);
   assert.equal(f.apiCalls.length,4);
   assert.match(f.reports.at(-1).message,/Обработано встреч всего: 80 из 80/);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
 test('time limit stores progress and the next invocation resumes with remaining owners',()=>{
   const f=fixture({count:80,owners:4,apiTime:100000});
@@ -99,18 +106,18 @@ test('time limit stores progress and the next invocation resumes with remaining 
   assert.equal(f.records.length,40);
   assert.equal(f.apiCalls.length,2);
   assert.match(f.reports.at(-1).message,/40 из 80/);
-  assert.equal(f.properties.size,1);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,1);
   f.ctx.mtsBulkDiscoverSelected();
   assert.equal(f.records.length,80);
   assert.equal(f.apiCalls.length,4);
   assert.match(f.reports.at(-1).message,/80 из 80/);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
   // New full pass must be idempotent: records are not appended twice.
   f.ctx.mtsBulkDiscoverSelected();
   assert.equal(f.records.length,80);
 });
-test('all mode scans the active sheet without consulting selection',()=>{
-  const f=fixture({count:80,owners:4,noSelection:true});
+test('all mode scans configured master, not active tab or selection',()=>{
+  const f=fixture({count:80,owners:4,noSelection:true,activeTab:'МТС Записи'});
   f.ctx.mtsBulkDiscoverAll();
   assert.equal(f.records.length,80);
   assert.equal(f.apiCalls.length,4);
@@ -126,11 +133,11 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   const f=fixture({count:160,owners:4,noSelection:true});
   f.ctx.mtsBulkBindAll();
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,150);
-  assert.equal(f.properties.size,1);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,1);
   assert.match(f.reports.at(-1).message,/150 из 160/);
   f.ctx.mtsBulkBindAll();
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
-  assert.equal(f.properties.size,0);
+  assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
 test('menu groups operations in six task sections and pairs selected/all inside task submenus',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
@@ -152,7 +159,7 @@ test('menu groups operations in six task sections and pairs selected/all inside 
     'Автоматизация,Встречи,Записи,Партнёры,Настройки,Диагностика');
   const targets={
     Bind:'Создание и привязка',Create:'Создание и привязка',
-    Discover:'Поиск и проверка',Convert:'Конвертация',
+    Discover:'Поиск записей',Convert:'Конвертация',
     Check:'Конвертация',Upload:'Архивирование — Яндекс Диск',
     CheckYandex:'Архивирование — Яндекс Диск'
   };
@@ -170,4 +177,32 @@ test('menu groups operations in six task sections and pairs selected/all inside 
     .some(x=>x.callback==='mtsLogged_mtsAccountsRefreshFromMenu'),true);
   assert.equal(menus.get('Автоматизация').items.some(x=>
     x.callback==='mtsLogged_mtsUnifiedSetupFromMenu'),true);
+});
+
+test('selected discovery still requires a meeting source with selected rows',()=>{
+  const f=fixture({activeTab:'МТС Записи'});
+  assert.throws(()=>f.ctx.mtsBulkDiscoverSelected(),/строк|дисциплин|ссылка/i);
+});
+test('menu keeps record data repair separate from searching',()=>{
+  const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
+  const menus=new Map(),createMenu=name=>{
+    const menu={name,items:[],subMenus:[],
+      addItem(title,callback){this.items.push({title,callback});return this;},
+      addSeparator(){return this;},addSubMenu(v){this.subMenus.push(v);return this;},
+      addToUi(){return this;}};
+    menus.set(name,menu);return menu;
+  };
+  const ctx=vm.createContext({SpreadsheetApp:{getUi:()=>({createMenu})}});
+  vm.runInContext(menuSource,ctx);ctx.onOpen();
+  const search=menus.get('Поиск записей').items.map(x=>x.callback);
+  assert.equal(search.length,3);
+  assert.ok(search.includes('mtsLogged_mtsBulkDiscoverAll'));
+  assert.ok(!search.includes('mtsLogged_mtsRecTeacherBackfillFromMenu'));
+  const data=menus.get('Данные и ссылки записей').items.map(x=>x.callback);
+  for(const action of ['mtsLogged_mtsRecTeacherBackfillFromMenu',
+    'mtsLogged_mtsRecViewerAuditFromMenu','mtsLogged_mtsRecViewerApplyFromMenu',
+    'mtsLogged_mtsRecRefreshViewerLinksSelected'])assert.ok(data.includes(action));
+  assert.ok(menus.get('Скачивание и экспорт'));
+  assert.ok(menus.get('Листы и отображение').items
+    .some(x=>x.callback==='mtsLogged_mtsRecLayoutSetupFromMenu'));
 });

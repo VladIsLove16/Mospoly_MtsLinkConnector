@@ -419,7 +419,16 @@ function mtsBulkDiscoverSelected() { return mtsBulkDiscover_('selected'); }
 function mtsBulkDiscoverAll() { return mtsBulkDiscover_('all'); }
 function mtsBulkDiscover_(scope) {
   try {
-    const {sh,map,rows} = mtsBulkSource_(scope);
+    // "All meetings" always means the configured main sheet, never the
+    // currently active tab. Selected mode still honors the active selection.
+    const source=scope==='all'?
+      {sh:mtsAutoMaster_()}:mtsBulkSource_(scope);
+    const sh=source.sh;
+    const map=scope==='all'?mtsRoomsHeaderMap_(sh):source.map;
+    if(scope==='all'&&(!map['дисциплина']||!map['дисциплина'].length||
+       !map['ссылка']||!map['ссылка'].length))
+      throw Error('Основной лист встреч: нужны столбцы «дисциплина» и «ссылка».');
+    const rows=scope==='all'?mtsBulkRows_(sh,'all'):source.rows;
     const candidates = [];
     const errors = [];
     for (const row of rows) {
@@ -460,7 +469,7 @@ function mtsBulkDiscover_(scope) {
           Number.isInteger(saved.done) && saved.done>=0) progress=saved;
     } catch (_) { /* Stale/invalid progress starts from the first owner. */ }
     if (!mtsBulkConfirm_('Поиск записей',
-      (scope==='all'?'Всего строк в листе: ':'Выделено строк: ')+rows.length+
+      (scope==='all'?'Основной лист «'+sh.getName()+'». Всего строк в листе: ':'Выделено строк: ')+rows.length+
       '. Подтверждено встреч: '+candidates.length+
       ' ('+owners.length+' владельцев).\n' +
       (progress.next ? 'Продолжить с владельца '+(progress.next+1)+' из '+owners.length+

@@ -150,9 +150,11 @@ test('declining prompt never calls MTS API',()=>{
   assert.equal(f.posted,0);
 });
 
-test('menu exposes only an explicit one-record retry, not automatic retry',()=>{
+test('menu exposes individual and one-click bulk retry, never unattended retries',()=>{
   const menu=fs.readFileSync(path.join(__dirname,'../src/Menu.js'),'utf8');
   assert.match(menu,/Повторить canceled — выбранная запись/);
+  assert.match(menu,/Повторить все canceled — весь лист/);
+  assert.match(menu,/Остановить очередь повторов canceled/);
   assert.match(menu,/function mtsLogged_mtsRecRetryCanceledSelected/);
   const automation=fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'),'utf8');
   assert.match(automation,/\['completed','failed','canceled','cancelled'\]/);

@@ -32,6 +32,8 @@ function fixture(){
   mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
   mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
   mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
+  mtsRecRetryCanceledAll:()=>{calls.push(['canceled-all']);return {complete:false};},
+  mtsRecRetryCanceledAllStop:()=>{calls.push(['canceled-stop']);},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
@@ -42,10 +44,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 73 commands are routed through declared static journal wrappers',()=>{
+test('all 75 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,73);
+ assert.equal(f.items.length,75);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -193,4 +195,18 @@ test('schedule settings dialog is under settings, does not audit mere opening',(
  f.ctx.mtsLogged_mtsRecordingScheduleSettingsFromMenu();
  assert.deepEqual(f.calls,[['schedule-dialog']]);
  assert.equal(f.audits.length,0,'the actual change is audited by the save handler');
+});
+
+test('all canceled retry has separate audited start and stop commands in conversion',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const start=f.items.find(x=>x.handler==='mtsLogged_mtsRecRetryCanceledAll');
+ const stop=f.items.find(x=>x.handler==='mtsLogged_mtsRecRetryCanceledAllStop');
+ assert.ok(start);assert.ok(stop);
+ assert.match(start.label,/все canceled/);
+ assert.match(stop.label,/Остановить очередь/);
+ assert.equal(f.ctx.mtsLogged_mtsRecRetryCanceledAll().complete,false);
+ f.ctx.mtsLogged_mtsRecRetryCanceledAllStop();
+ assert.deepEqual(f.calls,[['canceled-all'],['canceled-stop']]);
+ assert.equal(f.audits.length,4);
+ assert.ok(f.audits.every(x=>x[5]==='Конвертация'));
 });

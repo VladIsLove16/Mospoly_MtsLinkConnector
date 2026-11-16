@@ -123,6 +123,23 @@ function mtsRecRetryCanceledSelected(){
       if(c.get('ID записи')!==recordId||c.get('ID конвертации')!==oldId)
         throw Error('Строка изменилась после подтверждения; повтор отменён.');
       const checked=mtsRecRetryCheckCanceled_(c);
+      const result=mtsRecRetrySubmit_(c,checked);
+      if(result.adopted){
+        ui.alert('МТС подтвердил уже выполняющуюся конвертацию '+result.newId+
+          '. Новый запрос не отправлялся.');
+      }else{
+        ui.alert('Новая конвертация запущена.\nСтарая: '+checked.oldId+
+          '\nНовая: '+result.newId+'\nДальше её подхватит обычный опрос.');
+      }
+    }finally{lock.releaseLock();}
+  }catch(e){mtsRoomsError_(e);}
+}
+
+/**
+ * Shared write-ahead submit with idempotency protections.
+ * Caller holds Script Lock, and must have verified the current canceled row.
+ */
+function mtsRecRetrySubmit_(c,checked){
       // Persist an ambiguous-send marker BEFORE POST, same as the normal flow.
       c.set('Комментарий','Повтор canceled: предыдущая конвертация '+checked.oldId+
         '. Новый запрос готовится; при отсутствии ID проверьте МТС вручную.');
@@ -149,9 +166,7 @@ function mtsRecRetryCanceledSelected(){
           c.set('Статус конвертации','Конвертация уже выполняется');
           c.set('Комментарий','МТС подтвердил существующую конвертацию '+cv[1]+
             '; прежняя canceled: '+checked.oldId);
-          ui.alert('МТС подтвердил уже выполняющуюся конвертацию '+cv[1]+
-            '. Новый запрос не подтверждён.');
-          return;
+          return {adopted:true,newId:cv[1],oldId:checked.oldId};
         }
         c.set('Статус конвертации','Ошибка запуска — проверить вручную');
         c.set('Комментарий','Предыдущая canceled: '+checked.oldId+
@@ -172,8 +187,5 @@ function mtsRecRetryCanceledSelected(){
       if(typeof mtsRecordingAuditEvent_==='function')
         mtsRecordingAuditEvent_('Повтор canceled',c,'запущено',
           'Старая конвертация '+checked.oldId+', новая '+result.id);
-      ui.alert('Новая конвертация запущена.\nСтарая: '+checked.oldId+
-        '\nНовая: '+result.id+'\nДальше её подхватит обычный опрос.');
-    }finally{lock.releaseLock();}
-  }catch(e){mtsRoomsError_(e);}
+      return {started:true,newId:String(result.id),oldId:checked.oldId};
 }
