@@ -77,6 +77,7 @@ test('read-only preview identifies missing ADMIN without any API mutations',()=>
 test('bulk audit reports exact missing email; details and participants state stay separate',()=>{
  const props=new Map(),calls=[],saves=[];
  const persisted={title:'Старое название',description:'Старое описание',
+   sessionId:'100',eventId:'200',link:'https://mts.example.test/123',
    teacherEmails:['old.teacher@example.org'],managerEmails:[]};
  const sh={getName:()=> 'Дисциплины',getLastRow:()=>2,
    getRange:(_row)=>({})};
