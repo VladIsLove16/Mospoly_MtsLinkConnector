@@ -86,7 +86,9 @@ function mtsMeetingBulk_(opts){
         const meaningful=planned.updateDetails||planned.addAdmins.length||
           planned.promoteAdmins.length||planned.removeFormerTeachers.length;
         if(meaningful)report.changed++;else report.skipped++;
-        report.details.push({row,title:d.title,changes:planned,warnings:planned.warnings});
+        report.details.push({row,title:d.title,changes:planned,
+          teachers:d.teacherEmails.slice(),managers:d.managerEmails.slice(),
+          warnings:planned.warnings});
       }catch(e){report.errors.push('Строка '+row+': '+String(e.message||e).slice(0,350));}
     }
     if(all){
@@ -110,10 +112,13 @@ function mtsMeetingReport_(r){
   const detail=changes.slice(0,12).map(x=>{
     const p=x.changes,actions=[];
     if(p.updateDetails)actions.push('Название/описание отличаются');
+    const roleName=email=>
+      (x.teachers||[]).includes(email)?'преподаватель '+email:
+      (x.managers||[]).includes(email)?'менеджер '+email:email;
     if(p.addAdmins&&p.addAdmins.length)
-      actions.push('Не хватает ADMIN: '+p.addAdmins.join(', '));
+      actions.push('Отсутствуют в МТС: '+p.addAdmins.map(roleName).join(', '));
     if(p.promoteAdmins&&p.promoteAdmins.length)
-      actions.push('Повысить до ADMIN: '+p.promoteAdmins.join(', '));
+      actions.push('Повысить до ADMIN: '+p.promoteAdmins.map(roleName).join(', '));
     if(p.removeFormerTeachers&&p.removeFormerTeachers.length)
       actions.push('Убрать прежних преподавателей: '+p.removeFormerTeachers.join(', '));
     if(x.warnings&&x.warnings.length)actions.push('Внимание: '+x.warnings.join('; '));
