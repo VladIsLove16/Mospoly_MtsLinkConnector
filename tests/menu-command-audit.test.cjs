@@ -22,6 +22,8 @@ function fixture(){
   })},
   mtsBulkCreateSelected:()=>{calls.push(['create']);return 'created';},
   mtsTransferOwnerSelected:()=>{calls.push(['transfer']);return undefined;},
+  mtsTransferRetryLinkHistorySelected:()=>{calls.push(['retry-link:selected']);return {scope:'selected'};},
+  mtsTransferRetryLinkHistoryAll:()=>{calls.push(['retry-link:all']);return {scope:'all'};},
   mtsAccountsRefreshFromMenu:()=>{calls.push(['accounts']);return {updated:3};},
   mtsCycleOpenJournal:()=>{calls.push(['journal']);},
   mtsVersionFromMenu:()=>{calls.push(['version']);},
@@ -53,10 +55,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 82 commands are routed through declared static journal wrappers',()=>{
+test('all 83 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,82);
+ assert.equal(f.items.length,83);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -260,4 +262,30 @@ test('meeting menu separates read-only audit, participants, metadata and automat
  assert.equal(f.audits.length,4);
  f.ctx.mtsLogged_mtsMeetingAutoStatusFromMenu();
  assert.equal(f.audits.length,4,'status view should remain read-only and quiet');
+});
+
+
+test('every row-based Meetings command offers Selected and All in the same submenu',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const entries=f.items.filter(x=>[
+   /^Создать —/,/^Привязать существующие —/,/^Сверить встречи —/,
+   /^Обновить преподавателей\/менеджеров —/,
+   /^Добавить одного администратора —/,
+   /^Изменить название\/описание —/,
+   /^Перенести встречи аккаунтов «Нет» —/,
+   /^Восстановить владельцев —/,
+   /^Повторить обновление ссылок партнёров —/,/^Удалить —/
+ ].some(re=>re.test(x.label)));
+ assert.equal(entries.length,20,'ten actions must expose both scopes');
+ const scope=entries.map(x=>x.label.endsWith('— весь лист')?'all':
+   /— выделенные(?: встречи)?$/.test(x.label)?'selected':'missing');
+ assert.equal(scope.filter(x=>x==='selected').length,10);
+ assert.equal(scope.filter(x=>x==='all').length,10);
+ assert.equal(scope.includes('missing'),false);
+ const selected=f.ctx.mtsLogged_mtsTransferRetryLinkHistorySelected();
+ const all=f.ctx.mtsLogged_mtsTransferRetryLinkHistoryAll();
+ assert.equal(selected.scope,'selected');
+ assert.equal(all.scope,'all');
+ assert.deepEqual(f.calls.map(x=>x[0]),['retry-link:selected','retry-link:all']);
+ assert.equal(f.audits.length,4);
 });

@@ -83,18 +83,36 @@ function mtsTransferLinkHistoryFinish_(entry,status,message){
 /** Retry only partner link writes left incomplete after an owner move.
  * Never sends another MTS /move request and never changes a link by row guess.
  */
-function mtsTransferRetryLinkHistory(){
+function mtsTransferRetryLinkHistoryScope_(scope){
+  if(!['selected','all'].includes(scope))
+    throw Error('Неверная область повтора передачи ссылок партнёрам.');
   const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
+  // Selection always refers to rows of the authoritative meeting sheet, not
+  // history rows, so a selected retry cannot affect unrelated meetings.
+  const master=mtsMeetingMaster_();
+  let selected=null;
+  if(scope==='selected'){
+    const active=SpreadsheetApp.getActiveSheet();
+    if(!active||active.getSheetId()!==master.getSheetId())
+      throw Error('Для выделенных встреч откройте основной лист дисциплин.');
+    selected=new Set(mtsBulkRows_(master,'selected'));
+    if(!selected.size){ui.alert('Не выделено ни одной встречи.');return;}
+  }
   const history=book.getSheetByName(MTS_LINK_HISTORY.sheet);
   if(!history||history.getLastRow()<2){ui.alert('Нет незавершённых замен ссылок.');return;}
   mtsTransferLinkHistorySheet_();
-  const master=mtsMeetingMaster_(),map=mtsRoomsHeaderMap_(master);
+  const map=mtsRoomsHeaderMap_(master);
+  if(!map['ссылка']||map['ссылка'].length!==1)
+    throw Error('Для повторной передачи ссылок нужен один столбец «ссылка».');
   const pending=history.getRange(2,1,history.getLastRow()-1,MTS_LINK_HISTORY.headers.length)
     .getDisplayValues().map((v,i)=>({values:v,historyRow:i+2}))
-    .filter(x=>x.values[9]==='Требуется исправление').slice(0,10);
-  if(!pending.length){ui.alert('Нет незавершённых замен ссылок.');return;}
+    .filter(x=>x.values[9]==='Требуется исправление'&&
+      (scope==='all'||selected.has(Number(x.values[1])))).slice(0,10);
+  if(!pending.length){ui.alert('Нет незавершённых замен ссылок для '+
+    (scope==='all'?'всего листа.':'выделенных встреч.'));return;}
   if(ui.alert('Повторить передачу ссылок партнёрам',
-    'Повторить до '+pending.length+' неудачных обновлений ссылок из истории? '+
+    'Повторить до '+pending.length+' неудачных обновлений ссылок из истории '+
+    (scope==='all'?'по всему листу':'только для выделенных встреч')+'? '+
     'Встречи МТС НЕ переносятся; ссылки в основном листе не меняются.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   let updated=0;const errors=[];
@@ -131,6 +149,17 @@ function mtsTransferRetryLinkHistory(){
   }finally{lock.releaseLock();}
   ui.alert('Подтверждено обновлений: '+updated+'\nОшибок: '+errors.length+'\n'+
     errors.slice(0,8).join('\n'));
+  return {scope,attempted:pending.length,updated,errors};
+}
+function mtsTransferRetryLinkHistorySelected(){
+  return mtsTransferRetryLinkHistoryScope_('selected');
+}
+function mtsTransferRetryLinkHistoryAll(){
+  return mtsTransferRetryLinkHistoryScope_('all');
+}
+/** Keep the previous direct handler as a whole-sheet compatibility alias. */
+function mtsTransferRetryLinkHistory(){
+  return mtsTransferRetryLinkHistoryAll();
 }
 /** Persist actual API owner and link, then update the partner by the OLD URL. */
 function mtsTransferCommit_(sh,map,item,newLink){

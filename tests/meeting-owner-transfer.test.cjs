@@ -16,7 +16,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
   staleBinding=false,missingSource=false,multipleSessions=false,
   otherDisabledCount=0,sourceFlag='Нет',unconfirmedSource=false,
   staleLocalOwner=false,partnerWriteFails=false,partnerWriteFailRow=0,
-  apiFailureEvent=0,legacyHistory=false,badStateRow=0}={}){
+  apiFailureEvent=0,legacyHistory=false,badStateRow=0,selectedRows=null}={}){
   const accounts=[
     {id:1,email:personal,nickname:'Личный'},
     {id:2,email:legacy,nickname:'Старая комната'},
@@ -109,7 +109,7 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
     MTS_ROOMS:{standardLimit:10,firstRoom:270,lastRoom:350},
     mtsMeetingMaster_:()=>sheet,
     mtsRoomsHeaderMap_:()=>({'ссылка':[2],'аккаунт':[3]}),
-    mtsBulkRows_:()=>Array.from({length:count},(_,i)=>i+2),
+    mtsBulkRows_:()=>selectedRows||Array.from({length:count},(_,i)=>i+2),
     mtsRoomsCell_:(s,r,c)=>s.getRange(r,c).getDisplayValue(),
     mtsRoomsReadState_:cell=>cell.getState(),
     mtsRoomsSaveState_:(cell,s)=>cell.setState(s),
@@ -485,4 +485,44 @@ test('partner link delivery failure remains repairable in history and has a sing
   assert.equal(f.audit.length,1,'no duplicate logging from nested transfer layers');
   assert.equal(f.audit[0][3],'ошибка');
   assert.match(f.audit[0][4],/Нет прав записи в Excel/);
+});
+
+
+test('partner-link history retry supports selected master rows independently from all',()=>{
+  const f=fixture({count:3,brokenLink:true,partnerWriteFails:true,
+    selectedRows:[3]});
+  const plan=f.ctx.mtsTransferOwnerPlan_({scope:'all'});
+  const original=f.ctx.mtsTransferOwnerApply_(plan);
+  assert.equal(original.attempted,3);
+  assert.equal(f.historyRows.length,4);
+  assert.ok(f.historyRows.slice(1).every(r=>r[9]==='Требуется исправление'));
+  const before=f.calls.filter(x=>x.type==='api').length;
+  f.partnerWriter.fails=false;
+  const one=f.ctx.mtsTransferRetryLinkHistorySelected();
+  assert.equal(one.scope,'selected');
+  assert.equal(one.attempted,1);
+  assert.equal(one.updated,1);
+  assert.equal(f.historyRows[1][9],'Требуется исправление');
+  assert.equal(f.historyRows[2][9],'Готово');
+  assert.equal(f.historyRows[3][9],'Требуется исправление');
+  assert.equal(f.calls.filter(x=>x.type==='api').length,before);
+  const all=f.ctx.mtsTransferRetryLinkHistoryAll();
+  assert.equal(all.scope,'all');
+  assert.equal(all.attempted,2);
+  assert.equal(all.updated,2);
+  assert.ok(f.historyRows.slice(1).every(r=>r[9]==='Готово'));
+  assert.equal(f.calls.filter(x=>x.type==='api').length,before,
+    'neither retry may call MTS move again');
+});
+
+test('selected history retry rejects selection on a different sheet',()=>{
+  const f=fixture({count:1,brokenLink:true,partnerWriteFails:true,
+    selectedRows:[2]});
+  f.ctx.mtsTransferOwnerApply_(f.ctx.mtsTransferOwnerPlan_({scope:'all'}));
+  assert.equal(f.historyRows[1][9],'Требуется исправление');
+  f.ctx.SpreadsheetApp.getActiveSheet=()=>({getSheetId:()=>99});
+  f.partnerWriter.fails=false;
+  assert.throws(()=>f.ctx.mtsTransferRetryLinkHistorySelected(),/основной лист/);
+  assert.equal(f.historyRows[1][9],'Требуется исправление');
+  assert.equal(f.calls.filter(x=>x.type==='partner').length,1);
 });
