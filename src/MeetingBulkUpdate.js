@@ -18,6 +18,10 @@ function mtsMeetingMaster_(){
 function mtsMeetingBulk_(opts){
   opts=opts||{};
   const dryRun=opts.dryRun!==false;
+  const task=opts.task||(dryRun?'audit':'details');
+  if(!['audit','details','participants'].includes(task)||
+     (task==='audit'&&!dryRun))
+    throw Error('Неверный режим изменения встреч: '+task+'.');
   const all=opts.scope==='all';
   const sh=mtsMeetingMaster_();
   if(sh.getName()==='МТС Записи'||sh.getName()==='МТС Партнёры')throw Error('Открой лист дисциплин.');
@@ -26,11 +30,15 @@ function mtsMeetingBulk_(opts){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
   const prop=PropertiesService.getScriptProperties();
-  const key=dryRun?'MTS_UPDATE_PREVIEW_ROW':'MTS_UPDATE_APPLY_ROW';
+  // Independent cursors: a metadata update cannot consume the participant
+  // cursor or the read-only preview position (including legacy V1 cursors).
+  const key='MTS_MEETING_'+task.toUpperCase()+
+    (dryRun?'_PREVIEW_ROW':'_APPLY_ROW');
   const start=all?Math.max(2,Number(prop.getProperty(key)||2)):-1;
   const rows=all?Array.from({length:Math.max(0,sh.getLastRow()-start+1)},(_,i)=>start+i):mtsBulkRows_(sh);
   const limit=Math.min(Math.max(1,Number(opts.limit||MTS_UPD.limit)),50);
-  const report={dryRun,scope:all?'all':'selected',scanned:0,changed:0,skipped:0,details:[],errors:[],nextRow:null};
+  const report={dryRun,task,scope:all?'all':'selected',
+    scanned:0,changed:0,skipped:0,details:[],errors:[],nextRow:null};
   const begun=Date.now();
   try{
     for(const row of rows){
@@ -46,10 +54,13 @@ function mtsMeetingBulk_(opts){
           report.errors.push('Строка '+row+': нет подтверждённого ID или ссылка не совпадает с сохранённой.');
           continue;
         }
-        if(!d.teacherEmails.length){
+        const hasTeacherEmail=d.teacherEmails.length>0;
+        if(task==='participants'&&!hasTeacherEmail){
           report.errors.push('Строка '+row+': отсутствует email преподавателя. Участников не меняли.');
           continue;
         }
+        const doDetails=task!=='participants';
+        const doParticipants=task!=='details'&&hasTeacherEmail;
         const managed=Array.isArray(state.teacherEmails)?state.teacherEmails:null;
         // Keep unknown legacy teachers; old teachers are removed only when this program tracked them.
         const staleTeachers=managed?managed.filter(e=>!d.teacherEmails.includes(e)):[];
@@ -57,12 +68,18 @@ function mtsMeetingBulk_(opts){
         const planned=mtsUpdateMeeting({
           eventId:state.eventId,sessionId:state.sessionId,title:d.title,description:d.description,
           teachers:d.teacherEmails,managers:d.managerEmails,previousTeachers:staleTeachers,
-          removeFormerTeachers:!!managed,sendInvitation:true,dryRun
+          removeFormerTeachers:!!managed,sendInvitation:true,dryRun,
+          changeDetails:doDetails,changeParticipants:doParticipants
         });
-        if(legacyWarning)planned.warnings.push(legacyWarning);
+        if(task!=='details'&&legacyWarning)planned.warnings.push(legacyWarning);
+        if(task==='audit'&&!hasTeacherEmail)
+          planned.warnings.push('Нет email преподавателя: участники не сверены.');
         if(!dryRun){
-          state.title=d.title;state.description=d.description;
-          state.teacherEmails=d.teacherEmails.slice();state.managerEmails=d.managerEmails.slice();
+          if(doDetails){state.title=d.title;state.description=d.description;}
+          if(doParticipants){
+            state.teacherEmails=d.teacherEmails.slice();
+            state.managerEmails=d.managerEmails.slice();
+          }
           state.lastReconciledAt=new Date().toISOString();
           mtsRoomsSaveState_(cell,state);
         }
@@ -79,32 +96,78 @@ function mtsMeetingBulk_(opts){
   }finally{lock.releaseLock();}
   return report;
 }
-function mtsMeetingReport_(r){return [
-  'Режим: '+(r.dryRun?'проверка':'применение'),
-  'Область: '+r.scope,
-  'Проверено: '+r.scanned,'Изменения: '+r.changed,'Пропущено: '+r.skipped,
-  'Ошибок: '+r.errors.length,
-  r.nextRow?'Следующий запуск продолжит со строки '+r.nextRow:'Диапазон завершён',
-  r.errors.slice(0,15).join('\n'),
-  'Детали — в журнале Apps Script.'
-].filter(Boolean).join('\n');}
+/**
+ * Human-readable read-only diff. Full details are also logged as structured
+ * JSON; no user should have to infer missing teachers from aggregate counts.
+ */
+function mtsMeetingReport_(r){
+  const changes=(r.details||[]).filter(x=>x.changes&&(
+    x.changes.updateDetails||
+    (x.changes.addAdmins||[]).length||
+    (x.changes.promoteAdmins||[]).length||
+    (x.changes.removeFormerTeachers||[]).length||
+    (x.warnings||[]).length));
+  const detail=changes.slice(0,12).map(x=>{
+    const p=x.changes,actions=[];
+    if(p.updateDetails)actions.push('Название/описание отличаются');
+    if(p.addAdmins&&p.addAdmins.length)
+      actions.push('Не хватает ADMIN: '+p.addAdmins.join(', '));
+    if(p.promoteAdmins&&p.promoteAdmins.length)
+      actions.push('Повысить до ADMIN: '+p.promoteAdmins.join(', '));
+    if(p.removeFormerTeachers&&p.removeFormerTeachers.length)
+      actions.push('Убрать прежних преподавателей: '+p.removeFormerTeachers.join(', '));
+    if(x.warnings&&x.warnings.length)actions.push('Внимание: '+x.warnings.join('; '));
+    return 'Строка '+x.row+' ('+String(x.title||'').slice(0,60)+'): '+
+      actions.join('; ');
+  });
+  const lines=[
+    'Режим: '+(r.dryRun?'СВЕРКА, БЕЗ ИЗМЕНЕНИЙ':
+      r.task==='details'?'Обновление названий и описаний':
+      'Изменение участников и ролей'),
+    'Область: '+(r.scope==='all'?'весь лист':'выделенные'),
+    'Проверено: '+r.scanned+'; различий/изменений: '+r.changed+
+      '; без изменений: '+r.skipped+'; ошибок: '+r.errors.length,
+    r.nextRow?'Продолжить со строки '+r.nextRow:'Диапазон завершён',
+    detail.length?'Различия по встречам:\n'+detail.join('\n'):'Различий не найдено.',
+    changes.length>detail.length?
+      'Ещё '+(changes.length-detail.length)+' строк — в журнале Apps Script.':'',
+    (r.errors||[]).slice(0,8).join('\n')
+  ].filter(Boolean);
+  const result=lines.join('\n');
+  return result.length<=3500?result:result.slice(0,3450)+'\n(Сообщение сокращено. Детали в журнале Apps Script.)';
+}
+function mtsMeetingRunFromMenu_(task,scope){
+  const ui=SpreadsheetApp.getUi();
+  const noun=task==='details'?'названий и описаний':'преподавателей, менеджеров и ролей';
+  const risk=task==='participants'?
+    '\nНовые участники будут приглашены/повышены до ADMIN. '+
+    'Известные системе прежние преподаватели могут быть удалены '+
+    'после подтверждения нового состава. Названия/описания не изменятся.':
+    '\nУчастники и права доступа НЕ меняются.';
+  if(ui.alert('Изменение '+noun,
+    'Применить изменения '+noun+(scope==='all'?' для всего листа':' для выделенных встреч')+
+    '?'+risk+'\nОбработка ограничена порциями; для всего листа '+
+    'повторные запуски продолжат со следующей строки.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const result=mtsMeetingBulk_({dryRun:false,scope,task});
+  Logger.log(JSON.stringify(result));
+  ui.alert(mtsMeetingReport_(result));
+  return result;
+}
 function mtsMeetingsPreviewSelected(){
-  const r=mtsMeetingBulk_({dryRun:true,scope:'selected'});
+  const r=mtsMeetingBulk_({dryRun:true,scope:'selected',task:'audit'});
   Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsMeetingReport_(r));
+  return r;
 }
 function mtsMeetingsPreviewAll(){
-  const r=mtsMeetingBulk_({dryRun:true,scope:'all'});
+  const r=mtsMeetingBulk_({dryRun:true,scope:'all',task:'audit'});
   Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsMeetingReport_(r));
+  return r;
 }
-function mtsMeetingsApplySelected(){
-  const ui=SpreadsheetApp.getUi();
-  if(ui.alert('Изменение встреч','Редактировать выбранные встречи, пригласить новых администраторов и удалить только отслеживаемых прежних преподавателей?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const r=mtsMeetingBulk_({dryRun:false,scope:'selected'});
-  Logger.log(JSON.stringify(r));ui.alert(mtsMeetingReport_(r));
-}
-function mtsMeetingsApplyAll(){
-  const ui=SpreadsheetApp.getUi();
-  if(ui.alert('Массовое изменение встреч','Выполнить одну порцию обновлений (до '+MTS_UPD.limit+' строк)? Повторные запуски продолжат с последней строки.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const r=mtsMeetingBulk_({dryRun:false,scope:'all'});
-  Logger.log(JSON.stringify(r));ui.alert(mtsMeetingReport_(r));
-}
+function mtsMeetingsDetailsSelected(){return mtsMeetingRunFromMenu_('details','selected');}
+function mtsMeetingsDetailsAll(){return mtsMeetingRunFromMenu_('details','all');}
+function mtsMeetingsParticipantsSelected(){return mtsMeetingRunFromMenu_('participants','selected');}
+function mtsMeetingsParticipantsAll(){return mtsMeetingRunFromMenu_('participants','all');}
+/** Compatibility aliases: old mixed-action handlers now change ONLY metadata. */
+function mtsMeetingsApplySelected(){return mtsMeetingsDetailsSelected();}
+function mtsMeetingsApplyAll(){return mtsMeetingsDetailsAll();}
