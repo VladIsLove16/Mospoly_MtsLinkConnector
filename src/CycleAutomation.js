@@ -217,7 +217,7 @@ function mtsCyclePreflight_(){
   return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),
     partners:preview?preview.total:pendingImport.candidates.length,accounts:accounts.length};
 }
-function mtsCycleStage_(stage,deadline,mode){
+function mtsCycleStage_(stage,deadline,mode,cycleState){
   if(stage==='partners'){
     if(PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true'){
       const plan=mtsPartnerImportPlan_();
@@ -247,10 +247,37 @@ function mtsCycleStage_(stage,deadline,mode){
       ', пропущено из-за неполных/неоднозначных данных: '+warnings.length};
   }
   if(stage==='update'){
-    const report=mtsMeetingBulk_({scope:'all',dryRun:false,limit:8});
-    if(report.errors&&report.errors.length)throw Error(report.errors.slice(0,5).join('; '));
-    return {complete:!report.nextRow,detail:'Сверено: '+report.scanned+
-      ', изменено: '+report.changed+', далее: '+(report.nextRow||'конец')};
+    // Legacy MTS_AUTO_UPDATE_MEETINGS does NOT permit role or metadata
+    // changes. Only these two independently confirmed flags can do that.
+    const props=PropertiesService.getScriptProperties();
+    const enabled={
+      details:props.getProperty('MTS_AUTO_MEETING_DETAILS')==='true',
+      participants:props.getProperty('MTS_AUTO_MEETING_PARTICIPANTS')==='true'
+    };
+    if(!enabled.details&&!enabled.participants)
+      return {complete:true,detail:'Обновление встреч отключено: разрешений нет.'};
+    const progress=cycleState?
+      (cycleState.meetingUpdate=cycleState.meetingUpdate||{
+        details:false,participants:false}):
+      {details:false,participants:false};
+    const reports=[];
+    for(const task of ['details','participants']){
+      if(!enabled[task]||progress[task])continue;
+      const report=mtsMeetingBulk_({scope:'all',dryRun:false,limit:8,task});
+      if(report.errors&&report.errors.length)
+        throw Error(task+': '+report.errors.slice(0,5).join('; '));
+      if(!report.nextRow)progress[task]=true;
+      reports.push({task,...report});
+      // Finish one responsibility before beginning the next, without
+      // rerunning already completed tasks on later scheduled continuations.
+      if(report.nextRow)break;
+    }
+    const complete=(!enabled.details||progress.details)&&
+      (!enabled.participants||progress.participants);
+    return {complete,detail:reports.length?reports.map(r=>
+      r.task+': '+r.changed+' изменено, '+r.scanned+
+      ' проверено, далее '+(r.nextRow||'конец')).join('; '):
+      'Разрешённые операции уже обработаны.'};
   }
   if(stage==='recordings'){
     const report=mtsAutoRecordingsRun_({deadline,scheduled:mode==='scheduled'});
@@ -297,7 +324,7 @@ function mtsCycleRun_(opts){
       const previousAudit=MTS_AUDIT_RUN_ID;
       if(stage==='recordings')mtsAuditRun_(state.id);
       let result;
-      try{result=mtsCycleStage_(stage,deadline,state.mode);}
+      try{result=mtsCycleStage_(stage,deadline,state.mode,state);}
       finally{if(stage==='recordings')mtsAuditRun_(previousAudit);}
       steps.push({stage,...result});
       if(result.complete)state.stage++;
@@ -360,8 +387,10 @@ function mtsCycleRunFromMenu(){
       'Продолжить запуск '+state.id+' с этапа «'+MTS_CYCLE.stages[state.stage]+'»?':
       'Запустить новый цикл для '+pre.rows+' строк основного листа?';
     if(ui.alert('Полный цикл МТС Линк',remaining+'\n'+
-      'Будут синхронизированы партнёры, созданы/обновлены встречи, '+ 
-      'запущены конвертации и загрузка записей. Возможны письма участникам. '+ 
+      'Будут синхронизированы партнёры и созданы встречи, '+ 
+      'запущены конвертации и загрузка записей. Изменения существующих встреч '+ 
+      'выполняются только для отдельно разрешённых категорий; '+ 
+      'если разрешены участники, возможны приглашения и изменения ADMIN. '+ 
       'Обработка продолжится в фоне, пока не закончатся порции.\n'+
       'Публичный доступ к MP4 отдельно выключен по умолчанию.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
