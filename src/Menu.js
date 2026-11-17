@@ -51,7 +51,8 @@ function onOpen(){
       .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
       .addItem('Восстановить владельцев — выделенные', 'mtsLogged_mtsTransferRecoverSelected')
       .addItem('Восстановить владельцев — весь лист', 'mtsLogged_mtsTransferRecoverAll')
-      .addItem('Повторить обновление ссылок партнёров', 'mtsLogged_mtsTransferRetryLinkHistory'))
+      .addItem('Повторить обновление ссылок партнёров — выделенные', 'mtsLogged_mtsTransferRetryLinkHistorySelected')
+      .addItem('Повторить обновление ссылок партнёров — весь лист', 'mtsLogged_mtsTransferRetryLinkHistoryAll'))
     .addSubMenu(ui.createMenu('Удаление встреч — необратимо')
       .addItem('Удалить — выделенные', 'mtsLogged_mtsDeleteSelected')
       .addItem('Удалить — весь лист', 'mtsLogged_mtsDeleteAll'));
@@ -270,8 +271,19 @@ function mtsLogged_mtsTransferRecoverSelected(){
 function mtsLogged_mtsTransferRecoverAll(){
   return mtsMenuAuditRun_("Перенос владельца","Восстановить владельцев — весь лист",()=>mtsTransferRecoverAll());
 }
+function mtsLogged_mtsTransferRetryLinkHistorySelected(){
+  return mtsMenuAuditRun_("Перенос владельца",
+    "Повторить обновление ссылок партнёров — выделенные",
+    ()=>mtsTransferRetryLinkHistorySelected());
+}
+function mtsLogged_mtsTransferRetryLinkHistoryAll(){
+  return mtsMenuAuditRun_("Перенос владельца",
+    "Повторить обновление ссылок партнёров — весь лист",
+    ()=>mtsTransferRetryLinkHistoryAll());
+}
+/** Backward-compatible programmatic entrypoint (not an extra menu item). */
 function mtsLogged_mtsTransferRetryLinkHistory(){
-  return mtsMenuAuditRun_("Перенос владельца","Повторить обновление ссылок партнёров",()=>mtsTransferRetryLinkHistory());
+  return mtsLogged_mtsTransferRetryLinkHistoryAll();
 }
 function mtsLogged_mtsDeleteSelected(){
   return mtsMenuAuditRun_("Удаление","Удалить — выделенные",()=>mtsDeleteSelected());
