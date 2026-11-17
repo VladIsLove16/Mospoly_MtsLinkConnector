@@ -6,8 +6,10 @@ const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.resolve(__dirname,'../src/CycleAutomation.js'),'utf8');
 
-function fixture({failUpdate=false}={}){
+function fixture({failUpdate=false,meetingDetails=true,meetingParticipants=false}={}){
   const props=new Map(),triggers=[],log=[],calls=[];
+  if(meetingDetails)props.set('MTS_AUTO_MEETING_DETAILS','true');
+  if(meetingParticipants)props.set('MTS_AUTO_MEETING_PARTICIPANTS','true');
   let uuid=0,creates=0,updates=0,records=0,fail=failUpdate;
   const reportSheet={
     getRange:()=>({setValues:()=>{},getDisplayValues:()=>[['Время','ID запуска','Этап','Результат','Сообщение']]}),
@@ -124,4 +126,28 @@ test('pause blocks writes, preserves checkpoint and cancels pending continuation
   assert.equal(f.ctx.mtsCycleRun_({mode:'manual'}).skipped,true);
   assert.equal(f.calls.length,before);
   assert.equal(JSON.parse(f.props.get('MTS_CYCLE_STATE_V1')).stage,1);
+});
+
+test('legacy automatic update switch alone does not authorize meeting changes',()=>{
+ const f=fixture({meetingDetails:false,meetingParticipants:false});
+ const stage=f.ctx.mtsCycleStage_('update',Date.now()+60000,'scheduled',{});
+ assert.equal(stage.complete,true);
+ assert.match(stage.detail,/разрешений нет/);
+ assert.equal(f.calls.filter(x=>x==='update').length,0);
+});
+test('separately authorized meeting types each get a resumable stage with no repeats',()=>{
+ const f=fixture({meetingDetails:true,meetingParticipants:true});
+ const state={};
+ const one=f.ctx.mtsCycleStage_('update',Date.now()+60000,'scheduled',state);
+ assert.equal(one.complete,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(state.meetingUpdate)),
+   {details:false,participants:false});
+ const two=f.ctx.mtsCycleStage_('update',Date.now()+60000,'scheduled',state);
+ assert.equal(two.complete,true);
+ assert.deepEqual(JSON.parse(JSON.stringify(state.meetingUpdate)),
+   {details:true,participants:true});
+ assert.equal(f.calls.filter(x=>x==='update').length,3);
+ const again=f.ctx.mtsCycleStage_('update',Date.now()+60000,'scheduled',state);
+ assert.equal(again.complete,true);
+ assert.equal(f.calls.filter(x=>x==='update').length,3);
 });
