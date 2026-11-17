@@ -38,6 +38,13 @@ function fixture(){
   mtsRecRetryCanceledAllStop:()=>{calls.push(['canceled-stop']);},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
   mtsMeetingAdminsAll:()=>{calls.push(['admins:all']);return {complete:false};},
+  mtsMeetingsDetailsSelected:()=>{calls.push(['details:selected']);return {changed:1};},
+  mtsMeetingsDetailsAll:()=>{calls.push(['details:all']);return {changed:2};},
+  mtsMeetingsParticipantsSelected:()=>{calls.push(['participants:selected']);return {changed:1};},
+  mtsMeetingsParticipantsAll:()=>{calls.push(['participants:all']);return {changed:2};},
+  mtsMeetingAutoStatusFromMenu:()=>{calls.push(['meeting-auto:status']);return {details:false,participants:false};},
+  mtsMeetingAutoDetailsToggleFromMenu:()=>{calls.push(['meeting-auto:details']);return {changed:true};},
+  mtsMeetingAutoParticipantsToggleFromMenu:()=>{calls.push(['meeting-auto:participants']);return {changed:true};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
   mtsRecordingScheduleSettingsFromMenu:()=>{calls.push(['schedule-dialog']);},
   mtsUnifiedStatusFromMenu:()=>undefined
@@ -46,10 +53,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 77 commands are routed through declared static journal wrappers',()=>{
+test('all 82 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,77);
+ assert.equal(f.items.length,82);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -117,7 +124,7 @@ test('audit sheet failure does not prevent a user command',()=>{
  assert.deepEqual(f.calls.filter(x=>x[0]==='create').length,1);
 });
 
-test('both new administrator commands appear in update section and are audited',()=>{
+test('both administrator commands appear in participants section and are audited',()=>{
  const f=fixture();
  f.ctx.onOpen();
  const labels=f.items.filter(x=>x.label.includes('Добавить одного администратора'));
@@ -227,4 +234,30 @@ test('monitor menu has a quiet view and separate audited on-demand reconciliatio
  assert.deepEqual(f.calls,[['monitor-open'],['monitor-refresh']]);
  assert.equal(f.audits.length,2);
  assert.ok(f.audits.every(x=>x[5]==='Диагностика'));
+});
+
+test('meeting menu separates read-only audit, participants, metadata and automation',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const labels=f.items.map(x=>x.label);
+ for(const label of [
+  'Сверить встречи — выделенные','Сверить встречи — весь лист',
+  'Обновить преподавателей/менеджеров — выделенные',
+  'Обновить преподавателей/менеджеров — весь лист',
+  'Изменить название/описание — выделенные',
+  'Изменить название/описание — весь лист',
+  'Состояние автоизменений встреч',
+  'Вкл./выкл. автоизменение названия/описания',
+  'Вкл./выкл. автоизменение участников/ADMIN'
+ ])assert.ok(labels.includes(label),label);
+ assert.ok(!labels.includes('Изменить — выделенные'),
+  'legacy mixed mutation is not selectable from the menu');
+ const counts=[
+  f.ctx.mtsLogged_mtsMeetingsDetailsSelected().changed,
+  f.ctx.mtsLogged_mtsMeetingsParticipantsAll().changed
+ ];
+ assert.deepEqual(counts,[1,2]);
+ assert.deepEqual(f.calls.map(x=>x[0]),['details:selected','participants:all']);
+ assert.equal(f.audits.length,4);
+ f.ctx.mtsLogged_mtsMeetingAutoStatusFromMenu();
+ assert.equal(f.audits.length,4,'status view should remain read-only and quiet');
 });

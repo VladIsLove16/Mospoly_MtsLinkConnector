@@ -31,13 +31,21 @@ function onOpen(){
       .addItem('Создать — весь лист', 'mtsLogged_mtsBulkCreateAll')
       .addItem('Привязать существующие — выделенные', 'mtsLogged_mtsBulkBindSelected')
       .addItem('Привязать существующие — весь лист', 'mtsLogged_mtsBulkBindAll'))
-    .addSubMenu(ui.createMenu('Проверка и обновление')
-      .addItem('Проверить — выделенные', 'mtsLogged_mtsMeetingsPreviewSelected')
-      .addItem('Проверить — весь лист', 'mtsLogged_mtsMeetingsPreviewAll')
-      .addItem('Изменить — выделенные', 'mtsLogged_mtsMeetingsApplySelected')
-      .addItem('Изменить — весь лист', 'mtsLogged_mtsMeetingsApplyAll')
+    .addSubMenu(ui.createMenu('Сверка с МТС Линк — только чтение')
+      .addItem('Сверить встречи — выделенные', 'mtsLogged_mtsMeetingsPreviewSelected')
+      .addItem('Сверить встречи — весь лист', 'mtsLogged_mtsMeetingsPreviewAll'))
+    .addSubMenu(ui.createMenu('Управление участниками')
+      .addItem('Обновить преподавателей/менеджеров — выделенные', 'mtsLogged_mtsMeetingsParticipantsSelected')
+      .addItem('Обновить преподавателей/менеджеров — весь лист', 'mtsLogged_mtsMeetingsParticipantsAll')
       .addItem('Добавить одного администратора — выделенные встречи', 'mtsLogged_mtsMeetingAdminsSelected')
       .addItem('Добавить одного администратора — весь лист', 'mtsLogged_mtsMeetingAdminsAll'))
+    .addSubMenu(ui.createMenu('Редактирование встреч')
+      .addItem('Изменить название/описание — выделенные', 'mtsLogged_mtsMeetingsDetailsSelected')
+      .addItem('Изменить название/описание — весь лист', 'mtsLogged_mtsMeetingsDetailsAll'))
+    .addSubMenu(ui.createMenu('Автоматизация встреч')
+      .addItem('Состояние автоизменений встреч', 'mtsLogged_mtsMeetingAutoStatusFromMenu')
+      .addItem('Вкл./выкл. автоизменение названия/описания', 'mtsLogged_mtsMeetingAutoDetailsToggleFromMenu')
+      .addItem('Вкл./выкл. автоизменение участников/ADMIN', 'mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu'))
     .addSubMenu(ui.createMenu('Владельцы и перенос')
       .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsLogged_mtsTransferOwnerSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
@@ -217,6 +225,39 @@ function mtsLogged_mtsMeetingsApplySelected(){
 function mtsLogged_mtsMeetingsApplyAll(){
   return mtsMenuAuditRun_("Встречи","Изменить — весь лист",()=>mtsMeetingsApplyAll());
 }
+function mtsLogged_mtsMeetingsDetailsSelected(){
+  return mtsMenuAuditRun_("Редактирование встреч",
+    "Изменить название/описание — выделенные",()=>mtsMeetingsDetailsSelected());
+}
+function mtsLogged_mtsMeetingsDetailsAll(){
+  return mtsMenuAuditRun_("Редактирование встреч",
+    "Изменить название/описание — весь лист",()=>mtsMeetingsDetailsAll());
+}
+function mtsLogged_mtsMeetingsParticipantsSelected(){
+  return mtsMenuAuditRun_("Управление участниками",
+    "Обновить преподавателей/менеджеров — выделенные",
+    ()=>mtsMeetingsParticipantsSelected());
+}
+function mtsLogged_mtsMeetingsParticipantsAll(){
+  return mtsMenuAuditRun_("Управление участниками",
+    "Обновить преподавателей/менеджеров — весь лист",
+    ()=>mtsMeetingsParticipantsAll());
+}
+function mtsLogged_mtsMeetingAutoStatusFromMenu(){
+  return mtsMenuAuditRun_("Автоматизация встреч",
+    "Состояние автоизменений встреч",()=>mtsMeetingAutoStatusFromMenu(),true);
+}
+function mtsLogged_mtsMeetingAutoDetailsToggleFromMenu(){
+  return mtsMenuAuditRun_("Автоматизация встреч",
+    "Вкл./выкл. автоизменение названия/описания",
+    ()=>mtsMeetingAutoDetailsToggleFromMenu());
+}
+function mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu(){
+  return mtsMenuAuditRun_("Автоматизация встреч",
+    "Вкл./выкл. автоизменение участников/ADMIN",
+    ()=>mtsMeetingAutoParticipantsToggleFromMenu());
+}
+
 function mtsLogged_mtsTransferOwnerSelected(){
   return mtsMenuAuditRun_("Перенос владельца","Перенести встречи аккаунтов «Нет» — выделенные",()=>mtsTransferOwnerSelected());
 }

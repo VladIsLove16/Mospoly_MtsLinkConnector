@@ -3,7 +3,9 @@
  *
  * Options: sessionId, eventId, title, description, teachers[], managers[],
  * previousTeachers[] (explicit permission to remove only these addresses),
- * dryRun=true, removeFormerTeachers=false, sendInvitation=true.
+ * dryRun=true, removeFormerTeachers=false, sendInvitation=true,
+ * changeDetails=true, changeParticipants=true (legacy-only combined behavior).
+ * New callers must explicitly set one responsibility false.
  * api(method,path,data) and participants(sessionId) can be injected in tests.
  *
  * IMPORTANT: editing idle EventSessions is unsupported by MTS API. We update Event,
@@ -24,12 +26,18 @@ function mtsUpdateMeeting(input) {
   const previous=asEmails(o.previousTeachers);
   for(const email of [...teachers,...managers,...previous])
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Error('Неверный email '+email);
-  const wanted=[...new Set(teachers.concat(managers))].sort();
+  const isRun=o.dryRun===false;
+  // Explicit responsibilities: metadata changes do not touch participants.
+  // Legacy direct callers still run both, but menu and cycle set each flag.
+  const changeDetails=o.changeDetails!==false;
+  const changeParticipants=o.changeParticipants!==false;
+  if(!changeDetails&&!changeParticipants)
+    throw Error('Не выбрана операция изменения встречи.');
+  const wanted=changeParticipants?[...new Set(teachers.concat(managers))].sort():[];
   const keep=new Set(wanted);
   const old=previous.filter(x=>!keep.has(x));
-  const isRun=o.dryRun===false;
   const session=api('get','eventsessions/'+sessionId);
-  const event=api('get','organization/events/'+eventId);
+  if(changeDetails)api('get','organization/events/'+eventId);
   const currentTitle=String(session.name||'');
   const currentDescription=String(session.description||'');
   const title=o.title==null?currentTitle:String(o.title).trim();
@@ -37,18 +45,21 @@ function mtsUpdateMeeting(input) {
   if(!title)throw Error('Пустое название встречи.');
   const sessionStatus=String(session.status||'').toUpperCase();
   // A template update does not automatically guarantee an update to an idle session.
-  const shouldChange=title!==currentTitle||description!==currentDescription;
-  const existing=list(sessionId);
+  const shouldChange=changeDetails&&
+    (title!==currentTitle||description!==currentDescription);
+  const existing=changeParticipants?list(sessionId):[];
   const valid=existing.filter(p=>p&&p.email&&p.id!=null&&!['DELETED','REMOVED'].includes(String(p.status||'').toUpperCase()));
   const byEmail=new Map();
   valid.forEach(p=>{const key=normEmail(p.email);if(byEmail.has(key))throw Error('Повтор зарегистрированной почты '+key);byEmail.set(key,p);});
   const add=wanted.filter(email=>!byEmail.has(email));
   const promote=wanted.filter(email=>byEmail.has(email)&&String(byEmail.get(email).role||'').toUpperCase()!=='ADMIN');
-  const remove=(o.removeFormerTeachers===true)?old.filter(email=>byEmail.has(email)):[];
+  const remove=(changeParticipants&&o.removeFormerTeachers===true)?
+    old.filter(email=>byEmail.has(email)):[];
   const report={sessionId,eventId,dryRun:!isRun,sessionStatus,title,description,
     updateDetails:shouldChange,addAdmins:add,promoteAdmins:promote,removeFormerTeachers:remove,
     steps:[],warnings:[]};
-  if(old.length&&!o.removeFormerTeachers)report.warnings.push('Старые преподаватели не удаляются без явного разрешения.');
+  if(changeParticipants&&old.length&&!o.removeFormerTeachers)
+    report.warnings.push('Старые преподаватели не удаляются без явного разрешения.');
   if(shouldChange&&!['ACTIVE','START'].includes(sessionStatus))
     report.warnings.push('Сессия '+sessionStatus+': API не гарантирует обновление названия и описания. Изменения могут потребовать ручной проверки.');
   if(!isRun)return report;
