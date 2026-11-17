@@ -113,7 +113,7 @@ test('bulk audit reports exact missing email; details and participants state sta
  const report=ctx.mtsMeetingBulk_({scope:'selected',task:'audit',dryRun:true});
  assert.equal(saves.length,0);
  assert.equal(calls[0].dryRun,true);
- assert.match(ctx.mtsMeetingReport_(report),/new\.teacher@example\.org/);
+ assert.match(ctx.mtsMeetingReport_(report),/Отсутствуют в МТС: преподаватель new\.teacher@example\.org/);
  assert.match(ctx.mtsMeetingReport_(report),/Строка 2/);
  const details=ctx.mtsMeetingBulk_({scope:'selected',task:'details',dryRun:false});
  assert.equal(details.changed,1);
