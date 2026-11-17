@@ -117,7 +117,14 @@ function mtsAutoMeetingDaily(){
     Logger.log('Auto meetings create: '+JSON.stringify(created));
   }
   if(p.getProperty('MTS_AUTO_UPDATE_MEETINGS')==='true'){
-    const updated=mtsMeetingBulk_({dryRun:false,scope:'all',limit:8});
-    Logger.log('Auto meetings reconcile: '+JSON.stringify(updated));
+    // Compatibility with manually installed legacy triggers: never let an
+    // old general flag implicitly authorize two classes of writes.
+    for(const [task,key] of [
+      ['details','MTS_AUTO_MEETING_DETAILS'],
+      ['participants','MTS_AUTO_MEETING_PARTICIPANTS']]){
+      if(p.getProperty(key)!=='true')continue;
+      const updated=mtsMeetingBulk_({dryRun:false,scope:'all',limit:8,task});
+      Logger.log('Auto meetings '+task+': '+JSON.stringify(updated));
+    }
   }
 }
