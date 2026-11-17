@@ -26,16 +26,16 @@ function mtsUpdateMeeting(input) {
   const previous=asEmails(o.previousTeachers);
   for(const email of [...teachers,...managers,...previous])
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Error('Неверный email '+email);
-  const wanted=changeParticipants?[...new Set(teachers.concat(managers))].sort():[];
-  const keep=new Set(wanted);
-  const old=previous.filter(x=>!keep.has(x));
   const isRun=o.dryRun===false;
-  // Explicit responsibilities: meeting metadata and participant roles must not
-  // mutate together unless a legacy caller explicitly requests both.
+  // Explicit responsibilities: metadata changes do not touch participants.
+  // Legacy direct callers still run both, but menu and cycle set each flag.
   const changeDetails=o.changeDetails!==false;
   const changeParticipants=o.changeParticipants!==false;
   if(!changeDetails&&!changeParticipants)
     throw Error('Не выбрана операция изменения встречи.');
+  const wanted=changeParticipants?[...new Set(teachers.concat(managers))].sort():[];
+  const keep=new Set(wanted);
+  const old=previous.filter(x=>!keep.has(x));
   const session=api('get','eventsessions/'+sessionId);
   if(changeDetails)api('get','organization/events/'+eventId);
   const currentTitle=String(session.name||'');
