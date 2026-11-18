@@ -607,7 +607,9 @@ function mtsPartnerDeliverAll(){return mtsPartnerDeliver_('all');}
 function mtsPartnerPlan_(opts){
   opts=opts||{};
   const dryRun=opts.dryRun!==false;
-  const all=opts.scope!=='selected';
+  const scope=opts.scope||'all';
+  if(!['selected','all'].includes(scope))throw Error('Неизвестная область сверки партнёров.');
+  const all=scope==='all';
   const book=SpreadsheetApp.getActiveSpreadsheet();
   const mainName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
   if(!mainName)throw Error('Настройте свойство MTS_MASTER_SHEET: имя основного листа.');
@@ -618,10 +620,30 @@ function mtsPartnerPlan_(opts){
     'ссылка',MTS_PARTNERS.partnerName])
     if(!mh[mtsPartnerNorm_(field)])throw Error('Отсутствует основной столбец '+field+
       '. При необходимости выполните «Настроить список партнёров».');
+  // Resolve the selected master rows BEFORE reading foreign sheets and
+  // collecting diagnostics. The old implementation filtered only the final
+  // action list, but still reported unrelated conflicts from the whole sheet.
+  const selected=new Set();
+  if(!all){
+    const active=SpreadsheetApp.getActiveSheet();
+    if(!active||active.getSheetId()!==main.getSheetId())
+      throw Error('Для сверки выделенных строк откройте основной лист дисциплин.');
+    for(const row of mtsBulkRows_(main,'selected')){
+      if(Number.isInteger(row)&&row>=2&&row<=main.getLastRow())selected.add(row);
+    }
+    if(!selected.size)throw Error('Выделите хотя бы одну строку данных основного листа.');
+  }
   const masters=mtsPartnerRows_(main,mh),byLink=new Map(),
     bySession=new Map(),bySignature=new Map(),
     allByLink=new Map(),allBySession=new Map(),
     unassignedLinks=new Set(),conflicts=[],warnings=[];
+  const selectedPartners=new Set();
+  if(!all)for(const m of masters){
+    if(selected.has(m.row)){
+      const owner=mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName));
+      if(owner)selectedPartners.add(owner);
+    }
+  }
   const remember=(map,key,item)=>{
     if(!map.has(key))map.set(key,[]);
     map.get(key).push(item);
@@ -632,7 +654,11 @@ function mtsPartnerPlan_(opts){
     // their "ссылка" cells contain notes, not an attempted meeting URL.
     if(!raw||!/^https?:\/\//i.test(raw))continue;
     try{m.link=mtsPartnerLink_(raw);}
-    catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));continue;}
+    catch(e){
+      if(all||selected.has(m.row))
+        warnings.push('Основная строка '+m.row+': '+String(e.message||e));
+      continue;
+    }
     if(!m.link)continue;
     const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
     remember(allByLink,m.link,m);
@@ -640,29 +666,28 @@ function mtsPartnerPlan_(opts){
     if(session)remember(allBySession,session,m);
     if(!owner){unassignedLinks.add(m.link);continue;}
     const scopeKey=mtsPartnerScopedLink_(owner,m.link);
-    if(byLink.has(scopeKey))
-      conflicts.push('Повтор ссылки у партнёра «'+owner+
-        '» в основном листе: строки '+byLink.get(scopeKey).row+' и '+m.row+'.');
-    else byLink.set(scopeKey,m);
+    if(byLink.has(scopeKey)){
+      if(all||selected.has(m.row)||selected.has(byLink.get(scopeKey).row))
+        conflicts.push('Повтор ссылки у партнёра «'+owner+
+          '» в основном листе: строки '+byLink.get(scopeKey).row+' и '+m.row+'.');
+    }else byLink.set(scopeKey,m);
     if(session&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
       const key=mtsPartnerNorm_(owner)+'|'+session;
-      if(bySession.has(key))conflicts.push('Один проверенный ID сессии у партнёра «'+
-        owner+'» соответствует двум основным строкам: '+
-        bySession.get(key).row+' и '+m.row+'.');
-      else bySession.set(key,m);
+      if(bySession.has(key)){
+        if(all||selected.has(m.row)||selected.has(bySession.get(key).row))
+          conflicts.push('Один проверенный ID сессии у партнёра «'+
+            owner+'» соответствует двум основным строкам: '+
+            bySession.get(key).row+' и '+m.row+'.');
+      }else bySession.set(key,m);
     }
     const signature=mtsPartnerSignature_(m,mh);
     if(signature)remember(bySignature,mtsPartnerNorm_(owner)+'|'+signature,m);
   }
-  const selected=new Set();
-  if(!all){
-    if(SpreadsheetApp.getActiveSheet().getSheetId()!==main.getSheetId())throw Error('Выделите строки основного листа.');
-    const ranges=SpreadsheetApp.getActiveRangeList()?.getRanges()||[SpreadsheetApp.getActiveRange()];
-    ranges.forEach(r=>{for(let i=Math.max(2,r.getRow());i<=r.getLastRow();i++)selected.add(i);});
-  }
   const items=[],partnerLinks=new Map(),claimed=new Map();
   for(const ref of mtsPartnerEntries_(book)){
     if(!ref.tableId)continue; // Master-only partner, no sync target.
+    // Only read a partner table if the selection contains its master rows.
+    if(!all&&!selectedPartners.has(mtsPartnerNorm_(ref.partnerName)))continue;
     let sh,h,rows,readOnly,columnMap;
     try {
       const source=mtsPartnerSource_(ref);
@@ -691,6 +716,10 @@ function mtsPartnerPlan_(opts){
       if(!raw){
         if(!r.key)continue; // An intentionally incomplete partner row is normal.
         const signature=mtsPartnerSignature_(r,h);
+        const candidates=bySignature.get(
+          mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
+        if(!all&&!candidates.some(candidate=>selected.has(candidate.row)))
+          continue;
         const count=unlinkedCounts.get(signature)||0;
         if(count>1){
           warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
@@ -698,8 +727,6 @@ function mtsPartnerPlan_(opts){
             'ссылка автоматически не назначается.');
           continue;
         }
-        const candidates=bySignature.get(
-          mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
         if(candidates.length===1&&
            mtsPartnerVerifiedMasterLink_(candidates[0],main,mh)){
           m=candidates[0];
@@ -724,6 +751,16 @@ function mtsPartnerPlan_(opts){
         catch(e){warnings.push('Партнёр '+ref.partnerName+', строка '+r.row+
           ': '+String(e.message||e));continue;}
         const scopeKey=mtsPartnerScopedLink_(ref.partnerName,link);
+        const sid=mtsPartnerMtsSession_(raw);
+        const matches=allByLink.get(link)||
+          (sid?allBySession.get(sid):null)||[];
+        m=byLink.get(scopeKey)||null;
+        if(!m&&sid)m=bySession.get(mtsPartnerNorm_(ref.partnerName)+'|'+sid)||null;
+        // Inspect a foreign row only if it resolves (or conflicts) with a
+        // selected master row. Unrelated partner rows are not diagnostics for
+        // a selected-only preview, even when they contain invalid links.
+        if(!all&&!((m&&selected.has(m.row))||
+          matches.some(candidate=>selected.has(candidate.row))))continue;
         if(partnerLinks.has(scopeKey)){
           const prev=partnerLinks.get(scopeKey);
           conflicts.push('Партнёр «'+ref.partnerName+'»: Одна ссылка указана '+
@@ -731,12 +768,7 @@ function mtsPartnerPlan_(opts){
           continue;
         }
         partnerLinks.set(scopeKey,{row:r.row});
-        m=byLink.get(scopeKey)||null;
-        const sid=mtsPartnerMtsSession_(raw);
-        if(!m&&sid)m=bySession.get(mtsPartnerNorm_(ref.partnerName)+'|'+sid)||null;
         if(!m){
-          const matches=allByLink.get(link)||
-            (sid?allBySession.get(sid):null)||[];
           if(matches.length){
             const matchesText=matches.map(other=>
               'основная строка '+other.row+', партнёр «'+
@@ -764,6 +796,7 @@ function mtsPartnerPlan_(opts){
           (owner||'не указан')+'», а строка '+r.row+
           ' — к «'+ref.partnerName+'».');continue;
       }
+      if(!all&&!selected.has(m.row))continue;
       if(claimed.has(m.row)){
         const previous=claimed.get(m.row);
         if(link){
@@ -779,7 +812,6 @@ function mtsPartnerPlan_(opts){
         continue;
       }
       claimed.set(m.row,{partnerName:ref.partnerName,row:r.row});
-      if(!all&&!selected.has(m.row))continue;
       items.push({p:r,ph:h,m,ref,source:unique,link,readOnly,columnMap});
     }
   }
@@ -839,7 +871,9 @@ function mtsPartnerPlan_(opts){
     }
     if(ops.length)plan.push({item,ops});
   }
-  return {dryRun,scope:all?'all':'selected',main,mh,items,from,next:all&&from+window.length<items.length?from+window.length:null,
+  return {dryRun,scope,main,mh,items,from,
+    selectedCount:all?null:selected.size,
+    next:all&&from+window.length<items.length?from+window.length:null,
     scanned:window.length,allCount:items.length,plan,conflicts,warnings,cursorKey};
 }
 function mtsPartnerRun_(opts){
@@ -849,8 +883,20 @@ function mtsPartnerRun_(opts){
   if(!lock.tryLock(30000))throw Error('Другая синхронизация выполняется.');
   try{
     const plan=mtsPartnerPlan_(opts);
-    const report={dryRun,scope:plan.scope,scanned:plan.scanned,total:plan.allCount,planned:plan.plan.length,
-      applied:0,created:0,conflicts:plan.conflicts,warnings:plan.warnings,next:plan.next};
+    const differences=plan.plan.flatMap(({item,ops})=>ops.map(op=>{
+      const {m,p,ref,ph}=item;
+      const field=op.field==='преподаватель'?'ФИО преподавателя':
+        op.field==='ссылка'?'Ссылка на встречу':op.field;
+      return {
+        masterRow:m.row,partnerRow:p.row,partner:ref.partnerName,field,
+        inMaster:mtsPartnerGet_(m,plan.mh,op.field),
+        atPartner:mtsPartnerGet_(p,ph,op.field),
+        proposed:op.value,target:op.side==='partner'?'partner':'master'
+      };
+    }));
+    const report={dryRun,scope:plan.scope,selectedCount:plan.selectedCount,
+      scanned:plan.scanned,total:plan.allCount,planned:plan.plan.length,
+      differences,applied:0,created:0,conflicts:plan.conflicts,warnings:plan.warnings,next:plan.next};
     // A conflict may prevent writes, but the read-only findings must remain
     // visible on the derived monitoring sheet after a scheduled or manual scan.
     if(plan.scope==='all'&&typeof mtsMonitorPartnerSnapshot_==='function'){
