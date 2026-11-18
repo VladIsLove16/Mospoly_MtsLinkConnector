@@ -70,6 +70,7 @@ function fixture({selectedRows=null}={}) {
     })},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     Utilities:{getUuid:()=>'internal-partner-uuid-1'},
+    Logger:{log:()=>{}},
     mtsMeetingMaster_:()=>main,
     mtsAuditWrite_:(...args)=>{audit.push(args);return true;},
     mtsRoomsReadState_:cell=>{
