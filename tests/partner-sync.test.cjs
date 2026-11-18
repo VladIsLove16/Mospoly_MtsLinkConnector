@@ -776,3 +776,21 @@ test('selected preview ignores an unrelated partner table with a broken meeting 
  const all=f.c.mtsPartnerRun_({scope:'all',dryRun:true});
  assert.ok(all.conflicts.some(x=>x.includes('Партнёр Б')));
 });
+
+
+test('selected apply uses same scope: never overwrites teacher of unselected meeting',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[1]=['Математика','Петров Пётр Сергеевич',
+   'teacher@example.edu','manager@example.edu','https://meet.example/42'];
+ f.main.rows.push(['Физика','Сидоров Сергей','s@example.edu',
+   'manager@example.edu','https://meet.example/43','Партнёр А']);
+ f.partner.rows.push(['Физика','Сидоров Иван','s@example.edu',
+   'manager@example.edu','https://meet.example/43']);
+ const result=f.c.mtsPartnerRun_({dryRun:false,scope:'selected'});
+ assert.equal(result.conflicts.length,0);
+ assert.equal(result.scanned,1);
+ assert.equal(result.applied,1);
+ assert.equal(f.main.rows[1][1],'Петров Пётр Сергеевич');
+ assert.equal(f.main.rows[2][1],'Сидоров Сергей',
+   'unselected teacher must not be overwritten by the partner');
+});
