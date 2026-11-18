@@ -739,3 +739,40 @@ test('selected preview cannot be run from another active sheet',()=>{
  assert.throws(()=>f.c.mtsPartnerRun_({dryRun:true,scope:'selected'}),
    /основной лист/);
 });
+
+
+test('selected preview reports mapped ППС full-name mismatch without changing source',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[0]=['Предмет','ППС','Контакт','Менеджер','Постоянная ссылка'];
+ f.partner.rows[1]=['Математика','Петров Пётр Сергеевич',
+   'teacher@example.edu','manager@example.edu','https://meet.example/42'];
+ f.registry.rows[0].push('дисциплина','преподаватель',
+   'почта преподавателя','ссылка','почта менеджеров преподавателя');
+ f.registry.rows[1].push('Предмет','ППС','Контакт','Постоянная ссылка','Менеджер');
+ const snapshot=JSON.stringify([f.main.rows,f.partner.rows]);
+ const r=f.c.mtsPartnerRun_({scope:'selected',dryRun:true});
+ assert.equal(r.conflicts.length,0);
+ const fio=r.differences.find(x=>x.field==='ФИО преподавателя');
+ assert.ok(fio,'foreign ППС field must map to teacher FIO');
+ assert.equal(fio.masterRow,2);
+ assert.equal(fio.partnerRow,2);
+ assert.equal(fio.inMaster,'Иванов');
+ assert.equal(fio.atPartner,'Петров Пётр Сергеевич');
+ assert.match(f.c.mtsPartnerShow_(r),/ФИО преподавателя/);
+ assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),snapshot);
+});
+
+test('selected preview ignores an unrelated partner table with a broken meeting link',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[1][4]='https://meet.example/42';
+ f.main.rows.push(['Физика','Петров','other@example.edu','manager@example.edu',
+   'https://meet.example/43','Партнёр Б']);
+ f.registry.rows.push(['partner-test','Другой лист','да','partner-id-2','Партнёр Б']);
+ f.partnerSecond.rows[1][4]='https://meet.example/not-in-main';
+ const selected=f.c.mtsPartnerRun_({scope:'selected',dryRun:true});
+ assert.equal(selected.scope,'selected');
+ assert.equal(selected.total,1);
+ assert.equal(selected.conflicts.length,0);
+ const all=f.c.mtsPartnerRun_({scope:'all',dryRun:true});
+ assert.ok(all.conflicts.some(x=>x.includes('Партнёр Б')));
+});
