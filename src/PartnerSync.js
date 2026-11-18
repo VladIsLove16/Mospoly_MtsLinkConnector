@@ -955,15 +955,42 @@ function mtsPartnerRun_(opts){
     return report;
   }finally{lock.releaseLock();}
 }
-function mtsPartnerShow_(r){return [
-  'Проверено: '+r.scanned+' из '+r.total,'Планируемых действий: '+r.planned,
-  'Изменено ячеек/строк: '+r.applied,'Новых строк: '+r.created,
-  'Конфликтов: '+r.conflicts.length,'Предупреждений: '+(r.warnings||[]).length,
-  r.next==null?'Конец диапазона':'Продолжение с позиции '+r.next,
-  r.conflicts.slice(0,12).join('\n'),(r.warnings||[]).slice(0,12).join('\n')
-].filter(Boolean).join('\n');}
-function mtsPartnersPreviewAll(){const r=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
-function mtsPartnersPreviewSelected(){const r=mtsPartnerRun_({dryRun:true,scope:'selected',deliverMissingLinks:true});Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));}
+function mtsPartnerShow_(r){
+  const quoted=value=>'«'+(String(value||'').trim()||'(пусто)')+'»';
+  const differences=(r.differences||[]).slice(0,12).map(d=>
+    'Основная строка '+d.masterRow+' ↔ «'+d.partner+'», строка '+
+    d.partnerRow+': '+d.field+' — у нас '+quoted(d.inMaster)+
+    ', у партнёра '+quoted(d.atPartner)+
+    (d.target==='partner'?' → передать партнёру':' → обновить у нас'));
+  const result=[
+    'Режим: '+(r.dryRun?'СВЕРКА — без изменений':'синхронизация'),
+    'Область: '+(r.scope==='selected'?
+      'только выделенные строки основного листа ('+r.selectedCount+')':
+      'весь основной лист'),
+    'Сопоставлено встреч: '+r.scanned+' из '+r.total,
+    'Планируемых обновлений: '+r.planned,
+    'Изменено ячеек/строк: '+r.applied,'Новых строк: '+r.created,
+    'Конфликтов: '+r.conflicts.length,
+    'Предупреждений: '+(r.warnings||[]).length,
+    r.next==null?'Конец диапазона':'Продолжение с позиции '+r.next,
+    differences.length?'Обнаруженные расхождения:\n'+differences.join('\n'):
+      'Расхождений по сопоставленным строкам не найдено.',
+    (r.differences||[]).length>differences.length?
+      'Остальные '+(r.differences.length-differences.length)+
+      ' отличий перечислены в журнале выполнения Apps Script.':'',
+    r.conflicts.slice(0,8).join('\n'),
+    (r.warnings||[]).slice(0,8).join('\n')
+  ].filter(Boolean).join('\n');
+  return result.length>10000?result.slice(0,9900)+'\n(Отчёт сокращён.)':result;
+}
+function mtsPartnersPreviewAll(){
+  const r=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
+  Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));return r;
+}
+function mtsPartnersPreviewSelected(){
+  const r=mtsPartnerRun_({dryRun:true,scope:'selected',deliverMissingLinks:true});
+  Logger.log(JSON.stringify(r));SpreadsheetApp.getUi().alert(mtsPartnerShow_(r));return r;
+}
 function mtsPartnersApplyAll(){
   const ui=SpreadsheetApp.getUi(),pre=mtsPartnerRun_({dryRun:true,scope:'all',deliverMissingLinks:true});
   if(pre.conflicts.length){ui.alert(mtsPartnerShow_(pre));return;}
