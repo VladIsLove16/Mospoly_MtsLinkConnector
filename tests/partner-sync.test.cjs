@@ -37,7 +37,7 @@ class Sheet {
     };
   }
 }
-function fixture() {
+function fixture({selectedRows=null}={}) {
   const header=['дисциплина','преподаватель','почта преподавателя',
     'почта менеджеров преподавателя','ссылка'];
   const main=new Sheet('Основная',[[...header,'Партнёр'],
@@ -77,7 +77,8 @@ function fixture() {
       return note.startsWith('MTS_ROOMS_STATE_V1\n')?
         JSON.parse(note.slice('MTS_ROOMS_STATE_V1\n'.length)):null;
     },
-    mtsBulkRows_:sh=>Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
+    mtsBulkRows_:(sh,scope)=>scope==='selected'&&selectedRows?
+      selectedRows.slice():Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
   };
   const c=vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/PartnerSync.js'),'utf8'),c);
@@ -665,4 +666,75 @@ test('the same exact meeting link matches across unrelated partner/master row nu
   assert.equal(result.conflicts.length,0);
   assert.equal(f.main.rows[2][0],'Обновлённая дисциплина');
   assert.equal(f.main.rows[1][0],'','the preceding blank main row stays blank');
+});
+
+
+test('selected preview reads only chosen meeting and exposes teacher FIO old/new values',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[1]=['Математика','Петров Пётр Сергеевич',
+   'teacher@example.edu','manager@example.edu','https://meet.example/42'];
+ f.main.rows.push(['Физика','Сидоров Сергей','s@example.edu',
+   'manager@example.edu','https://meet.example/43','Партнёр А']);
+ f.partner.rows.push(['Физика','Сидоров Иван','s@example.edu',
+   'manager@example.edu','https://meet.example/43']);
+ const before=JSON.stringify([f.main.rows,f.partner.rows]);
+ const report=f.c.mtsPartnersPreviewSelected();
+ assert.equal(report.scope,'selected');
+ assert.equal(report.selectedCount,1);
+ assert.equal(report.scanned,1);
+ assert.equal(report.total,1);
+ assert.equal(report.differences.length,1);
+ assert.equal(report.differences[0].field,'ФИО преподавателя');
+ assert.equal(report.differences[0].masterRow,2);
+ assert.equal(report.differences[0].partnerRow,2);
+ assert.equal(report.differences[0].inMaster,'Иванов');
+ assert.equal(report.differences[0].atPartner,'Петров Пётр Сергеевич');
+ const shown=f.prompts.at(-1)[0];
+ assert.match(shown,/Область: только выделенные строки основного листа \(1\)/);
+ assert.match(shown,/ФИО преподавателя/);
+ assert.match(shown,/у нас «Иванов»/);
+ assert.match(shown,/у партнёра «Петров Пётр Сергеевич»/);
+ assert.doesNotMatch(shown,/Сидоров Иван/);
+ assert.equal(JSON.stringify([f.main.rows,f.partner.rows]),before,'dry-run must not write');
+});
+
+test('unselected foreign duplicate and unselected master conflicts do not pollute selected preview',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[1][4]='https://meet.example/42';
+ f.main.rows.push(['Физика','Петров','p@example.edu','manager@example.edu',
+   'https://meet.example/43','Партнёр А']);
+ f.main.rows.push(['Физика','Петров','p@example.edu','manager@example.edu',
+   'https://meet.example/43','Партнёр А']);
+ f.partner.rows.push(['Физика','Петров','p@example.edu',
+   'manager@example.edu','https://meet.example/43']);
+ f.partner.rows.push(['Физика','Петров','p@example.edu',
+   'manager@example.edu','https://meet.example/43']);
+ const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'selected'});
+ assert.equal(preview.selectedCount,1);
+ assert.equal(preview.total,1);
+ assert.deepEqual(Array.from(preview.conflicts),[],
+   'unselected duplicates must not appear as selected-only conflicts');
+ const all=f.c.mtsPartnerRun_({dryRun:true,scope:'all'});
+ assert.ok(all.conflicts.length>=2,'full scan still reports unrelated duplicates');
+});
+
+test('selected source duplicate still blocks applying selected master row',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.partner.rows[1][4]='https://meet.example/42';
+ f.partner.rows.push(['Математика','Подмена','teacher@example.edu',
+   'manager@example.edu','https://meet.example/42']);
+ const before=JSON.stringify(f.main.rows);
+ const preview=f.c.mtsPartnerRun_({dryRun:true,scope:'selected'});
+ assert.ok(preview.conflicts.some(x=>/Одна ссылка/.test(x)));
+ const apply=f.c.mtsPartnerRun_({dryRun:false,scope:'selected'});
+ assert.ok(apply.conflicts.length);
+ assert.equal(apply.applied,0);
+ assert.equal(JSON.stringify(f.main.rows),before);
+});
+
+test('selected preview cannot be run from another active sheet',()=>{
+ const f=fixture({selectedRows:[2]});
+ f.c.SpreadsheetApp.getActiveSheet=()=>f.partner;
+ assert.throws(()=>f.c.mtsPartnerRun_({dryRun:true,scope:'selected'}),
+   /основной лист/);
 });
