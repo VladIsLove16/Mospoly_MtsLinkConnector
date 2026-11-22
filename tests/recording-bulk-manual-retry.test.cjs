@@ -4,7 +4,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const src=name=>fs.readFileSync(path.join(__dirname,'../src/'+name),'utf8');
 
 function fixture({status='Повтор конвертации',remoteState='canceled',
-  anotherOwnerBusy=false,postFails=false,selected=[2]}={}){
+  anotherOwnerBusy=false,postFails=false,selected=[2],
+  lockBusy=false,remoteApiFails=false}={}){
  const fields=['ID записи','ID сессии','ID конвертации','Статус конвертации',
    'Дата записи','Прогресс конвертации, %','Комментарий',
    'Размер исходной записи, байт','MP4 ссылка','Яндекс: путь',
@@ -19,7 +20,8 @@ function fixture({status='Повтор конвертации',remoteState='canc
    'ID записи':'1002','ID сессии':'7001','ID конвертации':'9002',
    'Статус конвертации':'waiting','Дата записи':'2026-11-12 12:00:00'
  });
- const calls=[],dialogs=[],events=[];
+ const calls=[],dialogs=[],events=[],lockCalls=[];
+ let lockHeld=false;
  const sheet={
    getName:()=> 'МТС Записи',
    getLastRow:()=>values.length+1,
@@ -56,7 +58,9 @@ function fixture({status='Повтор конвертации',remoteState='canc
      set:(key,val)=>{values[row-2][key]=String(val);}
    }),
    mtsRoomsListAll_:endpoint=>{
+     assert.equal(lockHeld,true,'remote preflight must be under ScriptLock');
      calls.push({method:'list',endpoint});
+     if(remoteApiFails)throw Error('MTS API test failure');
      if(endpoint==='eventsessions/endless')return [{
        id:7001,createdByUser:{id:270}
      }];
@@ -64,6 +68,7 @@ function fixture({status='Повтор конвертации',remoteState='canc
      throw Error('Unexpected list endpoint '+endpoint);
    },
    mtsRoomsApi_:(method,endpoint,body)=>{
+     assert.equal(lockHeld,true,'MTS GET/POST must be under ScriptLock');
      calls.push({method,endpoint,body});
      if(method==='get'&&endpoint==='records/conversions/9001')return old;
      if(method==='post'&&endpoint==='records/1001/conversions'){
@@ -75,14 +80,21 @@ function fixture({status='Повтор конвертации',remoteState='canc
    mtsRecSizeText_:()=> '0 МБ',
    mtsRecFillSourceInfo_:()=>{},
    mtsRecordingAuditEvent_:(...args)=>events.push(args),
-   LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+   LockService:{getScriptLock:()=>({
+     tryLock:ms=>{lockCalls.push('acquire:'+ms);
+       if(lockBusy)return false;
+       assert.equal(lockHeld,false);
+       lockHeld=true;return true;},
+     releaseLock(){assert.equal(lockHeld,true);lockHeld=false;lockCalls.push('release');}
+   })},
    Logger:{log:()=>{}},
    Utilities:{sleep:()=>{}},
    mtsRoomsError_:e=>{throw e;}
  });
  vm.runInContext(src('BulkOperations.js'),ctx,{filename:'BulkOperations.js'});
  vm.runInContext(src('RecordingRetryCanceled.js'),ctx,{filename:'RecordingRetryCanceled.js'});
- return {ctx,values,calls,dialogs,events};
+ return {ctx,values,calls,dialogs,events,lockCalls,
+   get lockHeld(){return lockHeld;}};
 }
 
 test('manual Selected launches operator-approved canceled retry once even with preserved old ID',()=>{
@@ -144,4 +156,41 @@ test('selected conversion without confirmed session owner reports why it skipped
  f.ctx.mtsBulkConvertSelected();
  assert.equal(f.calls.filter(c=>c.method==='post').length,0);
  assert.match(f.dialogs.at(-1)[1],/не удалось подтвердить владельца ID сессии 9999/);
+});
+
+
+test('manual conversion defers immediately when scheduler holds global ScriptLock',()=>{
+ const f=fixture({lockBusy:true});
+ const before=JSON.stringify(f.values);
+ const result=f.ctx.mtsBulkConvertSelected();
+ assert.equal(result.busy,true);
+ assert.equal(result.started,0);
+ assert.equal(result.selected,1);
+ assert.equal(JSON.stringify(f.values),before);
+ assert.deepEqual(f.calls,[],'no GET or POST before acquiring lock');
+ assert.deepEqual(f.lockCalls,['acquire:1000']);
+ assert.equal(f.lockHeld,false);
+ const message=f.dialogs.at(-1);
+ assert.equal(message[0],'Конвертация — очередь занята');
+ assert.match(message[1],/автопроверка или другая операция GAS/);
+ assert.match(message[1],/Ручной запуск НЕ выполнен/);
+ assert.match(message[1],/Выбрано строк: 1/);
+});
+
+test('remote preflight and conversion POST happen inside one acquired global lock',()=>{
+ const f=fixture({status:'Найдена, не конвертирована'});
+ const result=f.ctx.mtsBulkConvertSelected();
+ assert.equal(result.busy,false);
+ assert.equal(result.started,1);
+ assert.equal(f.calls.filter(x=>x.method==='post').length,1);
+ assert.deepEqual(f.lockCalls,['acquire:1000','release']);
+ assert.equal(f.lockHeld,false);
+});
+
+test('failed remote preflight releases global lock and never sends POST',()=>{
+ const f=fixture({remoteApiFails:true});
+ assert.throws(()=>f.ctx.mtsBulkConvertSelected(),/MTS API test failure/);
+ assert.equal(f.calls.filter(x=>x.method==='post').length,0);
+ assert.deepEqual(f.lockCalls,['acquire:1000','release']);
+ assert.equal(f.lockHeld,false);
 });
