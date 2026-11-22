@@ -89,7 +89,15 @@ function fixture(custom={}){
       if(endpoint.startsWith('converted-records?from='))return remote;
       throw Error('Unexpected list '+endpoint);
     },
-    mtsRecordingAuditEvent_:(...args)=>audit.push(args),
+    mtsRecordingAuditEvent_:(...args)=>{
+      audit.push(args);
+      if(custom.journalFromMark&&args[0]==='Повтор canceled'){
+        const [operation,_ctx,status,note]=args;
+        journalRows.push(['2026-11-22','','записи',status,
+          'Запись '+values['ID записи']+'; '+note,'2026-11-22',
+          operation,values['ID записи'],'','МТС/Яндекс']);
+      }
+    },
     mtsRecDiagSanitize_:s=>String(s).slice(0,150),
     mtsRecDiagObserve_:()=>diag.push(values['Статус конвертации']),
     SpreadsheetApp:{getUi:()=>ui,
@@ -352,4 +360,39 @@ test('fallback accepts Russian display date but refuses impossible calendar valu
       /Некорректная дата исходной записи/);
     assert.equal(f.posted,0);
   }
+});
+
+
+test('regression: exact audit text from mtsRecRetryMark_ authorizes state-only canceled retry',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'},journalFromMark:true});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.match(f.audit[0][3],
+    /Подтверждён переход canceled -> Повтор конвертации; прежняя конвертация 9001; запись 1001/);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  assert.equal(checked.recordId,'1001');
+  assert.equal(checked.oldId,'9001');
+  assert.equal(f.posted,0,'preflight must never POST');
+  assert.ok(f.api.some(([method,url])=>method==='get'&&url.includes('&id=1001&')),
+    'live original record must still be matched by exact ID');
+});
+
+test('journal approval must contain delimited exact IDs, not record or conversion prefixes',()=>{
+  for(const bad of [
+    {approvedRecordId:'10010'},
+    {approvedOldId:'90010'}
+  ]){
+    const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,...bad});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+      /не найдено подтверждённое разрешение/);
+    assert.equal(f.posted,0);
+  }
+});
+
+test('unapproved pending state with no journal remains blocked for safety',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'},
+    values:{'Статус конвертации':'Повтор конвертации'}});
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /не найдено подтверждённое разрешение/);
+  assert.equal(f.posted,0);
 });
