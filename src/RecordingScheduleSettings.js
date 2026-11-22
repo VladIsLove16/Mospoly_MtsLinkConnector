@@ -36,3 +36,52 @@ function mtsRecordingScheduleSettingsFromMenu(){
     .setWidth(580).setHeight(650);
   SpreadsheetApp.getUi().showModalDialog(out,'Расписание автоматизации');
 }
+
+/** Native dialogs remain usable if the Google Sheets HTML iframe is blank. */
+function mtsRecordingScheduleStatusNativeFromMenu(){
+  const ui=SpreadsheetApp.getUi(),info=mtsRecordingScheduleGetSettings();
+  const names={
+    meetings:'Партнёры и встречи',discover:'Поиск новых записей',
+    convert:'Запуск новых MP4',check:'Проверка конвертаций',
+    upload:'Загрузка на Яндекс',uploadCheck:'Проверка загрузок на Яндекс'
+  };
+  const modes={work:'Будни 09:00–18:00 МСК',always:'Круглосуточно',off:'Выключено'};
+  const lines=['Расписание действующего GAS (Москва):',
+    ...Object.keys(names).map(k=>names[k]+': '+
+      ((k==='meetings'||k==='discover')&&info.policy[k]==='work'?
+        'Штатные дневные окна по будням':modes[info.policy[k]])),
+    '',
+    'Общая автоматизация записей: '+(info.automationEnabled?'включена':'ВЫКЛЮЧЕНА'),
+    'Автозагрузка на Яндекс: '+(info.autoUploadEnabled?'разрешена':'выключена'),
+    '',
+    'Это сохранённые настройки. Для фактической работы нужны установленные триггеры.'];
+  ui.alert('Расписание автоматизации (без HTML)',lines.join('\n'),ui.ButtonSet.OK);
+  return info;
+}
+/** Narrowly changes only the conversion policy; never installs triggers. */
+function mtsRecordingScheduleConvert247NativeFromMenu(){
+  const ui=SpreadsheetApp.getUi();
+  const before=mtsRecordingScheduleGetSettings();
+  if(before.policy.convert==='always'){
+    ui.alert('Запуск MP4 уже настроен круглосуточно.\n'+
+      (before.automationEnabled?
+        'Автоматизация записей включена.':
+        'Автоматизация записей выключена: проверьте общие настройки и триггеры.'));
+    return before;
+  }
+  if(ui.alert('Включить круглосуточную конвертацию MP4',
+    'Сейчас новые конвертации: '+
+      (before.policy.convert==='work'?'только по будням 09:00–18:00 МСК':'выключены')+
+      '.\n\nРазрешить запуск новых MP4 и уже одобренных повторов '+
+      '24 часа в сутки, включая выходные?\n'+
+      'Поиск записей, партнёры, встречи и загрузка на Яндекс останутся без изменений.\n'+
+      'Триггеры пересоздавать не нужно.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return before;
+  const updated=mtsRecordingScheduleSaveSettings({...before.policy,convert:'always'});
+  ui.alert('Запуск MP4: круглосуточно.\n'+
+    (updated.automationEnabled?
+      'Автоматизация записей включена.':
+      'Автоматизация записей выключена: включите её и проверьте триггеры.')+
+    '\nНастройка действует со следующего запуска планировщика.');
+  return updated;
+}

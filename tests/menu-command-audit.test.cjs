@@ -49,16 +49,18 @@ function fixture(){
   mtsMeetingAutoParticipantsToggleFromMenu:()=>{calls.push(['meeting-auto:participants']);return {changed:true};},
   mtsDeleteAll:()=>{throw Error('Delete rejected by safety check');},
   mtsRecordingScheduleSettingsFromMenu:()=>{calls.push(['schedule-dialog']);},
+  mtsRecordingScheduleStatusNativeFromMenu:()=>{calls.push(['schedule-native:status']);return {policy:{convert:'work'}};},
+  mtsRecordingScheduleConvert247NativeFromMenu:()=>{calls.push(['schedule-native:convert247']);return {policy:{convert:'always'}};},
   mtsUnifiedStatusFromMenu:()=>undefined
  });
  vm.runInContext(source,ctx,{filename:'Menu.js'});
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 83 commands are routed through declared static journal wrappers',()=>{
+test('all 85 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,83);
+ assert.equal(f.items.length,85);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -288,4 +290,23 @@ test('every row-based Meetings command offers Selected and All in the same subme
  assert.equal(all.scope,'all');
  assert.deepEqual(f.calls.map(x=>x[0]),['retry-link:selected','retry-link:all']);
  assert.equal(f.audits.length,4);
+});
+
+
+test('native schedule fallback is visible, status is quiet, change is journaled',()=>{
+ const f=fixture();f.ctx.onOpen();
+ for(const handler of [
+  'mtsLogged_mtsRecordingScheduleStatusNativeFromMenu',
+  'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu'
+ ]){
+   const hit=f.items.find(item=>item.handler===handler);
+   assert.ok(hit);
+   assert.match(hit.label,/без HTML/);
+ }
+ assert.equal(f.ctx.mtsLogged_mtsRecordingScheduleStatusNativeFromMenu().policy.convert,'work');
+ assert.deepEqual(f.calls,[['schedule-native:status']]);
+ assert.equal(f.audits.length,0,'read-only status must remain audit-quiet');
+ assert.equal(f.ctx.mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu().policy.convert,'always');
+ assert.deepEqual(f.calls,[['schedule-native:status'],['schedule-native:convert247']]);
+ assert.deepEqual(f.audits.map(v=>v[3]),['вызвана','обработчик вернулся']);
 });

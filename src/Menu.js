@@ -109,7 +109,9 @@ function onOpen(){
       .addItem('Передать ссылки — весь лист', 'mtsLogged_mtsPartnerDeliverAll'));
 
   const settings=ui.createMenu('Настройки')
-    .addItem('Расписание обработки встреч и записей', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
+    .addItem('Расписание обработки встреч и записей (HTML)', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
+    .addItem('Показать расписание (без HTML)', 'mtsLogged_mtsRecordingScheduleStatusNativeFromMenu')
+    .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu')
     .addSubMenu(ui.createMenu('Листы и отображение')
       .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
       .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets'))
@@ -411,7 +413,16 @@ function mtsLogged_mtsPartnerDeliverAll(){
 }
 function mtsLogged_mtsRecordingScheduleSettingsFromMenu(){
   return mtsMenuAuditRun_('Настройки',
-    'Расписание обработки встреч и записей',()=>mtsRecordingScheduleSettingsFromMenu(),true);
+    'Расписание обработки встреч и записей (HTML)',()=>mtsRecordingScheduleSettingsFromMenu(),true);
+}
+function mtsLogged_mtsRecordingScheduleStatusNativeFromMenu(){
+  return mtsMenuAuditRun_('Настройки',
+    'Показать расписание (без HTML)',()=>mtsRecordingScheduleStatusNativeFromMenu(),true);
+}
+function mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu(){
+  return mtsMenuAuditRun_('Настройки',
+    'Запуск MP4 — круглосуточно (без HTML)',
+    ()=>mtsRecordingScheduleConvert247NativeFromMenu());
 }
 function mtsLogged_mtsRecLayoutSetupFromMenu(){
   return mtsMenuAuditRun_("Настройки","Настроить лист «МТС Записи» (порядок и видимость)",()=>mtsRecLayoutSetupFromMenu());
