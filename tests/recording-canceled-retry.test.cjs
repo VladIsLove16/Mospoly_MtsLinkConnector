@@ -336,3 +336,20 @@ test('fallback refuses a pre-POST marker in another local row for same owner',()
     /неподтверждённый запрос/);
   assert.equal(f.posted,0);
 });
+
+
+test('fallback accepts Russian display date but refuses impossible calendar values',()=>{
+  const okay=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,
+    values:{'Дата записи':'12.11.2026 14:39:18'}});
+  okay.ctx.mtsRecRetryMark_(okay.c);
+  assert.equal(okay.ctx.mtsRecRetryCheckCanceled_(okay.c).oldId,'9001');
+  assert.equal(okay.posted,0);
+  for(const date of ['32.11.2026 14:00','2026-02-30T12:00:00Z']){
+    const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,
+      values:{'Дата записи':date}});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+      /Некорректная дата исходной записи/);
+    assert.equal(f.posted,0);
+  }
+});
