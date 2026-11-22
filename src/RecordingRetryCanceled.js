@@ -69,7 +69,13 @@ function mtsRecRetryApprovedInJournal_(recordId,oldId){
   const opCol=col('Тип операции'),idCol=col('ID записи'),
     statusCol=col('Результат'),noteCol=col('Сообщение');
   if(!opCol||!idCol||!statusCol||!noteCol)return false;
-  const expected='старая конвертация '+oldId+'; запись '+recordId;
+  // mtsRecRetryMark_ actually journals «; прежняя конвертация ID; запись ID».
+  // Match the exact delimited pair, not an ID prefix or a similar record.
+  // Retain «старая» only for compatibility with historic approval text.
+  const expected=[
+    '; прежняя конвертация '+oldId+'; запись '+recordId,
+    '; старая конвертация '+oldId+'; запись '+recordId
+  ];
   const width=Math.max(opCol,idCol,statusCol,noteCol);
   // Newest approvals first; do not guess from order or a similar record ID.
   for(let end=sh.getLastRow();end>=2;){
@@ -81,7 +87,9 @@ function mtsRecRetryApprovedInJournal_(recordId,oldId){
          String(row[idCol-1]).trim()!==recordId||
          String(row[statusCol-1]).trim()!=='ожидает')continue;
       const note=String(row[noteCol-1]||'');
-      if(note.includes(expected))return true;
+      if(expected.some(pair=>note.includes(pair))&&
+         /Подтверждён переход (?:canceled|cancelled) -> Повтор конвертации/.test(note))
+        return true;
     }
     end=start-1;
   }
