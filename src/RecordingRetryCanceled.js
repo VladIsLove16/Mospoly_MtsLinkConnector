@@ -53,6 +53,91 @@ function mtsRecRetryRecordDate_(value){
   return date;
 }
 /**
+ * The documented GET /records/conversions/{id} response contains state only.
+ * For old canceled conversions omitted by converted-records, use the already
+ * recorded, explicit operator approval as LOCAL provenance of the old ID pair.
+ * Never treat an editable "Повтор конвертации" cell by itself as approval.
+ *
+ * A missing/unreadable journal is fail-closed; no extra storage/queue is made.
+ */
+function mtsRecRetryApprovedInJournal_(recordId,oldId){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  const sh=book&&book.getSheetByName('МТС Журнал');
+  if(!sh||sh.getLastRow()<2)return false;
+  const headings=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
+  const col=name=>headings.indexOf(name)+1;
+  const opCol=col('Тип операции'),idCol=col('ID записи'),
+    statusCol=col('Результат'),noteCol=col('Сообщение');
+  if(!opCol||!idCol||!statusCol||!noteCol)return false;
+  const expected='старая конвертация '+oldId+'; запись '+recordId;
+  const width=Math.max(opCol,idCol,statusCol,noteCol);
+  // Newest approvals first; do not guess from order or a similar record ID.
+  for(let end=sh.getLastRow();end>=2;){
+    const start=Math.max(2,end-299);
+    const values=sh.getRange(start,1,end-start+1,width).getDisplayValues();
+    for(let i=values.length-1;i>=0;i--){
+      const row=values[i];
+      if(String(row[opCol-1]).trim()!=='Повтор canceled'||
+         String(row[idCol-1]).trim()!==recordId||
+         String(row[statusCol-1]).trim()!=='ожидает')continue;
+      const note=String(row[noteCol-1]||'');
+      if(note.includes(expected))return true;
+    }
+    end=start-1;
+  }
+  return false;
+}
+/** Secondary live proof of the TARGET recording, not the old conversion.
+ * MTS documents the 'id' filter for GET /records, with required 'from'.
+ */
+function mtsRecRetryVerifySource_(c,recordId,sessionId){
+  const stamp=String(c.get('Дата записи')||'').trim();
+  if(!stamp)throw Error('Нет даты исходной записи для сверки с МТС.');
+  const iso=/^(\d{4})-(\d{2})-(\d{2})(?:[ T].*)?$/.exec(stamp);
+  const ru=/^(\d{2})\.(\d{2})\.(\d{4})(?:[ T].*)?$/.exec(stamp);
+  if(!iso&&!ru)
+    throw Error('Дата записи не в подтверждаемом формате; повтор заблокирован.');
+  const year=Number(iso?iso[1]:ru[3]),
+    month=Number(iso?iso[2]:ru[2]),day=Number(iso?iso[3]:ru[1]);
+  const ms=Date.UTC(year,month-1,day),date=new Date(ms);
+  if(!Number.isFinite(ms)||date.getUTCFullYear()!==year||
+     date.getUTCMonth()+1!==month||date.getUTCDate()!==day||
+     ms>Date.now()+86400000)
+    throw Error('Некорректная дата исходной записи для сверки с МТС.');
+  const from=new Date(Math.max(0,ms-2*86400000))
+    .toISOString().slice(0,10)+' 00:00:00';
+  const response=mtsRoomsApi_('get','records?from='+encodeURIComponent(from)+
+    '&id='+encodeURIComponent(recordId)+'&limit=100&offset=0');
+  const records=mtsRoomsItems_(response);
+  const found=records.filter(item=>item&&String(item.id||'')===recordId);
+  if(found.length!==1)
+    throw Error('МТС не подтвердил исходную онлайн-запись '+recordId+
+      ' по точному ID (совпадений: '+found.length+').');
+  const remoteSession=String(found[0].eventSession&&found[0].eventSession.id||'');
+  if(remoteSession!==sessionId)
+    throw Error('МТС не подтвердил сессию исходной записи '+recordId+
+      ': ожидалась '+sessionId+', получена '+(remoteSession||'не указана')+'.');
+  if(found[0].isDeleted===true)
+    throw Error('Исходная онлайн-запись удалена в МТС.');
+  return true;
+}
+function mtsRecRetryLocalUnique_(c,recordId,oldId){
+  const sh=c.sh,n=sh.getLastRow()-1,cols=mtsRecColumns_(sh);
+  const recCol=cols[mtsRoomsNormalize_('ID записи')],
+    conversionCol=cols[mtsRoomsNormalize_('ID конвертации')];
+  if(!recCol||!conversionCol)throw Error('Нет колонок ID записи/конвертации.');
+  if(n<1)return;
+  const recs=sh.getRange(2,recCol,n,1).getDisplayValues();
+  const conversions=sh.getRange(2,conversionCol,n,1).getDisplayValues();
+  for(let i=0;i<n;i++){
+    if(i+2===c.row)continue;
+    if(String(recs[i][0]||'').trim()===recordId)
+      throw Error('Исходная запись '+recordId+' дублируется в строке '+(i+2)+'.');
+    if(String(conversions[i][0]||'').trim()===oldId)
+      throw Error('Старый ID конвертации '+oldId+' также указан в строке '+(i+2)+'.');
+  }
+}
+/**
  * All checks are read-only; a failed check leaves the sheet unchanged.
  * Old conversion must be canceled both locally and at the source.
  */
@@ -97,11 +182,31 @@ function mtsRecRetryCheckCanceled_(c,opts){
     mtsRoomsListAll_('converted-records?from='+encodeURIComponent(from));
   const same=history.filter(item=>item&&item.recordFile&&
     String(item.recordFile.id)===recordId);
-  // The converted-records listing can omit old canceled jobs. A fresh GET
-  // /records/conversions/{oldId} is authoritative for old status/identity.
-  // If that GET provides no record identity, require exact ID in the listing.
-  if(remoteRecord==null&&!same.some(item=>String(item.id)===oldId))
-    throw Error('МТС не подтвердил, какой записи принадлежит старая конвертация.');
+  // If the exact old conversion appears in history, its ID must never
+  // contradict the chosen record or session, regardless of local approval.
+  for(const item of history){
+    if(!item||String(item.id||'')!==oldId)continue;
+    const id=item.recordFile&&item.recordFile.id;
+    const sess=item.recordFile&&item.recordFile.eventSession&&
+      item.recordFile.eventSession.id;
+    if(id!=null&&String(id)!==recordId)
+      throw Error('Старая конвертация в списке МТС относится к другой записи.');
+    if(sess!=null&&String(sess)!==sessionId)
+      throw Error('Старая конвертация в списке МТС относится к другой сессии.');
+  }
+  // The official conversion-status GET is state-only. A canceled job can
+  // disappear from the converted-records listing, so don't require fields
+  // that MTS never promised. The fallback is permitted ONLY with an earlier
+  // exact operator approval in the protected journal and a fresh exact GET
+  // of the online recording. A forged status cell is not sufficient.
+  if(remoteRecord==null&&!same.some(item=>String(item.id)===oldId)){
+    if(!mtsRecRetryApprovedInJournal_(recordId,oldId))
+      throw Error('Статус старой конвертации canceled подтверждён, но её ID записи '+
+        'недоступен в API. В «МТС Журнал» не найдено подтверждённое разрешение '+
+        'повтора именно этой пары ID; повтор заблокирован.');
+    mtsRecRetryLocalUnique_(c,recordId,oldId);
+    mtsRecRetryVerifySource_(c,recordId,sessionId);
+  }
 
   // Another conversion of this record may already exist. Failure/cancelation
   // of older attempts is acceptable, a completed or active/unknown state is not.
