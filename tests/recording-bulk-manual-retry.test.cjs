@@ -5,7 +5,7 @@ const src=name=>fs.readFileSync(path.join(__dirname,'../src/'+name),'utf8');
 
 function fixture({status='Повтор конвертации',remoteState='canceled',
   anotherOwnerBusy=false,postFails=false,selected=[2],
-  lockBusy=false,remoteApiFails=false}={}){
+  lockBusy=false,remoteApiFails=false,remoteConversion=null}={}){
  const fields=['ID записи','ID сессии','ID конвертации','Статус конвертации',
    'Дата записи','Прогресс конвертации, %','Комментарий',
    'Размер исходной записи, байт','MP4 ссылка','Яндекс: путь',
@@ -35,7 +35,8 @@ function fixture({status='Повтор конвертации',remoteState='canc
    alert:(...args)=>{dialogs.push(args);return 'YES';}};
  const old={id:9001,state:remoteState,
    recordFile:{id:1001,eventSession:{id:7001}}};
- const remote=status==='Найдена, не конвертирована'?[]:[old];
+ const remote=remoteConversion?[remoteConversion]:
+   status==='Найдена, не конвертирована'?[]:[old];
  if(anotherOwnerBusy)remote.push({id:9002,state:'waiting',
    recordFile:{id:1002,eventSession:{id:7001}}});
  let fail=postFails;
@@ -193,4 +194,65 @@ test('failed remote preflight releases global lock and never sends POST',()=>{
  assert.equal(f.calls.filter(x=>x.method==='post').length,0);
  assert.deepEqual(f.lockCalls,['acquire:1000','release']);
  assert.equal(f.lockHeld,false);
+});
+
+
+test('unambiguous terminal and active statuses count as skipped without noisy explanations',()=>{
+ for(const status of ['completed','waiting','processing','canceled','cancelled',
+   'failed','error','Конвертация уже выполняется']){
+   const f=fixture({status});
+   const before=JSON.stringify(f.values);
+   const result=f.ctx.mtsBulkConvertSelected();
+   assert.equal(result.busy,false);
+   assert.equal(result.started,0);
+   assert.equal(result.skipped,1);
+   const message=f.dialogs.at(-1)[1];
+   assert.match(message,/Пропущено: 1/);
+   assert.doesNotMatch(message,/Причины пропуска|Строка 2|Статус конвертации/);
+   assert.equal(f.calls.filter(x=>x.method==='post').length,0,
+     'status '+status+' must never trigger a new conversion');
+   assert.equal(JSON.stringify(f.values),before,
+     'status '+status+' must not be modified');
+ }
+});
+
+test('uncertain request markers and unknown statuses retain actionable skip explanations',()=>{
+ for(const status of ['Запрос отправлен — проверить',
+   'Ошибка запуска — проверить вручную','неизвестное состояние','']){
+   const f=fixture({status});
+   f.ctx.mtsBulkConvertSelected();
+   const report=f.dialogs.at(-1)[1];
+   assert.match(report,/Пропущено: 1/);
+   assert.match(report,/Причины пропуска:/);
+   assert.match(report,/Строка 2, запись 1001:/);
+   assert.equal(f.calls.filter(x=>x.method==='post').length,0);
+ }
+});
+
+test('a discovered completed remote conversion is adopted but not listed as a skip problem',()=>{
+ const f=fixture({status:'Найдена, не конвертирована',
+   remoteConversion:{id:9001,state:'completed',
+     recordFile:{id:1001,eventSession:{id:7001}}}});
+ const out=f.ctx.mtsBulkConvertSelected();
+ assert.equal(out.skipped,1);
+ assert.equal(out.started,0);
+ assert.equal(f.values[0]['ID конвертации'],'9001');
+ assert.equal(f.values[0]['Статус конвертации'],'completed');
+ const report=f.dialogs.at(-1)[1];
+ assert.match(report,/Пропущено: 1/);
+ assert.doesNotMatch(report,/Причины пропуска|Строка 2|статус completed/);
+ assert.equal(f.calls.filter(x=>x.method==='post').length,0);
+});
+
+test('an ambiguous remote failed attempt retains its diagnostic explanation',()=>{
+ const f=fixture({status:'Найдена, не конвертирована',
+   remoteConversion:{id:9001,state:'failed',
+     recordFile:{id:1001,eventSession:{id:7001}}}});
+ const out=f.ctx.mtsBulkConvertSelected();
+ assert.equal(out.skipped,1);
+ const report=f.dialogs.at(-1)[1];
+ assert.match(report,/Причины пропуска/);
+ assert.match(report,/Строка 2, запись 1001: МТС уже знает конвертацию 9001/);
+ assert.match(report,/статус failed/);
+ assert.equal(f.calls.filter(x=>x.method==='post').length,0);
 });
