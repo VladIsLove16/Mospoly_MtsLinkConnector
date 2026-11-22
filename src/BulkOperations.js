@@ -584,6 +584,15 @@ function mtsBulkRemoteConversions_(selected, owners) {
   return {conversions,busy,history:remote};
 }
 
+/** Self-explanatory statuses do not need a line-by-line skip explanation.
+ * Keep them in the total skipped count; never suppress ambiguous/unknown
+ * request states or an actionable API/owner error.
+ */
+function mtsBulkConvertSkipIsClear_(status){
+  const state=String(status||'').trim().toLowerCase();
+  return ['completed','waiting','processing','конвертация уже выполняется',
+    'canceled','cancelled','failed','error'].includes(state);
+}
 function mtsBulkConvertSelected() { return mtsBulkConvert_('selected'); }
 function mtsBulkConvertAll() { return mtsBulkConvert_('all'); }
 function mtsBulkConvert_(scope) {
@@ -639,9 +648,10 @@ function mtsBulkConvert_(scope) {
         const recordId=c.get('ID записи');
         const owner=owners.get(c.get('ID сессии'));
         const status=c.get('Статус конвертации');
-        const skip=reason=>{
+        const skip=(reason,needsExplanation=true)=>{
           stats['Пропущено']++;
-          skipped.push('Строка '+row+', запись '+(recordId||'?')+': '+reason);
+          if(needsExplanation)
+            skipped.push('Строка '+row+', запись '+(recordId||'?')+': '+reason);
         };
         // A canceled conversion keeps its old ID until the API confirms that
         // it belongs to the same record, is still canceled and has no other
@@ -671,9 +681,8 @@ function mtsBulkConvert_(scope) {
               stats['Новых запусков']++;
               busyOwners.add(owner);usedOwners.add(owner);
             }else if(result.adopted){
-              stats['Пропущено']++;
-              skipped.push('Строка '+row+': МТС подтвердил уже выполняющуюся конвертацию '+
-                result.newId+'; повторный запрос не отправлен.');
+              // The row is now explicitly marked as already running.
+              skip('',false);
               busyOwners.add(owner);usedOwners.add(owner);
             }
           }catch(e){
@@ -688,7 +697,8 @@ function mtsBulkConvert_(scope) {
         // with an older remote conversion discovered in the history listing.
         if(!/^Найдена, не конвертирована$/i.test(status)){
           skip('статус «'+status+'» не разрешает новый запуск; '+
-            'существующий/неподтверждённый запрос не перезаписывается.');
+            'существующий/неподтверждённый запрос не перезаписывается.',
+            !mtsBulkConvertSkipIsClear_(status));
           continue;
         }
         if(c.get('ID конвертации')){
@@ -705,7 +715,9 @@ function mtsBulkConvert_(scope) {
             c.set('Прогресс конвертации, %',progress);
           c.set('Комментарий','Конвертация обнаружена в МТС Линк; повтор не запускался.');
           skip('МТС уже знает конвертацию '+prior.id+
-            ' (статус '+String(prior.state||'waiting')+'); новый запрос не отправлен.');
+            ' (статус '+String(prior.state||'неизвестен')+'); новый запрос не отправлен.',
+            !['completed','waiting','processing','конвертация уже выполняется']
+              .includes(String(prior.state||'').trim().toLowerCase()));
           continue;
         }
         if(!/^\d+$/.test(recordId)){skip('нет числового ID записи.');continue;}
