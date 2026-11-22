@@ -55,7 +55,7 @@ function fixture(custom={}){
       posted++;
       if(custom.postError)throw Error(custom.postError);
       if(custom.postNoId)return {};
-      return {id:9002};
+      return {id:custom.postSameOldId?9001:9002};
     },
     mtsRoomsListAll_:endpoint=>{
       api.push(['list',endpoint]);
@@ -179,4 +179,15 @@ test('menu exposes individual and one-click bulk retry, never unattended retries
   assert.match(menu,/function mtsLogged_mtsRecRetryCanceledSelected/);
   const automation=fs.readFileSync(path.join(__dirname,'../src/RecordingAutomation.js'),'utf8');
   assert.match(automation,/Повтор конвертации/);
+});
+
+
+test('old canceled conversion ID returned by POST is not accepted as a new waiting job',()=>{
+  const f=fixture({postSameOldId:true});
+  f.ctx.mtsRecRetryMark_(f.c);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetrySubmit_(f.c,checked),/Не повторяйте вручную/);
+  assert.equal(f.values['Статус конвертации'],'Ошибка запуска — проверить вручную');
+  assert.equal(f.values['ID конвертации'],'');
+  assert.equal(f.posted,1);
 });
