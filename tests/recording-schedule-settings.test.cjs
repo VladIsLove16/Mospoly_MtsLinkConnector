@@ -7,7 +7,7 @@ const form=fs.readFileSync(path.join(__dirname,'../src/RecordingScheduleDialog.h
 function fixture(){
   const props=new Map([['MTS_AUTO_ENABLED','true'],['MTS_AUTO_RECORDINGS','true'],
     ['MTS_RECORD_SCHEDULE_ENABLED','true'],['MTS_RECORD_AUTO_UPLOAD','true']]);
-  const audit=[],ui=[],readFiles=[];
+  const audit=[],ui=[],readFiles=[],alerts=[];let approve=true;
   const context=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({
       getProperty:k=>props.get(k)||'',setProperty:(k,v)=>props.set(k,v),
@@ -19,11 +19,15 @@ function fixture(){
     mtsAuditWrite_:(...args)=>audit.push(args),Logger:{log:()=>{}},
     HtmlService:{createHtmlOutputFromFile:name=>{
       readFiles.push(name);return {setWidth(){return this;},setHeight(){return this;}};}},
-    SpreadsheetApp:{getUi:()=>({showModalDialog:(...args)=>ui.push(args)})}
+    SpreadsheetApp:{getUi:()=>({
+      showModalDialog:(...args)=>ui.push(args),
+      ButtonSet:{OK:'OK',YES_NO:'YES_NO'},Button:{YES:'YES'},
+      alert:(...args)=>{alerts.push(args);return approve?'YES':'NO';}
+    })}
   });
   vm.runInContext(schedule,context);
   vm.runInContext(settings,context);
-  return {context,props,audit,ui,readFiles};
+  return {context,props,audit,ui,readFiles,alerts,setApprove:v=>{approve=v;}};
 }
 test('unconfigured project starts new MP4 jobs and checks round the clock',()=>{
   const {context:c}=fixture();
@@ -80,4 +84,58 @@ test('client form saves via Apps Script and has choices for all operations',()=>
   assert.match(form,/mtsRecordingScheduleSaveSettings/);
   assert.match(form,/Круглосуточно/);
   assert.doesNotMatch(form,/MTS_TOKEN|MTS_YANDEX_TOKEN/);
+});
+
+
+test('native text-only status shows saved policy and never renders HTML',()=>{
+ const f=fixture();
+ f.context.mtsRecordingScheduleSaveSettings({
+   ...f.context.mtsRecordingScheduleConfig_(),convert:'work',check:'off'
+ });
+ f.audit.length=0;
+ const original=f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1');
+ const result=f.context.mtsRecordingScheduleStatusNativeFromMenu();
+ assert.equal(result.policy.convert,'work');
+ const message=f.alerts.at(-1)[1];
+ assert.match(message,/Запуск новых MP4: Будни 09:00–18:00 МСК/);
+ assert.match(message,/Проверка конвертаций: Выключено/);
+ assert.match(message,/Общая автоматизация записей: включена/);
+ assert.equal(f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1'),original);
+ assert.equal(f.audit.length,0);
+ assert.equal(f.readFiles.length,0);
+});
+
+test('native 24/7 command updates only MP4 policy after explicit consent',()=>{
+ const f=fixture(),c=f.context;
+ c.mtsRecordingScheduleSaveSettings({...c.mtsRecordingScheduleConfig_(),
+   convert:'work',upload:'off',check:'work'});
+ f.audit.length=0;
+ f.setApprove(false);
+ const prior=f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1');
+ c.mtsRecordingScheduleConvert247NativeFromMenu();
+ assert.equal(f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1'),prior);
+ assert.equal(f.audit.length,0);
+ f.setApprove(true);
+ const result=c.mtsRecordingScheduleConvert247NativeFromMenu();
+ assert.equal(result.policy.convert,'always');
+ assert.equal(result.policy.upload,'off');
+ assert.equal(result.policy.check,'work');
+ assert.equal(result.policy.discover,'work');
+ assert.equal(result.policy.meetings,'work');
+ assert.equal(f.audit.length,1);
+ assert.match(f.audit[0][4],/convert: work → always/);
+ assert.equal(f.readFiles.length,0);
+ assert.equal(c.mtsRecordingScheduleConvert247NativeFromMenu().policy.convert,'always');
+ assert.equal(f.audit.length,1);
+});
+
+test('native 24/7 setting never implicitly enables disabled automation',()=>{
+ const f=fixture(),c=f.context;
+ c.mtsRecordingScheduleSaveSettings({...c.mtsRecordingScheduleConfig_(),convert:'off'});
+ f.props.set('MTS_RECORD_SCHEDULE_ENABLED','false');
+ const result=c.mtsRecordingScheduleConvert247NativeFromMenu();
+ assert.equal(result.policy.convert,'always');
+ assert.equal(result.automationEnabled,false);
+ assert.equal(f.props.get('MTS_RECORD_SCHEDULE_ENABLED'),'false');
+ assert.match(f.alerts.at(-1)[0],/Автоматизация записей выключена/);
 });
