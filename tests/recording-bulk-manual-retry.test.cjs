@@ -33,7 +33,7 @@ function fixture({status='Повтор конвертации',remoteState='canc
    alert:(...args)=>{dialogs.push(args);return 'YES';}};
  const old={id:9001,state:remoteState,
    recordFile:{id:1001,eventSession:{id:7001}}};
- const remote=[old];
+ const remote=status==='Найдена, не конвертирована'?[]:[old];
  if(anotherOwnerBusy)remote.push({id:9002,state:'waiting',
    recordFile:{id:1002,eventSession:{id:7001}}});
  let fail=postFails;
