@@ -61,12 +61,13 @@ test('a disabled schedule never invokes API helpers',()=>{
   assert.equal(f.ctx.mtsRecordingScheduleMorning().skipped,true);
   assert.equal(f.calls.length,0);
 });
-test('nights and weekends check existing MP4 without discovery or new conversions',()=>{
+test('nights and weekends allow MP4 starts and checks, but not new discovery',()=>{
   for(const scenario of [{hour:8},{hour:18},{weekday:'2026-10-31',hour:11}]){
     const f=fixture(scenario);
     assert.equal(f.ctx.mtsRecordingScheduleMorning().skipped,true);
     assert.equal(f.ctx.mtsRecordingSchedulePoll().mode,'poll');
-    assert.deepEqual(f.calls,['check','uploadCheck']);
+    assert.deepEqual(f.calls,['index','check','convert','uploadCheck']);
+    assert.equal(f.calls.includes('discover'),false);
   }
 });
 test('nighttime and weekends remain fully idle with an empty queue',()=>{
@@ -273,6 +274,22 @@ test('saved work-only policy disables nighttime polling without rebuilding trigg
   f.properties.set('MTS_RECORD_WORKFLOW_SCHEDULE_V1',JSON.stringify(policy()));
   assert.equal(f.ctx.mtsRecordingSchedulePoll().mode,'poll');
   assert.deepEqual(f.calls,['check','uploadCheck']);
+});
+test('unsaved default processes unconverted backlog on weekends, no extra discovery',()=>{
+  const f=fixture({weekday:'2026-10-31',hour:23,active:false});
+  f.rows[0]=['Найдена, не конвертирована','','','','','','15','100'];
+  const out=f.ctx.mtsRecordingSchedulePoll();
+  assert.equal(out.mode,'poll');
+  assert.deepEqual(f.calls,['index','check','convert','uploadCheck']);
+  assert.equal(f.calls.includes('discover'),false);
+});
+test('an explicitly saved work-only convert policy is honored on weekends',()=>{
+  const f=fixture({weekday:'2026-10-31',hour:23,active:false,
+    schedulePolicy:policy({convert:'work'})});
+  f.rows[0]=['Найдена, не конвертирована','','','','','','15','100'];
+  assert.equal(f.ctx.mtsRecordingSchedulePending_(),false);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.calls.length,0);
 });
 test('convert may be enabled overnight explicitly without enabling discovery',()=>{
   const f=fixture({hour:23,active:false,schedulePolicy:policy({convert:'always'})});
