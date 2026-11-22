@@ -228,7 +228,13 @@ test('legacy nine-column monitor is upgraded without losing existing headings or
  f.ctx.mtsMonitorRefresh_();
  assert.deepEqual(old.getRange(4,1,1,9).getDisplayValues()[0],names);
  assert.equal(old.getRange(4,10).getDisplayValues()[0][0],'Аккаунт');
- assert.equal(old.getRange(5,10).getDisplayValues()[0][0],'room270@example.edu');
+ const rendered=[...f.outputs[0].cells.entries()];
+ const match=rendered.find(([key,value])=>
+   /^\d+:4$/.test(key)&&String(value).includes('ID 101'));
+ assert.ok(match,'waiting ID 101 remains in the view after sorting');
+ const renderedRow=Number(match[0].split(':')[0]);
+ assert.equal(old.getRange(renderedRow,10).getDisplayValues()[0][0],
+   'room270@example.edu');
  assert.equal(f.outputs.length,1,'no extra monitor tab is created');
 });
 
