@@ -25,31 +25,31 @@ function fixture(){
   vm.runInContext(settings,context);
   return {context,props,audit,ui,readFiles};
 }
-test('unconfigured project defaults to daytime writes and overnight checks/uploads',()=>{
+test('unconfigured project starts new MP4 jobs and checks round the clock',()=>{
   const {context:c}=fixture();
   const cfg=c.mtsRecordingScheduleConfig_();
   assert.equal(cfg.meetings,'work');
   assert.equal(cfg.discover,'work');
-  assert.equal(cfg.convert,'work');
+  assert.equal(cfg.convert,'always');
   assert.equal(cfg.check,'always');
   assert.equal(cfg.upload,'always');
   assert.equal(cfg.uploadCheck,'always');
-  assert.equal(c.mtsRecordingScheduleAllowed_('convert'),false);
+  assert.equal(c.mtsRecordingScheduleAllowed_('convert'),true);
   assert.equal(c.mtsRecordingScheduleAllowed_('check'),true);
 });
 test('settings are validated and saved to exactly one Script Property',()=>{
   const f=fixture(),before=f.context.mtsRecordingScheduleConfig_();
-  const next={...before,convert:'always',uploadCheck:'work'};
+  const next={...before,convert:'work',uploadCheck:'work'};
   const result=f.context.mtsRecordingScheduleSaveSettings(next);
-  assert.equal(result.policy.convert,'always');
+  assert.equal(result.policy.convert,'work');
   assert.equal(result.policy.uploadCheck,'work');
-  assert.equal(f.context.mtsRecordingScheduleAllowed_('convert'),true);
+  assert.equal(f.context.mtsRecordingScheduleAllowed_('convert'),false);
   assert.equal(f.context.mtsRecordingScheduleAllowed_('uploadCheck'),false);
-  assert.equal(JSON.parse(f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1')).convert,'always');
+  assert.equal(JSON.parse(f.props.get('MTS_RECORD_WORKFLOW_SCHEDULE_V1')).convert,'work');
   assert.equal(f.audit.length,1);
   assert.equal(f.audit[0][5],'Расписание обработки');
-  assert.match(f.audit[0][4],/convert: work → always/);
-  assert.equal(f.context.mtsRecordingScheduleSaveSettings(next).policy.convert,'always');
+  assert.match(f.audit[0][4],/convert: always → work/);
+  assert.equal(f.context.mtsRecordingScheduleSaveSettings(next).policy.convert,'work');
   assert.equal(f.audit.length,1,'identical value is not a new configuration change');
 });
 test('unsupported 24h discovery and meetings modes are rejected',()=>{
