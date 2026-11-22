@@ -601,16 +601,30 @@ function mtsBulkConvert_(scope) {
       'Размер MP4 будет известен после обработки.\n'+
       'Не более одной новой конвертации на владельца за запуск.\n'+
       'Статус «Повтор конвертации» проверяется отдельно по старому ID.')) return;
-    const endless=mtsRoomsListAll_('eventsessions/endless');
-    const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
-      .map(x=>[String(x.id),String(x.createdByUser.id)]));
-    // Читаем удалённый журнал МТС Линк прежде, чем создавать новые задачи.
-    // Если API недоступен, пакет не начнётся: безопасность важнее скорости.
-    const remote=mtsBulkRemoteConversions_(selected,owners);
-    const busyOwners=remote.busy;
-    const usedOwners=new Set();
-    const began=Date.now();
-    mtsBulkLock_(() => {
+    // The 10-minute poll holds the SAME global ScriptLock as manual work,
+    // regardless of owner/account. Never query MTS outside that lock: the
+    // scheduler may submit a conversion between a remote preflight and POST.
+    const lock=LockService.getScriptLock();
+    if(!lock.tryLock(1000)){
+      mtsBulkUi_('Конвертация — очередь занята',
+        'Ручной запуск НЕ выполнен: сейчас работает автопроверка или другая '+
+        'операция GAS. Новых запросов к МТС не отправлено; выбранные строки '+
+        'этой командой не изменялись.\n'+
+        'Автопроверка продолжит подходящие записи, если она включена. '+
+        'Для повторного ручного запуска вернитесь через несколько минут.\n'+
+        'Выбрано строк: '+selected.rows.length+'.');
+      return {busy:true,started:0,selected:selected.rows.length};
+    }
+    try{
+      const endless=mtsRoomsListAll_('eventsessions/endless');
+      const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
+        .map(x=>[String(x.id),String(x.createdByUser.id)]));
+      // The remote conversion inventory must be read under the same lock
+      // as the later POST; otherwise the preflight can be instantly stale.
+      const remote=mtsBulkRemoteConversions_(selected,owners);
+      const busyOwners=remote.busy;
+      const usedOwners=new Set();
+      const began=Date.now();
       // Не запускаем новую задачу, если у владельца в журнале есть активная.
       for(let row=2;row<=selected.sh.getLastRow();row++) {
         const c=mtsRecContext_(selected.sh,row);
@@ -728,8 +742,11 @@ function mtsBulkConvert_(scope) {
           }
         }
       }
-    });
+    }finally{
+      lock.releaseLock();
+    }
     mtsBulkReport_('Очередь конвертации',stats,issues,skipped);
+    return {busy:false,started:stats['Новых запусков'],skipped:stats['Пропущено']};
   } catch(e) {mtsBulkError_(e);}
 }
 
