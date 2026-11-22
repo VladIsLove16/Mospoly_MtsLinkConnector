@@ -93,10 +93,16 @@ function mtsRecRetryApprovedInJournal_(recordId,oldId){
 function mtsRecRetryVerifySource_(c,recordId,sessionId){
   const stamp=String(c.get('Дата записи')||'').trim();
   if(!stamp)throw Error('Нет даты исходной записи для сверки с МТС.');
-  if(!/^(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})(?:[ T].*)?$/.test(stamp))
+  const iso=/^(\d{4})-(\d{2})-(\d{2})(?:[ T].*)?$/.exec(stamp);
+  const ru=/^(\d{2})\.(\d{2})\.(\d{4})(?:[ T].*)?$/.exec(stamp);
+  if(!iso&&!ru)
     throw Error('Дата записи не в подтверждаемом формате; повтор заблокирован.');
-  const ms=mtsRecRetryRecordDate_(stamp);
-  if(!Number.isFinite(ms)||ms>Date.now()+86400000)
+  const year=Number(iso?iso[1]:ru[3]),
+    month=Number(iso?iso[2]:ru[2]),day=Number(iso?iso[3]:ru[1]);
+  const ms=Date.UTC(year,month-1,day),date=new Date(ms);
+  if(!Number.isFinite(ms)||date.getUTCFullYear()!==year||
+     date.getUTCMonth()+1!==month||date.getUTCDate()!==day||
+     ms>Date.now()+86400000)
     throw Error('Некорректная дата исходной записи для сверки с МТС.');
   const from=new Date(Math.max(0,ms-2*86400000))
     .toISOString().slice(0,10)+' 00:00:00';
