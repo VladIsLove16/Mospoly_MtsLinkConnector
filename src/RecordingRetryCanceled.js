@@ -93,6 +93,8 @@ function mtsRecRetryApprovedInJournal_(recordId,oldId){
 function mtsRecRetryVerifySource_(c,recordId,sessionId){
   const stamp=String(c.get('Дата записи')||'').trim();
   if(!stamp)throw Error('Нет даты исходной записи для сверки с МТС.');
+  if(!/^(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})(?:[ T].*)?$/.test(stamp))
+    throw Error('Дата записи не в подтверждаемом формате; повтор заблокирован.');
   const ms=mtsRecRetryRecordDate_(stamp);
   if(!Number.isFinite(ms)||ms>Date.now()+86400000)
     throw Error('Некорректная дата исходной записи для сверки с МТС.');
