@@ -12,14 +12,14 @@ function fixture({enabled=true,day='2026-11-16',scanFail=false}={}){
   }
   const header=['ID записи','Дисциплина','Преподаватель','Статус конвертации',
     'Яндекс: статус','Яндекс: ошибка','МТС: диагностика','МТС: действие',
-    'MP4 ссылка','Яндекс: ссылка'];
+    'MP4 ссылка','Яндекс: ссылка','Аккаунт'];
   const data=[
-    ['101','Математика','Иванов','waiting','','','','','',''],
-    ['102','Физика','Петров','canceled','','','Подтверждена отмена','Проверить вручную','',''],
-    ['103','История','Сидоров','completed','Загружено','','','','','https://disk.yandex.ru/x'],
-    ['104','Информатика','Иванов','completed','Ошибка загрузки','HTTP 502','','','mp4',''],
-    ['105','Биология','Петров','completed','','','','','mp4',''],
-    ['106','Химия','Петров','Запрос отправлен — проверить','','','','','','']
+    ['101','Математика','Иванов','waiting','','','','','','','room270@example.edu'],
+    ['102','Физика','Петров','canceled','','','Подтверждена отмена','Проверить вручную','','','room271@example.edu'],
+    ['103','История','Сидоров','completed','Загружено','','','','','https://disk.yandex.ru/x','room272@example.edu'],
+    ['104','Информатика','Иванов','completed','Ошибка загрузки','HTTP 502','','','mp4','','room273@example.edu'],
+    ['105','Биология','Петров','completed','','','','','mp4','','room274@example.edu'],
+    ['106','Химия','Петров','Запрос отправлен — проверить','','','','','','','room275@example.edu']
   ];
   let active=0,scans=0,refreshes=0;
   const outputs=[];
@@ -194,4 +194,64 @@ test('monitor sheet clears resolved problems on the next refresh',()=>{
  const after=[...f.outputs[0].cells.values()];
  assert.ok(!after.some(v=>v.includes('ID 102')),
    'resolved canceled must disappear from current-only monitoring sheet');
+});
+
+
+test('monitor includes source MTS account on conversion and Yandex rows, not on partner diagnostics',()=>{
+ const f=fixture();
+ const r=f.ctx.mtsMonitorCollect_(f.book);
+ const waiting=r.rows.find(x=>x[3].includes('ID 101'));
+ assert.equal(waiting.length,10);
+ assert.equal(waiting[9],'room270@example.edu');
+ const archive=r.rows.find(x=>x[1]==='Архивирование'&&x[3].includes('ID 104'));
+ assert.equal(archive[9],'room273@example.edu');
+ const partner=r.rows.find(x=>x[1]==='Сверка партнёров');
+ assert.equal(partner[9],'');
+ assert.ok(r.rows.every(x=>x.length===10));
+ f.ctx.mtsMonitorRefresh_();
+ const cells=f.outputs[0].cells;
+ assert.equal(cells.get('4:10'),'Аккаунт');
+ assert.ok([...cells.entries()].some(([key,value])=>
+   key.endsWith(':10')&&value==='room270@example.edu'));
+});
+
+test('legacy nine-column monitor is upgraded without losing existing headings or filters',()=>{
+ const f=fixture();
+ const old=f.book.insertSheet('МТС Контроль');
+ const names=['Тип','Этап','Источник','Строка / ID','Объект',
+   'Состояние','Подробности','Что делать','Проверено (МСК)'];
+ old.getRange(4,1,1,9).setValues([names]);
+ old.getRange(5,1,1,9).setValues([[
+   'В работе','Конвертация','МТС Записи','строка 1 / ID 101',
+   'Математика','waiting','','','15.11.2026'
+ ]]);
+ f.ctx.mtsMonitorRefresh_();
+ assert.deepEqual(old.getRange(4,1,1,9).getDisplayValues()[0],names);
+ assert.equal(old.getRange(4,10).getDisplayValues()[0][0],'Аккаунт');
+ assert.equal(old.getRange(5,10).getDisplayValues()[0][0],'room270@example.edu');
+ assert.equal(f.outputs.length,1,'no extra monitor tab is created');
+});
+
+test('monitor refuses to overwrite custom contents in unlabeled account column',()=>{
+ const f=fixture();
+ const old=f.book.insertSheet('МТС Контроль');
+ old.getRange(4,1,1,9).setValues([[
+   'Тип','Этап','Источник','Строка / ID','Объект',
+   'Состояние','Подробности','Что делать','Проверено (МСК)'
+ ]]);
+ old.getRange(5,10).setValue('Моя формула');
+ assert.throws(()=>f.ctx.mtsMonitorRefresh_(),/содержит данные без заголовка/);
+ assert.equal(old.getRange(5,10).getDisplayValues()[0][0],'Моя формула');
+});
+
+test('monitor rejects an existing different J-column header instead of overwriting it',()=>{
+ const f=fixture();
+ const old=f.book.insertSheet('МТС Контроль');
+ old.getRange(4,1,1,9).setValues([[
+   'Тип','Этап','Источник','Строка / ID','Объект',
+   'Состояние','Подробности','Что делать','Проверено (МСК)'
+ ]]);
+ old.getRange(4,10).setValue('Мой столбец');
+ assert.throws(()=>f.ctx.mtsMonitorRefresh_(),/занят другими данными/);
+ assert.equal(old.getRange(4,10).getDisplayValues()[0][0],'Мой столбец');
 });
