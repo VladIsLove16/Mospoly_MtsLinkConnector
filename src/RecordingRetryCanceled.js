@@ -189,13 +189,14 @@ function mtsRecRetrySubmit_(c,checked){
         result=mtsRoomsApi_('post',
           'records/'+encodeURIComponent(checked.recordId)+'/conversions',
           {quality:'720',view:'chat'});
-        if(!result||!/^\d+$/.test(String(result.id||'')))
-          throw Error('API не подтвердил новый ID конвертации.');
+        if(!result||!/^\d+$/.test(String(result.id||''))||
+           String(result.id)===String(checked.oldId))
+          throw Error('API не подтвердил новый уникальный ID конвертации.');
       }catch(e){
         const msg=String(e.message||e);
         const cv=/currentConversionID["']?\s*:\s*["']?(\d+)/i.exec(msg);
         const rf=/recordFileId["']?\s*:\s*["']?(\d+)/i.exec(msg);
-        if(cv&&rf&&rf[1]===checked.recordId){
+        if(cv&&rf&&rf[1]===checked.recordId&&cv[1]!==checked.oldId){
           c.set('ID конвертации',cv[1]);
           c.set('Статус конвертации','Конвертация уже выполняется');
           c.set('Комментарий','МТС подтвердил существующую конвертацию '+cv[1]+

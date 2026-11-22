@@ -590,8 +590,8 @@ function mtsBulkConvert_(scope) {
   try {
     const selected=mtsBulkRecordingRows_(scope);
     const stats={'Новых запусков':0, 'Пропущено':0};
-    const issues=[...selected.issues];
-    if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues);return;}
+    const issues=[...selected.issues],skipped=[];
+    if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues,skipped);return;}
     const sizes=selected.rows.map(row=>mtsRecContext_(selected.sh,row))
       .map(c=>Number(c.get('Размер исходной записи, байт'))).filter(n=>Number.isFinite(n)&&n>0);
     const knownBytes=sizes.reduce((sum,n)=>sum+n,0);
@@ -599,7 +599,8 @@ function mtsBulkConvert_(scope) {
       'Проверить '+selected.rows.length+' записей и запустить не более '+MTS_BULK.maxConvert+' новых конвертаций?\n'+
       'Исходный размер известен для '+sizes.length+' записей: '+mtsRecSizeText_(knownBytes)+' суммарно.\n'+
       'Размер MP4 будет известен после обработки.\n'+
-      'Не более одной новой конвертации на владельца за запуск.')) return;
+      'Не более одной новой конвертации на владельца за запуск.\n'+
+      'Статус «Повтор конвертации» проверяется отдельно по старому ID.')) return;
     const endless=mtsRoomsListAll_('eventsessions/endless');
     const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
       .map(x=>[String(x.id),String(x.createdByUser.id)]));
@@ -615,13 +616,72 @@ function mtsBulkConvert_(scope) {
         const c=mtsRecContext_(selected.sh,row);
         const owner=owners.get(c.get('ID сессии'));
         if (owner && c.get('ID конвертации') &&
-            !/^(completed|failed|error|canceled|cancelled)$/i.test(c.get('Статус конвертации'))) busyOwners.add(owner);
+            !/^(completed|failed|error|canceled|cancelled|повтор конвертации)$/i.test(
+              c.get('Статус конвертации'))) busyOwners.add(owner);
       }
       for (const row of selected.rows) {
         if(stats['Новых запусков']>=MTS_BULK.maxConvert||Date.now()-began>MTS_BULK.maxRunMs) break;
         const c=mtsRecContext_(selected.sh,row);
         const recordId=c.get('ID записи');
         const owner=owners.get(c.get('ID сессии'));
+        const status=c.get('Статус конвертации');
+        const skip=reason=>{
+          stats['Пропущено']++;
+          skipped.push('Строка '+row+', запись '+(recordId||'?')+': '+reason);
+        };
+        // A canceled conversion keeps its old ID until the API confirms that
+        // it belongs to the same record, is still canceled and has no other
+        // active job. The generic "new MP4" path must NEVER silently skip or
+        // re-adopt that old canceled ID.
+        if(typeof mtsRecRetryPending_==='function'&&mtsRecRetryPending_(status)){
+          if(!/^\d+$/.test(recordId)||!owner){
+            skip('для повтора нужны числовой ID записи и подтверждённый владелец встречи.');
+            continue;
+          }
+          if(busyOwners.has(owner)||usedOwners.has(owner)){
+            skip('у владельца уже выполняется или ожидает подтверждения другая конвертация.');
+            continue;
+          }
+          let checked;
+          try{
+            checked=mtsRecRetryCheckCanceled_(c,
+              {history:Array.isArray(remote.history)?remote.history:undefined});
+          }catch(e){
+            skip('повтор пока заблокирован проверкой МТС: '+
+              String(e&&e.message||e).slice(0,240));
+            continue;
+          }
+          try{
+            const result=mtsRecRetrySubmit_(c,checked);
+            if(result.started){
+              stats['Новых запусков']++;
+              busyOwners.add(owner);usedOwners.add(owner);
+            }else if(result.adopted){
+              stats['Пропущено']++;
+              skipped.push('Строка '+row+': МТС подтвердил уже выполняющуюся конвертацию '+
+                result.newId+'; повторный запрос не отправлен.');
+              busyOwners.add(owner);usedOwners.add(owner);
+            }
+          }catch(e){
+            // The helper already wrote the unknown-POST marker. Never resubmit
+            // an ambiguous request from a manual run or a later poll.
+            issues.push('Строка '+row+', запись '+recordId+': '+
+              String(e&&e.message||e).slice(0,240));
+          }
+          continue;
+        }
+        // Never overwrite a waiting job or an unknown-POST safety marker
+        // with an older remote conversion discovered in the history listing.
+        if(!/^Найдена, не конвертирована$/i.test(status)){
+          skip('статус «'+status+'» не разрешает новый запуск; '+
+            'существующий/неподтверждённый запрос не перезаписывается.');
+          continue;
+        }
+        if(c.get('ID конвертации')){
+          skip('у записи уже сохранён ID конвертации '+c.get('ID конвертации')+
+            '; сначала проверьте её статус.');
+          continue;
+        }
         const prior=remote.conversions.get(recordId);
         if(prior && prior.id!=null) {
           c.set('ID конвертации',String(prior.id));
@@ -630,12 +690,16 @@ function mtsBulkConvert_(scope) {
           if(prior.progress!=null&&prior.progress!==''&&Number.isFinite(progress)&&progress>=0&&progress<=100)
             c.set('Прогресс конвертации, %',progress);
           c.set('Комментарий','Конвертация обнаружена в МТС Линк; повтор не запускался.');
-          stats['Пропущено']++;
+          skip('МТС уже знает конвертацию '+prior.id+
+            ' (статус '+String(prior.state||'waiting')+'); новый запрос не отправлен.');
           continue;
         }
-        if(!/^\d+$/.test(recordId)||!owner||c.get('ID конвертации')||
-            !/^Найдена, не конвертирована$/i.test(c.get('Статус конвертации'))||
-            busyOwners.has(owner)||usedOwners.has(owner)) {stats['Пропущено']++;continue;}
+        if(!/^\d+$/.test(recordId)){skip('нет числового ID записи.');continue;}
+        if(!owner){skip('не удалось подтвердить владельца ID сессии '+c.get('ID сессии')+'.');continue;}
+        if(busyOwners.has(owner)||usedOwners.has(owner)){
+          skip('у владельца есть незавершённая конвертация; один MP4 на владельца.');
+          continue;
+        }
         mtsRecFillSourceInfo_(c); // Best effort: original bytes/duration before conversion.
         c.set('Статус конвертации','Запрос отправлен — проверить');
         SpreadsheetApp.flush();
@@ -665,7 +729,7 @@ function mtsBulkConvert_(scope) {
         }
       }
     });
-    mtsBulkReport_('Очередь конвертации',stats,issues);
+    mtsBulkReport_('Очередь конвертации',stats,issues,skipped);
   } catch(e) {mtsBulkError_(e);}
 }
 

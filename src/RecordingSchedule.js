@@ -29,10 +29,12 @@ function mtsRecordingScheduleProps_(){return PropertiesService.getScriptProperti
 /**
  * The single durable operations policy. The 'work' window is Moscow weekdays
  * 09:00-18:00; the existing two daily discovery/meeting slots are unchanged.
- * A missing property enables overnight checks/uploads after first deployment.
+ * Missing policy uses 24/7 conversion, checks and uploads; discovery and
+ * meeting/partner cycles still run in their configured weekday windows.
+ * Explicitly saved work/off policies are never overridden.
  */
 const MTS_RECORD_SCHEDULE_DEFAULTS=Object.freeze({
-  version:1,meetings:'work',discover:'work',convert:'work',
+  version:1,meetings:'work',discover:'work',convert:'always',
   check:'always',upload:'always',uploadCheck:'always'
 });
 function mtsRecordingScheduleValidate_(value){
