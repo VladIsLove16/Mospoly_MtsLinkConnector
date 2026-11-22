@@ -304,7 +304,7 @@ test('night upload respects separate Yandex opt-in and operation switch',()=>{
   f.rows[0]=['completed','91','','','','','15','100'];
   const result=f.ctx.mtsRecordingSchedulePoll();
   assert.equal(result.mode,'poll');
-  assert.deepEqual(f.calls,['check','upload','uploadCheck']);
+  assert.deepEqual(f.calls,['index','check','convert','upload','uploadCheck']);
   const off=fixture({hour:21,autoUpload:true,active:false,schedulePolicy:policy({upload:'off'})});
   off.rows[0]=['completed','91','','','','','15','100'];
   assert.equal(off.ctx.mtsRecordingSchedulePoll().skipped,true);
