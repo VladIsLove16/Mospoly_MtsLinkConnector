@@ -16,10 +16,11 @@ function fixture(custom={}){
   };
   const cols={
     'id сессии':1,'статус конвертации':2,
-    'яндекс: путь':3,'яндекс: операция':4,'яндекс: статус':5
+    'яндекс: путь':3,'яндекс: операция':4,'яндекс: статус':5,
+    'id записи':6,'id конвертации':7
   };
   const localRows=custom.localRows||[
-    {session:'7001',status:'canceled'}
+    {session:'7001',status:'canceled',recordId:'1001',conversionId:'9001'}
   ];
   const remote=custom.remote||[
     {id:9001,state:'canceled',recordFile:{id:1001,eventSession:{id:7001}}}
@@ -28,6 +29,20 @@ function fixture(custom={}){
     {id:7001,createdByUser:{id:5}},{id:7002,createdByUser:{id:5}}
   ];
   const api=[],audit=[],errors=[],alerts=[],flushes=[],diag=[];
+  const journalRows=[['Время','ID запуска','Этап','Результат','Сообщение',
+    'Дата','Тип операции','ID записи','Аккаунт','Источник']];
+  if(custom.auditApproved)journalRows.push(['2026-11-18','','записи','ожидает',
+    'Запись '+(custom.approvedRecordId||'1001')+
+    '; Подтверждён переход canceled -> Повтор конвертации; старая конвертация '+
+    (custom.approvedOldId||'9001')+'; запись '+(custom.approvedRecordId||'1001'),
+    '2026-11-18','Повтор canceled',custom.approvedRecordId||'1001','','МТС/Яндекс']);
+  const journal={
+    getLastRow:()=>journalRows.length,getLastColumn:()=>journalRows[0].length,
+    getRange:(r,c,n=1,w=1)=>({
+      getDisplayValues:()=>Array.from({length:n},(_,i)=>
+        Array.from({length:w},(_,j)=>String(journalRows[r+i-1]?.[c+j-1]??'')))
+    })
+  };
   const ui={
     Button:{YES:'YES',NO:'NO'},ButtonSet:{YES_NO:'YES_NO'},
     alert:(...args)=>{alerts.push(args);return custom.decline?'NO':'YES';}
@@ -39,6 +54,8 @@ function fixture(custom={}){
         assert.equal(row,2);assert.equal(n,localRows.length);
         if(col===1)return {getDisplayValues:()=>localRows.map(x=>[x.session])};
         if(col===2)return {getDisplayValues:()=>localRows.map(x=>[x.status])};
+        if(col===6)return {getDisplayValues:()=>localRows.map(x=>[x.recordId||''])};
+        if(col===7)return {getDisplayValues:()=>localRows.map(x=>[x.conversionId||''])};
         throw Error('Unexpected column '+col);
       }},
     get:name=>String(values[name]??''),
@@ -51,12 +68,21 @@ function fixture(custom={}){
     mtsRoomsNormalize_:x=>String(x).toLowerCase(),
     mtsRoomsApi_:(method,url,payload)=>{
       api.push([method,url,payload]);
-      if(method==='get')return custom.getResult||{id:9001,recordFileId:1001,state:'canceled'};
+      if(method==='get'){
+        if(url.startsWith('records/conversions/'))
+          return custom.getResult||{id:9001,recordFileId:1001,state:'canceled'};
+        if(url.startsWith('records?from='))
+          return custom.sourceResult||[{
+            id:1001,eventSession:{id:custom.sourceSession||7001}
+          }];
+        throw Error('Unexpected GET '+url);
+      }
       posted++;
       if(custom.postError)throw Error(custom.postError);
       if(custom.postNoId)return {};
       return {id:custom.postSameOldId?9001:9002};
     },
+    mtsRoomsItems_:response=>Array.isArray(response)?response:response.items||response.data.items,
     mtsRoomsListAll_:endpoint=>{
       api.push(['list',endpoint]);
       if(endpoint==='eventsessions/endless')return meetings;
@@ -66,7 +92,10 @@ function fixture(custom={}){
     mtsRecordingAuditEvent_:(...args)=>audit.push(args),
     mtsRecDiagSanitize_:s=>String(s).slice(0,150),
     mtsRecDiagObserve_:()=>diag.push(values['Статус конвертации']),
-    SpreadsheetApp:{getUi:()=>ui,flush:()=>flushes.push(values['Статус конвертации'])},
+    SpreadsheetApp:{getUi:()=>ui,
+      getActiveSpreadsheet:()=>({getSheetByName:name=>
+        name==='МТС Журнал'?journal:null}),
+      flush:()=>flushes.push(values['Статус конвертации'])},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     Logger:{log:()=>{}},
     mtsRoomsError_:e=>errors.push(String(e.message||e))
@@ -138,12 +167,13 @@ test('missing historical canceled listing is okay when exact GET verifies record
   assert.equal(checked.oldId,'9001');
   assert.equal(f.posted,0);
 });
-test('missing identity in exact GET and list blocks unsafe retry',()=>{
-  const f=fixture({remote:[],getResult:{id:9001,state:'canceled'}});
+test('state-only conversion GET cannot bypass missing operator audit and listing',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'}});
   f.ctx.mtsRecRetryMark_(f.c);
   assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
-    /не подтвердил, какой записи/);
+    /не найдено подтверждённое разрешение/);
   assert.equal(f.posted,0);
+  assert.equal(f.api.filter(([kind,url])=>kind==='get'&&url.startsWith('records?')).length,0);
 });
 
 test('unknown POST result leaves manual-only unknown marker, never retry status',()=>{
@@ -190,4 +220,86 @@ test('old canceled conversion ID returned by POST is not accepted as a new waiti
   assert.equal(f.values['Статус конвертации'],'Ошибка запуска — проверить вручную');
   assert.equal(f.values['ID конвертации'],'');
   assert.equal(f.posted,1);
+});
+
+
+test('state-only canceled GET plus original approval and exact online record safely starts retry',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true});
+  f.ctx.mtsRecRetryMark_(f.c);
+  const checked=f.ctx.mtsRecRetryCheckCanceled_(f.c);
+  assert.equal(checked.recordId,'1001');
+  assert.equal(checked.oldId,'9001');
+  const exact=f.api.find(([method,url])=>method==='get'&&url.startsWith('records?from='));
+  assert.ok(exact,'live source GET is required to verify record and session');
+  assert.match(exact[1],/&id=1001&limit=100&offset=0/);
+  assert.equal(f.ctx.mtsRecRetrySubmit_(f.c,checked).started,true);
+  assert.equal(f.values['Статус конвертации'],'waiting');
+  assert.equal(f.values['ID конвертации'],'9002');
+  assert.equal(f.posted,1);
+});
+
+test('wrong record or old conversion in audit cannot authorize fallback',()=>{
+  for(const bad of [
+    {approvedRecordId:'1002'},
+    {approvedOldId:'9002'}
+  ]){
+    const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,...bad});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+      /не найдено подтверждённое разрешение/);
+    assert.equal(f.posted,0);
+  }
+});
+
+test('old conversion with wrong record in authoritative history blocks even with local approval',()=>{
+  const f=fixture({remote:[{id:9001,state:'canceled',recordFile:{
+    id:1002,eventSession:{id:7001}
+  }}],getResult:{state:'canceled'},auditApproved:true});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /Старая конвертация в списке МТС относится к другой записи/);
+  assert.equal(f.posted,0);
+});
+
+test('source ID and session must be exactly verified even when operator approved',()=>{
+  for(const bad of [
+    {sourceResult:[{id:1002,eventSession:{id:7001}}]},
+    {sourceSession:7002},
+    {sourceResult:[]},
+    {sourceResult:[{id:1001,eventSession:{id:7001}},
+      {id:1001,eventSession:{id:7001}}]}
+  ]){
+    const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,...bad});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+      /не подтвердил исходную онлайн-запись|не подтвердил сессию/);
+    assert.equal(f.posted,0);
+    assert.equal(f.values['Статус конвертации'],'Повтор конвертации');
+  }
+});
+
+test('duplicate local record ID or canceled conversion ID blocks state-only fallback',()=>{
+  for(const duplicate of [
+    {session:'7002',status:'canceled',recordId:'1001',conversionId:'9010'},
+    {session:'7002',status:'canceled',recordId:'1002',conversionId:'9001'}
+  ]){
+    const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,
+      localRows:[
+        {session:'7001',status:'canceled',recordId:'1001',conversionId:'9001'},
+        duplicate
+      ]});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+      /дублируется|также указан/);
+    assert.equal(f.posted,0);
+  }
+});
+
+test('status-only GET still refuses completed and unknown old jobs',()=>{
+  for(const state of ['completed','waiting','processing','failed','']){
+    const f=fixture({remote:[],getResult:{state},auditApproved:true});
+    f.ctx.mtsRecRetryMark_(f.c);
+    assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),/больше не подтверждает canceled/);
+    assert.equal(f.posted,0);
+  }
 });
