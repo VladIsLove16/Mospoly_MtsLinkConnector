@@ -303,3 +303,36 @@ test('status-only GET still refuses completed and unknown old jobs',()=>{
     assert.equal(f.posted,0);
   }
 });
+
+
+test('fallback cannot guess date of an online recording',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,
+    values:{'Дата записи':'неизвестно'}});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /Дата записи не в подтверждаемом формате/);
+  assert.equal(f.posted,0);
+});
+
+test('fallback keeps per-owner active-conversion gate and never POSTs',()=>{
+  const f=fixture({remote:[{id:9012,state:'processing',recordFile:{
+    id:1002,eventSession:{id:7002}}}],getResult:{state:'canceled'},
+    auditApproved:true});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /другая незавершённая конвертация/);
+  assert.equal(f.posted,0);
+});
+
+test('fallback refuses a pre-POST marker in another local row for same owner',()=>{
+  const f=fixture({remote:[],getResult:{state:'canceled'},auditApproved:true,
+    localRows:[
+      {session:'7001',status:'canceled',recordId:'1001',conversionId:'9001'},
+      {session:'7002',status:'Запрос отправлен — проверить',
+        recordId:'1002',conversionId:''}
+    ]});
+  f.ctx.mtsRecRetryMark_(f.c);
+  assert.throws(()=>f.ctx.mtsRecRetryCheckCanceled_(f.c),
+    /неподтверждённый запрос/);
+  assert.equal(f.posted,0);
+});
