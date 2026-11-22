@@ -9,8 +9,9 @@ const MTS_MONITOR=Object.freeze({
   partnerKey:'MTS_MONITOR_PARTNER_V1',
   dailyKey:'MTS_MONITOR_PARTNER_DAY_V1',
   zone:'Europe/Moscow',
+  // Appended: the existing nine monitoring columns keep their positions.
   header:['Тип','Этап','Источник','Строка / ID','Объект',
-    'Состояние','Подробности','Что делать','Проверено (МСК)'],
+    'Состояние','Подробности','Что делать','Проверено (МСК)','Аккаунт'],
   maxConflicts:24,maxWarnings:12,
   maxPropertyLength:8500
 });
@@ -90,16 +91,19 @@ function mtsMonitorClassifyYandex_(status){
   return '';
 }
 function mtsMonitorCollect_(book){
-  const checked=mtsMonitorTime_(),rows=[],push=(type,stage,source,ref,title,status,details,action)=>{
-    rows.push([type,stage,source,ref,title,status,
-      mtsMonitorSafe_(details,320),action,checked]);
-  };
+  const checked=mtsMonitorTime_(),rows=[],
+    push=(type,stage,source,ref,title,status,details,action,account)=>{
+      rows.push([type,stage,source,ref,title,status,
+        mtsMonitorSafe_(details,320),action,checked,
+        mtsMonitorSafe_(account,150)]);
+    };
   const recordings=book.getSheetByName(MTS_REC.sheetName);
   if(recordings&&recordings.getLastRow()>1){
     const map=mtsRecColumns_(recordings),idx=name=>
       (map[mtsRoomsNormalize_(name)]||0)-1;
     const col={id:idx('ID записи'),title:idx('Дисциплина'),
-      teacher:idx('Преподаватель'),conv:idx('Статус конвертации'),
+      teacher:idx('Преподаватель'),account:idx('Аккаунт'),
+      conv:idx('Статус конвертации'),
       yd:idx('Яндекс: статус'),ydErr:idx('Яндекс: ошибка'),
       diag:idx('МТС: диагностика'),action:idx('МТС: действие'),
       mp4:idx('MP4 ссылка'),ydLink:idx('Яндекс: ссылка')};
@@ -124,16 +128,18 @@ function mtsMonitorCollect_(book){
           /повтор конвертации/i.test(status)?'Ожидает безопасного повтора. '+
             (col.action>=0&&v('action')?'':'')+(v('diag')||''):
             (v('diag')||'Текущее состояние МТС Линк'),
-          /повтор конвертации/i.test(status)?action:(v('action')||action));
+          /повтор конвертации/i.test(status)?action:(v('action')||action),
+          v('account'));
       }
       const yState=mtsMonitorClassifyYandex_(y);
       if(yState)push(yState,'Архивирование','МТС Записи',ref,title,y,
         v('ydErr')||'Состояние загрузки на Яндекс Диск',
         yState==='Проблема'?'Архивирование → Проверить загрузку / повторить':
-          'Автоматическая проверка Яндекс');
+          'Автоматическая проверка Яндекс',v('account'));
       if(!state&&status.toLowerCase()==='completed'&&!y&&v('mp4')&&!v('ydLink')){
         push('В работе','Архивирование','МТС Записи',ref,title,
-          'MP4 готов — ожидает загрузки','','Автоматическая загрузка на Яндекс');
+          'MP4 готов — ожидает загрузки','','Автоматическая загрузка на Яндекс',
+        v('account'));
       }
     }
   }
@@ -219,10 +225,34 @@ function mtsMonitorSheet_(book){
       .setFontWeight('bold').setFontSize(14);
     sh.getRange(3,1).setValue('Это представление создаётся автоматически. Исходные строки не перемещаются.');
   }else{
-    const actual=sh.getRange(4,1,1,MTS_MONITOR.header.length).getDisplayValues()[0];
-    if(actual.some((text,i)=>text!==MTS_MONITOR.header[i]))
+    // The first nine positions are stable in every deployed monitoring sheet.
+    // Add the tenth account field in-place rather than clearing/recreating
+    // the entire tab, which would lose existing filters and formatting.
+    const historical=MTS_MONITOR.header.slice(0,-1);
+    const actual=sh.getRange(4,1,1,historical.length).getDisplayValues()[0];
+    if(actual.some((text,i)=>text!==historical[i]))
       throw Error('Лист «'+MTS_MONITOR.sheet+
         '» уже существует с другими заголовками. Ничего не перезаписано.');
+    const accountCol=MTS_MONITOR.header.length;
+    if(typeof sh.getMaxColumns==='function'&&
+       typeof sh.insertColumnsAfter==='function'&&
+       sh.getMaxColumns()<accountCol){
+      const current=sh.getMaxColumns();
+      sh.insertColumnsAfter(current,accountCol-current);
+    }
+    const current=String(sh.getRange(4,accountCol).getDisplayValues()[0][0]||'').trim();
+    if(current&&current!=='Аккаунт')
+      throw Error('Столбец J листа «'+MTS_MONITOR.sheet+
+        '» занят другими данными. Ничего не перезаписано.');
+    if(!current){
+      // Protect user-added data in an otherwise unlabeled tenth column.
+      const n=Math.max(4,sh.getLastRow());
+      const values=sh.getRange(1,accountCol,n,1).getDisplayValues();
+      if(values.some(r=>String(r[0]||'').trim()))
+        throw Error('Столбец J листа «'+MTS_MONITOR.sheet+
+          '» содержит данные без заголовка. Ничего не перезаписано.');
+      sh.getRange(4,accountCol).setValue('Аккаунт').setFontWeight('bold');
+    }
   }
   return sh;
 }
