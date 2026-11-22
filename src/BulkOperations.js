@@ -670,6 +670,18 @@ function mtsBulkConvert_(scope) {
           }
           continue;
         }
+        // Never overwrite a waiting job or an unknown-POST safety marker
+        // with an older remote conversion discovered in the history listing.
+        if(!/^Найдена, не конвертирована$/i.test(status)){
+          skip('статус «'+status+'» не разрешает новый запуск; '+
+            'существующий/неподтверждённый запрос не перезаписывается.');
+          continue;
+        }
+        if(c.get('ID конвертации')){
+          skip('у записи уже сохранён ID конвертации '+c.get('ID конвертации')+
+            '; сначала проверьте её статус.');
+          continue;
+        }
         const prior=remote.conversions.get(recordId);
         if(prior && prior.id!=null) {
           c.set('ID конвертации',String(prior.id));
@@ -684,13 +696,6 @@ function mtsBulkConvert_(scope) {
         }
         if(!/^\d+$/.test(recordId)){skip('нет числового ID записи.');continue;}
         if(!owner){skip('не удалось подтвердить владельца ID сессии '+c.get('ID сессии')+'.');continue;}
-        if(c.get('ID конвертации')){
-          skip('у записи сохранён ID конвертации '+c.get('ID конвертации')+
-            '; сначала проверьте её статус.');continue;
-        }
-        if(!/^Найдена, не конвертирована$/i.test(status)){
-          skip('статус «'+status+'» не разрешает новый запуск.');continue;
-        }
         if(busyOwners.has(owner)||usedOwners.has(owner)){
           skip('у владельца есть незавершённая конвертация; один MP4 на владельца.');
           continue;
