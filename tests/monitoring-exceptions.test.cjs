@@ -151,7 +151,7 @@ test('waiting partner issue returns for review after its chosen deadline',()=>{
  const action=f.ctx.mtsExceptionWaitSelectedFromMenu();
  assert.equal(action.status,'Ожидает');
  assert.equal(f.findControl('строка 13'),0);
- f.setDay('2026-11-25');
+ f.setDay('2026-11-24');
  f.refresh();
  assert.ok(f.findControl('строка 13')>4);
  const events=f.ledger().getRange(2,3,2,1).getDisplayValues()
@@ -228,6 +228,17 @@ test('invalid dates and canceled dialogs cannot create approvals',()=>{
  assert.equal(f.ledger(),null);
  const canceled=f.ctx.mtsExceptionAllowSelectedFromMenu();
  assert.equal(canceled.canceled,true);
+ assert.equal(f.ledger(),null);
+});
+
+test('same-day review date and formula-like reasons are not saved',()=>{
+ const f=fixture();f.refresh();
+ f.activate(f.monitor());f.setSelection(f.findControl('строка 13'));
+ f.answers.push('Ожидаем согласования','2026-11-23');
+ assert.throws(()=>f.ctx.mtsExceptionWaitSelectedFromMenu(),/позже сегодняшней/);
+ f.answers.push('=IMPORTXML("https://untrusted.example","//a")');
+ assert.throws(()=>f.ctx.mtsExceptionAllowSelectedFromMenu(),
+   /Причина не должна начинаться/);
  assert.equal(f.ledger(),null);
 });
 
