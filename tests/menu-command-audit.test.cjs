@@ -36,6 +36,10 @@ function fixture(){
   mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
   mtsMonitorOpenFromMenu:()=>{calls.push(['monitor-open']);},
   mtsMonitorCheckNowFromMenu:()=>{calls.push(['monitor-refresh']);return {problems:2};},
+  mtsExceptionOpenFromMenu:()=>{calls.push(['exceptions-open']);return {opened:true};},
+  mtsExceptionAllowSelectedFromMenu:()=>{calls.push(['exceptions-allow']);return {status:'Допустимо'};},
+  mtsExceptionWaitSelectedFromMenu:()=>{calls.push(['exceptions-wait']);return {status:'Ожидает'};},
+  mtsExceptionReopenSelectedFromMenu:()=>{calls.push(['exceptions-reopen']);return {status:'Открыто'};},
   mtsRecRetryCanceledAll:()=>{calls.push(['canceled-all']);return {complete:false};},
   mtsRecRetryCanceledAllStop:()=>{calls.push(['canceled-stop']);},
   mtsMeetingAdminsSelected:()=>{calls.push(['admins:selected']);return {complete:true};},
@@ -57,10 +61,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 85 commands are routed through declared static journal wrappers',()=>{
+test('all 89 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,85);
+ assert.equal(f.items.length,89);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -230,7 +234,7 @@ test('monitor menu has a quiet view and separate audited on-demand reconciliatio
  const open=f.items.find(x=>x.handler==='mtsLogged_mtsMonitorOpenFromMenu');
  const check=f.items.find(x=>x.handler==='mtsLogged_mtsMonitorCheckNowFromMenu');
  assert.ok(open&&check);
- assert.match(open.label,/текущих операций/);
+ assert.match(open.label,/МТС Контроль/);
  assert.match(check.label,/сверить партнёров/);
  f.ctx.mtsLogged_mtsMonitorOpenFromMenu();
  assert.equal(f.audits.length,0,'opening read-only view should be quiet');
@@ -309,4 +313,31 @@ test('native schedule fallback is visible, status is quiet, change is journaled'
  assert.equal(f.ctx.mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu().policy.convert,'always');
  assert.deepEqual(f.calls,[['schedule-native:status'],['schedule-native:convert247']]);
  assert.deepEqual(f.audits.map(v=>v[3]),['вызвана','обработчик вернулся']);
+});
+
+
+test('exception menu shows read-only ledger and distinct audited decisions',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const labels=[
+  ['mtsLogged_mtsExceptionOpenFromMenu','МТС Исключения'],
+  ['mtsLogged_mtsExceptionAllowSelectedFromMenu','Допустимое исключение'],
+  ['mtsLogged_mtsExceptionWaitSelectedFromMenu','Ожидает до даты'],
+  ['mtsLogged_mtsExceptionReopenSelectedFromMenu','Вернуть в работу']
+ ];
+ for(const [handler,label] of labels){
+   const item=f.items.find(x=>x.handler===handler);
+   assert.ok(item,'missing menu command '+handler);
+   assert.match(item.label,new RegExp(label));
+ }
+ f.ctx.mtsLogged_mtsExceptionOpenFromMenu();
+ assert.equal(f.audits.length,0,'opening history must be quiet');
+ f.ctx.mtsLogged_mtsExceptionAllowSelectedFromMenu();
+ f.ctx.mtsLogged_mtsExceptionWaitSelectedFromMenu();
+ f.ctx.mtsLogged_mtsExceptionReopenSelectedFromMenu();
+ assert.deepEqual(f.calls.slice(-4),[
+  ['exceptions-open'],['exceptions-allow'],
+  ['exceptions-wait'],['exceptions-reopen']
+ ]);
+ assert.equal(f.audits.length,6);
+ assert.ok(f.audits.every(e=>e[5]==='Мониторинг'));
 });
