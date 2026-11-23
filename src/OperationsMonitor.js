@@ -256,27 +256,39 @@ function mtsMonitorSheet_(book){
   }
   return sh;
 }
+/**
+ * Caller must hold ScriptLock. Shared by the scheduled monitor and by a
+ * confirmed exception decision; never acquire a nested ScriptLock.
+ */
+function mtsMonitorRefreshUnlocked_(book){
+  book=book||SpreadsheetApp.getActiveSpreadsheet();
+  const raw=mtsMonitorCollect_(book);
+  if(typeof mtsExceptionReconcile_==='function')
+    mtsExceptionReconcile_(book,raw.rows);
+  const summary=typeof mtsExceptionFilter_==='function'
+    ?mtsExceptionFilter_(book,raw):raw;
+  const sh=mtsMonitorSheet_(book);
+  const old=Math.max(0,sh.getLastRow()-4),total=Math.max(old,summary.rows.length);
+  const rows=summary.rows.concat(
+    Array.from({length:total-summary.rows.length},
+      ()=>Array(MTS_MONITOR.header.length).fill('')));
+  if(rows.length){
+    const need=4+rows.length;
+    if(sh.getMaxRows()<need)sh.insertRowsAfter(sh.getMaxRows(),need-sh.getMaxRows());
+    sh.getRange(5,1,rows.length,MTS_MONITOR.header.length).setValues(rows);
+  }
+  sh.getRange(2,1,1,4).setValues([[
+    'Ошибок: '+summary.problems,'В работе: '+summary.active,
+    'Обновлено: '+summary.checked,
+    'Партнёры сверены: '+summary.partnerChecked
+  ]]);
+  return {...summary,sheet:sh};
+}
 function mtsMonitorRefresh_(){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Лист занят другим процессом'};
-  try{
-    const book=SpreadsheetApp.getActiveSpreadsheet();
-    const summary=mtsMonitorCollect_(book),sh=mtsMonitorSheet_(book);
-    const old=Math.max(0,sh.getLastRow()-4),total=Math.max(old,summary.rows.length);
-    const rows=summary.rows.concat(
-      Array.from({length:total-summary.rows.length},()=>Array(MTS_MONITOR.header.length).fill('')));
-    if(rows.length){
-      const need=4+rows.length;
-      if(sh.getMaxRows()<need)sh.insertRowsAfter(sh.getMaxRows(),need-sh.getMaxRows());
-      sh.getRange(5,1,rows.length,MTS_MONITOR.header.length).setValues(rows);
-    }
-    sh.getRange(2,1,1,4).setValues([[
-      'Ошибок: '+summary.problems,'В работе: '+summary.active,
-      'Обновлено: '+summary.checked,
-      'Партнёры сверены: '+summary.partnerChecked
-    ]]);
-    return {...summary,sheet:sh};
-  }finally{lock.releaseLock();}
+  try{return mtsMonitorRefreshUnlocked_(SpreadsheetApp.getActiveSpreadsheet());}
+  finally{lock.releaseLock();}
 }
 /** One independent daily READ-ONLY partner check, including weekends.
  * Runs via dedicated daily trigger; avoids long partner reads inside MP4 polling.
