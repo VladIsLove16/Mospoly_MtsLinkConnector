@@ -140,6 +140,11 @@ function mtsExceptionReconcile_(book,rows){
     Number.isFinite(Date.parse(snapshot.at))&&
     Date.now()-Date.parse(snapshot.at)<=36*3600000&&
     Date.now()>=Date.parse(snapshot.at)-60000&&
+    // A completed-looking partial page is NOT a full partner reconciliation.
+    // The sync planner may return scanned < total with no visible conflicts.
+    Number.isFinite(Number(snapshot.checked))&&
+    Number.isFinite(Number(snapshot.total))&&
+    Number(snapshot.checked)===Number(snapshot.total)&&
     snapshot.conflictCount===snapshot.conflicts.length&&
     snapshot.warningCount===snapshot.warnings.length);
   let resolved=0,review=0;
