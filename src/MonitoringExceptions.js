@@ -241,7 +241,7 @@ function mtsExceptionFromControl_(status){
       '\nПересмотр: '+until+'\n'+
       'Исходные таблицы и проверки безопасности не изменятся.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
-    return mtsExceptionLock_(()=>{
+    const event=mtsExceptionLock_(()=>{
       // Recheck after dialogs. Never approve a different row after re-sort.
       const currentSheet=SpreadsheetApp.getActiveSheet();
       const currentRange=SpreadsheetApp.getActiveRange();
@@ -253,14 +253,16 @@ function mtsExceptionFromControl_(status){
       if(mtsExceptionKey_(latestRow)!==mtsExceptionKey_(original))
         throw Error('Строка мониторинга изменилась. Повторите команду.');
       const verified=mtsExceptionSelectedControl_(book);
-      const event=mtsExceptionAppend_(book,verified,status,reason,until,
+      const saved=mtsExceptionAppend_(book,verified,status,reason,until,
         mtsExceptionActor_());
       if(typeof mtsMonitorRefreshUnlocked_==='function')
         mtsMonitorRefreshUnlocked_(book);
-      ui.alert('Решение сохранено в «МТС Исключения». '+
-        'Проблема убрана из активного списка до '+until+'.');
-      return event;
+      return saved;
     });
+    // Never hold the global ScriptLock across a modal UI dialog.
+    ui.alert('Решение сохранено в «МТС Исключения». '+
+      'Проблема убрана из активного списка до '+until+'.');
+    return event;
   }catch(e){mtsRoomsError_(e);}
 }
 function mtsExceptionAllowSelectedFromMenu(){
@@ -296,17 +298,18 @@ function mtsExceptionReopenSelectedFromMenu(){
       'Отменить согласованное исключение? Решение сохранится в истории; '+
       'если проблема существует, она снова появится в «МТС Контроль».',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
-    return mtsExceptionLock_(()=>{
+    const event=mtsExceptionLock_(()=>{
       const fresh=mtsExceptionLatest_(book).get(key);
       if(!fresh||fresh.row!==range.getRow())
         throw Error('История исключений изменилась. Обновите лист.');
-      const event=mtsExceptionAppend_(book,mtsExceptionRowFromKey_(key),
+      const saved=mtsExceptionAppend_(book,mtsExceptionRowFromKey_(key),
         MTS_EXCEPTIONS.open,'Решение отменено пользователем','',
         mtsExceptionActor_());
       if(typeof mtsMonitorRefreshUnlocked_==='function')
         mtsMonitorRefreshUnlocked_(book);
-      ui.alert('Исключение отозвано. История сохранена.');
-      return event;
+      return saved;
     });
+    ui.alert('Исключение отозвано. История сохранена.');
+    return event;
   }catch(e){mtsRoomsError_(e);}
 }
