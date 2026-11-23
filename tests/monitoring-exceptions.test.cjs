@@ -223,7 +223,7 @@ test('invalid dates and canceled dialogs cannot create approvals',()=>{
  f.activate(f.monitor());f.setSelection(f.findControl('строка 13'));
  for(const date of ['2026-02-30','2026-11-20','2028-01-01']){
    f.answers.push('Ожидаем нового согласования',date);
-   assert.throws(()=>f.ctx.mtsExceptionWaitSelectedFromMenu(),/дата|Срок пересмотра/);
+   assert.throws(()=>f.ctx.mtsExceptionWaitSelectedFromMenu(),/дата|Дата|Срок пересмотра/);
  }
  assert.equal(f.ledger(),null);
  const canceled=f.ctx.mtsExceptionAllowSelectedFromMenu();
