@@ -139,7 +139,7 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
   assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
-test('menu groups operations in six task sections and pairs selected/all inside task submenus',()=>{
+test('menu groups operations in seven task sections and pairs selected/all inside task submenus',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
   const menus=new Map();
   const createMenu=name=>{
@@ -156,7 +156,7 @@ test('menu groups operations in six task sections and pairs selected/all inside 
   vm.runInContext(menuSource,context);
   context.onOpen();
   assert.equal(menus.get('МТС Линк').subMenus.map(x=>x.name).join(','),
-    'Автоматизация,Встречи,Записи,Партнёры,Настройки,Диагностика');
+    'Автоматизация,Мониторинг,Встречи,Записи,Партнёры,Настройки,Диагностика');
   const targets={
     Bind:'Создание и привязка',Create:'Создание и привязка',
     Discover:'Поиск записей',Convert:'Конвертация',
