@@ -65,7 +65,7 @@ function mtsExceptionValidDate_(value){
   if(date.getUTCFullYear()!==year||date.getUTCMonth()+1!==month||
      date.getUTCDate()!==day)throw Error('Некорректная календарная дата.');
   const today=mtsExceptionToday_();
-  if(value<today)throw Error('Дата пересмотра уже прошла.');
+  if(value<=today)throw Error('Дата пересмотра должна быть позже сегодняшней.');
   const limit=new Date(Date.parse(today+'T00:00:00Z')+
     MTS_EXCEPTIONS.maxDays*86400000).toISOString().slice(0,10);
   if(value>limit)
@@ -115,7 +115,7 @@ function mtsExceptionFilter_(book,summary){
     const entry=latest.get(mtsExceptionKey_(row));
     return !(entry&&
       [MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(entry.status)&&
-      entry.until>=now);
+      entry.until>now);
   });
   return {...summary,rows:visible,
     problems:visible.filter(row=>row[0]==='Проблема').length,
@@ -159,7 +159,7 @@ function mtsExceptionReconcile_(book,rows){
         '', 'система');
       resolved++;
     }else if([MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting]
-        .includes(entry.status)&&entry.until<now){
+        .includes(entry.status)&&entry.until<=now){
       mtsExceptionAppend_(book,mtsExceptionRowFromKey_(entry.key),
         MTS_EXCEPTIONS.review,'Истёк срок согласованного исключения',
         '', 'система');
@@ -196,7 +196,7 @@ function mtsExceptionSelectedControl_(book){
     'Обновите «МТС Контроль» и выберите актуальную строку.');
   const active=mtsExceptionLatest_(book).get(key);
   if(active&&[MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(active.status)&&
-     active.until>=mtsExceptionToday_())
+     active.until>mtsExceptionToday_())
     throw Error('Для этой проблемы уже есть действующее решение.');
   return current;
 }
@@ -204,7 +204,12 @@ function mtsExceptionPromptReason_(ui,mode){
   const answer=ui.prompt(mode,'Почему ситуация допустима или ожидается? '+
     'Причина будет сохранена в истории.',ui.ButtonSet.OK_CANCEL);
   if(answer.getSelectedButton()!==ui.Button.OK)return null;
-  const reason=String(answer.getResponseText()||'').trim();
+  const reason=String(answer.getResponseText()||'').trim()
+    .replace(/[\r\n\t]+/g,' ');
+  // Google Sheets may interpret a leading '=' as a formula on appendRow.
+  // Operator comments are always data, never executable sheet formulas.
+  if(/^[=+@]/.test(reason))
+    throw Error('Причина не должна начинаться с символов =, + или @.');
   if(reason.length<6||reason.length>500)
     throw Error('Укажите содержательную причину длиной от 6 до 500 символов.');
   return reason;
