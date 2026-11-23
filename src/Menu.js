@@ -20,10 +20,20 @@ function onOpen(){
     .addItem('Запустить / продолжить полный цикл вручную', 'mtsLogged_mtsCycleRunFromMenu')
     .addItem('Статус полного цикла', 'mtsLogged_mtsCycleShowStatus')
     .addItem('Открыть журнал обработки', 'mtsLogged_mtsCycleOpenJournal')
-    .addItem('Открыть мониторинг текущих операций', 'mtsLogged_mtsMonitorOpenFromMenu')
     .addSeparator()
     .addItem('Приостановить продолжения', 'mtsLogged_mtsCyclePause')
     .addItem('Возобновить после паузы', 'mtsLogged_mtsCycleResume');
+
+  const monitoring=ui.createMenu('Мониторинг')
+    .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
+    .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
+    .addSeparator()
+    .addItem('Допустимое исключение — выбранная проблема',
+      'mtsLogged_mtsExceptionAllowSelectedFromMenu')
+    .addItem('Ожидает до даты — выбранная проблема',
+      'mtsLogged_mtsExceptionWaitSelectedFromMenu')
+    .addItem('Вернуть в работу — из «МТС Исключения»',
+      'mtsLogged_mtsExceptionReopenSelectedFromMenu');
 
   const meetings=ui.createMenu('Встречи')
     .addSubMenu(ui.createMenu('Создание и привязка')
@@ -132,6 +142,7 @@ function onOpen(){
 
   ui.createMenu('МТС Линк')
     .addSubMenu(automation)
+    .addSubMenu(monitoring)
     .addSubMenu(meetings)
     .addSubMenu(recordings)
     .addSubMenu(partners)
@@ -193,6 +204,25 @@ function mtsLogged_mtsCycleOpenJournal(){
 function mtsLogged_mtsMonitorOpenFromMenu(){
   return mtsMenuAuditRun_("Автоматизация",
     "Открыть мониторинг текущих операций",()=>mtsMonitorOpenFromMenu(),true);
+}
+function mtsLogged_mtsExceptionOpenFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг',
+    'Открыть «МТС Исключения»',()=>mtsExceptionOpenFromMenu(),true);
+}
+function mtsLogged_mtsExceptionAllowSelectedFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг',
+    'Допустимое исключение — выбранная проблема',
+    ()=>mtsExceptionAllowSelectedFromMenu());
+}
+function mtsLogged_mtsExceptionWaitSelectedFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг',
+    'Ожидает до даты — выбранная проблема',
+    ()=>mtsExceptionWaitSelectedFromMenu());
+}
+function mtsLogged_mtsExceptionReopenSelectedFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг',
+    'Вернуть в работу — из «МТС Исключения»',
+    ()=>mtsExceptionReopenSelectedFromMenu());
 }
 function mtsLogged_mtsMonitorCheckNowFromMenu(){
   return mtsMenuAuditRun_("Диагностика",
