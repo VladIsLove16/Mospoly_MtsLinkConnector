@@ -192,6 +192,25 @@ test('truncated source snapshot cannot automatically mark a missing issue resolv
  assert.equal(f.ledger().getRange(3,3).getDisplayValues()[0][0],'Решено');
 });
 
+test('partial paginated partner scan cannot close previously accepted issues',()=>{
+ const f=fixture();f.refresh();
+ f.activate(f.monitor());f.setSelection(f.findControl('строка 13'));
+ f.answers.push('Согласовали исключение до уточнения');
+ f.ctx.mtsExceptionAllowSelectedFromMenu();
+ f.snapshot.conflicts.shift();
+ f.snapshot.conflictCount=1;
+ f.snapshot.checked=3;
+ f.snapshot.total=8;
+ f.props.set('MTS_MONITOR_PARTNER_V1',JSON.stringify(f.snapshot));
+ f.refresh();
+ assert.equal(f.ledger().getLastRow(),2,'only three of eight partner rows checked');
+ f.snapshot.checked=8;
+ f.props.set('MTS_MONITOR_PARTNER_V1',JSON.stringify(f.snapshot));
+ f.refresh();
+ assert.equal(f.ledger().getLastRow(),3);
+ assert.equal(f.ledger().getRange(3,3).getDisplayValues()[0][0],'Решено');
+});
+
 test('reopen an approved issue from latest registry row without deleting history',()=>{
  const f=fixture();f.refresh();
  f.activate(f.monitor());f.setSelection(f.findControl('строка 13'));
