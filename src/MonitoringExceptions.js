@@ -15,7 +15,8 @@ const MTS_EXCEPTIONS=Object.freeze({
   resolved:'Решено',
   review:'Пересмотреть',
   allowedDays:30,
-  maxDays:90
+  maxDays:90,
+  maxReconcileEvents:20
 });
 function mtsExceptionKey_(row){
   // Do not include generated timestamp, row order or display-only action.
@@ -149,6 +150,9 @@ function mtsExceptionReconcile_(book,rows){
     snapshot.warningCount===snapshot.warnings.length);
   let resolved=0,review=0;
   for(const entry of latest.values()){
+    // Bound sheet writes during a short 10-minute monitoring tick.
+    // Remaining cases will be reconciled by subsequent invocations.
+    if(resolved+review>=MTS_EXCEPTIONS.maxReconcileEvents)break;
     if(![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,
       MTS_EXCEPTIONS.open].includes(entry.status))continue;
     if(!keys.has(entry.key)){
