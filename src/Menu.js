@@ -80,6 +80,8 @@ function onOpen(){
         'mtsLogged_mtsRecAccessApproveFromMenu')
       .addItem('Открыть план и статус выдачи прав',
         'mtsLogged_mtsRecAccessStatusFromMenu')
+      .addItem('Продолжить оставшиеся после ошибки',
+        'mtsLogged_mtsRecAccessResumeFromMenu')
       .addItem('Остановить оставшиеся изменения прав',
         'mtsLogged_mtsRecAccessStopFromMenu'))
     .addSubMenu(ui.createMenu('Конвертация')
@@ -357,6 +359,11 @@ function mtsLogged_mtsRecAccessApproveFromMenu(){
   return mtsMenuAuditRun_('Доступ к онлайн-записям',
     'Подтвердить и начать выдачу прав',
     ()=>mtsRecAccessApproveFromMenu());
+}
+function mtsLogged_mtsRecAccessResumeFromMenu(){
+  return mtsMenuAuditRun_('Доступ к онлайн-записям',
+    'Продолжить оставшиеся после ошибки',
+    ()=>mtsRecAccessResumeFromMenu());
 }
 function mtsLogged_mtsRecAccessStatusFromMenu(){
   return mtsMenuAuditRun_('Доступ к онлайн-записям',
