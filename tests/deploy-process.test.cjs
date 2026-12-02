@@ -78,3 +78,15 @@ test('issue release is explicit, owner-only, exact-main and test-deployment gate
   assert.match(flow,/CLASP_DEPLOY_ENABLED/);
   assert.match(flow,/environment: production/);
 });
+
+test('test issue release is owner-only and pinned to the current main revision',()=>{
+  const flow=read('.github/workflows/deploy-test.yml');
+  assert.match(flow,/github\.event\.issue\.title == 'MTS test release'/);
+  assert.match(flow,/github\.event\.sender\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/github\.event\.issue\.user\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/REQUEST_BODY: \$\{\{ github\.event\.issue\.body \}\}/);
+  assert.match(flow,/test "\$\{BASH_REMATCH\[1\]\}" = "\$GITHUB_SHA"/);
+  assert.match(flow,/git ls-remote origin refs\/heads\/main/);
+  assert.match(flow,/environment: test/);
+  assert.match(flow,/Refusing to replace production from test workflow/);
+});
