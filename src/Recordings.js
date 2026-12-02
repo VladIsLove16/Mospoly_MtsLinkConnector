@@ -437,6 +437,10 @@ function mtsRecPrepareDurationDisplay_(sh,newColumns){
   const raw=cols[mtsRoomsNormalize_('Длительность записи, с')],
     display=cols[mtsRoomsNormalize_('Длительность записи')];
   if(!raw||!display)return;
+  // Force a textual duration before backfilling; Google Sheets time values
+  // otherwise wrap after 24 hours and may suppress the leading 00.
+  if(typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1)
+    sh.getRange(2,display,sh.getMaxRows()-1,1).setNumberFormat('@');
   if(newColumns.has(mtsRoomsNormalize_('Длительность записи'))&&
      sh.getLastRow()>1){
     const count=sh.getLastRow()-1;
@@ -474,6 +478,9 @@ function mtsRecSheet_() {
   }
   mtsRecPrepareSizeDisplay_(sh,newColumns);
   mtsRecPrepareDurationDisplay_(sh,newColumns);
+  const elapsedCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('Время конвертации')];
+  if(elapsedCol&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1)
+    sh.getRange(2,elapsedCol,sh.getMaxRows()-1,1).setNumberFormat('@');
   // Persist ISO timestamps as TEXT; Google Sheets must never convert them
   // into locale-dependent dates or time-zone-shifted display values.
   for(const name of ['Конвертация: начало UTC','Конвертация: завершение UTC']){
