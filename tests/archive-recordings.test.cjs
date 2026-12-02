@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../src/ArchiveRecordings.js'),'utf8');
-function fixture({pages=[],props={},disks={}}={}){
+function fixture({pages=[],props={},disks={},resource=null}={}){
  const calls=[];
  const ctx=vm.createContext({
    MTS_REC:{headers:['ID записи','ID сессии'],sheetName:'МТС Записи'},
@@ -14,8 +14,14 @@ function fixture({pages=[],props={},disks={}}={}){
    mtsRecDurationDisplay_:s=>s?String(s):'',
    mtsRecMegabytes_:b=>b?b/1e6:'',
    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]})},
-   mtsYdRequest_:(method,route,params,accepted,token)=>{
+   mtsYdFolder_:()=>props.MTS_YANDEX_FOLDER||'disk:/Main',
+   mtsYdRequest_:(method,route)=>{
+      const token=props.MTS_YANDEX_TOKEN;
       calls.push({method,route,token});assert.ok(token);return disks[token];
+   },
+   mtsYdGetResource_:path=>{
+      calls.push({method:'get',route:'/resources',path,token:props.MTS_YANDEX_TOKEN});
+      return resource;
    }
  });
  vm.runInContext(src,ctx);
@@ -68,26 +74,29 @@ test('inventory does not infer a one-off type, event ID or conversion from recor
  assert.equal(p['Тип встречи'],'Постоянная');
  assert.equal(p['ID мероприятия'],'88');
 });
-test('archive disk never falls back to primary and checks separate user identity',()=>{
- const p={MTS_YANDEX_TOKEN:'main',MTS_ARCHIVE_YANDEX_TOKEN:'other',MTS_ARCHIVE_YANDEX_FOLDER:'disk:/Archive'};
- const f=fixture({props:p,disks:{other:{user:{uid:'2',login:'archive'},total_space:10,used_space:3},main:{user:{uid:'1'}}}});
- assert.equal(f.ctx.mtsArchiveYdCheck_().verified,true);
- assert.equal(f.calls[0].token,'other');
- assert.equal(f.calls[1].token,'main');
- assert.ok(f.calls.every(x=>x.method==='get'));
- const missing=fixture({props:{...p,MTS_ARCHIVE_YANDEX_TOKEN:''}});
- assert.throws(()=>missing.ctx.mtsArchiveYdCheck_(),/MTS_ARCHIVE_YANDEX_TOKEN/);
+test('archive folder uses existing token and validates an existing separate directory',()=>{
+ const p={MTS_YANDEX_TOKEN:'main',MTS_ARCHIVE_YANDEX_TOKEN:'ignored',MTS_ARCHIVE_YANDEX_FOLDER:'disk:/Archive'};
+ const f=fixture({props:p,disks:{main:{user:{login:'main'},total_space:10,used_space:3}},
+  resource:{type:'dir',path:'disk:/Archive'}});
+ assert.equal(f.ctx.mtsArchiveYdCheck_().folder,'disk:/Archive');
+ assert.ok(f.calls.every(x=>x.method==='get'&&x.token==='main'));
+ assert.equal(f.calls[1].path,'disk:/Archive');
+ const missing=fixture({props:{...p,MTS_ARCHIVE_YANDEX_FOLDER:''}});
+ assert.throws(()=>missing.ctx.mtsArchiveYdCheck_(),/MTS_ARCHIVE_YANDEX_FOLDER/);
  assert.equal(missing.calls.length,0);
- const same=fixture({props:{...p,MTS_ARCHIVE_YANDEX_TOKEN:'main'}});
- assert.throws(()=>same.ctx.mtsArchiveYdCheck_(),/совпадает/);
- const sameUser=fixture({props:p,disks:{other:{user:{uid:'1'}},main:{user:{uid:'1'}}}});
- assert.throws(()=>sameUser.ctx.mtsArchiveYdCheck_(),/одному Яндекс Диску/);
+ for(const folder of ['disk:/Main','disk:/Main/Archive','disk:/','https://disk.yandex.ru/d/foo']){
+   const bad=fixture({props:{...p,MTS_ARCHIVE_YANDEX_FOLDER:folder}});
+   assert.throws(()=>bad.ctx.mtsArchiveYdCheck_());
+   assert.equal(bad.calls.length,0);
+ }
 });
-
-test('disk identity is not verified by comparing a login with a uid',()=>{
- const f=fixture({props:{MTS_YANDEX_TOKEN:'main',MTS_ARCHIVE_YANDEX_TOKEN:'other',
- MTS_ARCHIVE_YANDEX_FOLDER:'disk:/Archive'},disks:{other:{user:{login:'archive'}},main:{user:{uid:'1'}}}});
- assert.equal(f.ctx.mtsArchiveYdCheck_().verified,false);
+test('archive folder must already exist and be a directory, with no writes',()=>{
+ const props={MTS_YANDEX_TOKEN:'main',MTS_ARCHIVE_YANDEX_FOLDER:'disk:/Archive'};
+ for(const resource of [null,{type:'file',path:'disk:/Archive'},{type:'dir',path:'disk:/Else'}]){
+   const f=fixture({props,disks:{main:{}},resource});
+   assert.throws(()=>f.ctx.mtsArchiveYdCheck_());
+   assert.ok(f.calls.every(x=>x.method==='get'));
+ }
 });
 test('archive import preserves the main sheet and deduplicates repeat searches',()=>{
  const {ctx}=fixture();

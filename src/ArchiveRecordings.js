@@ -6,7 +6,7 @@ const MTS_ARCHIVE_REC=Object.freeze({
   sheet:'МТС Архив записей',limit:500,maxPages:20,
   extra:['ID мероприятия','Тип встречи','Исходный владелец','ID исходного аккаунта',
     'Владелец по API','ID владельца по API','Источник сведений о владельце','Есть в МТС Записи','Дата поиска'],
-  token:'MTS_ARCHIVE_YANDEX_TOKEN',folder:'MTS_ARCHIVE_YANDEX_FOLDER'
+  folder:'MTS_ARCHIVE_YANDEX_FOLDER'
 });
 function mtsArchiveHeaders_(){
   return MTS_REC.headers.concat(MTS_YD.columns,MTS_ARCHIVE_REC.extra);
@@ -196,40 +196,36 @@ function mtsArchiveOpenFromMenu(){
   if(!sh){SpreadsheetApp.getUi().alert('Сначала выполните «Найти записи аккаунта за период».');return;}
   book.setActiveSheet(sh);
 }
+/** Same authenticated disk, independent existing folder (possibly shared). */
 function mtsArchiveYdConfig_(){
   const props=PropertiesService.getScriptProperties();
-  const token=String(props.getProperty(MTS_ARCHIVE_REC.token)||'').trim();
-  const primary=String(props.getProperty('MTS_YANDEX_TOKEN')||'').trim();
   const folder=String(props.getProperty(MTS_ARCHIVE_REC.folder)||'').trim().replace(/\/$/,'');
-  if(!token)throw Error('Добавьте '+MTS_ARCHIVE_REC.token+' в Свойства скрипта.');
-  if(token===primary)throw Error('Архивный токен совпадает с основным. Нужен другой аккаунт.');
-  if(!/^disk:\/[^?#]+$/.test(folder)||folder.includes('..')||folder.includes('//'))
+  if(!/^disk:\/[^?#]+$/.test(folder)||folder.includes('..')||folder.includes('//')||
+      folder.slice(6).split('/').some(x=>!x.trim()||x==='.'||/[\u0000-\u001f]/.test(x)))
     throw Error('Задайте '+MTS_ARCHIVE_REC.folder+' в формате disk:/MTS-Archive.');
-  return {token,folder,primary};
+  const primary=mtsYdFolder_();
+  if(folder===primary||folder.startsWith(primary+'/')||primary.startsWith(folder+'/'))
+    throw Error('Архивная папка должна быть отдельной от основной, без вложенности.');
+  return {folder,primary};
 }
 function mtsArchiveYdCheck_(){
   const c=mtsArchiveYdConfig_();
-  const disk=mtsYdRequest_('get','/',{},[200],c.token);
-  const field=(d,k)=>String(d?.user?.[k]||'').trim().toLowerCase();
-  let verified=false;
-  if(c.primary){
-    const primary=mtsYdRequest_('get','/',{},[200],c.primary);
-    const au=field(disk,'uid'),bu=field(primary,'uid'),al=field(disk,'login'),bl=field(primary,'login');
-    if((au&&bu&&au===bu)||(al&&bl&&al===bl))
-      throw Error('Оба токена ведут к одному Яндекс Диску.');
-    verified=Boolean((au&&bu&&au!==bu)||(al&&bl&&al!==bl));
-  }
-  return {folder:c.folder,login:String(disk?.user?.login||''),verified,
+  const disk=mtsYdRequest_('get','/');
+  const resource=mtsYdGetResource_(c.folder);
+  if(!resource)throw Error('Архивная папка не найдена или недоступна. Добавьте её в свой Яндекс Диск и проверьте путь.');
+  if(resource.type!=='dir')throw Error('Указанный архивный путь не является папкой.');
+  const actual=String(resource.path||'').replace(/\/$/,'');
+  if(actual!==c.folder)throw Error('API вернул другой путь папки. Проверьте конфигурацию.');
+  return {folder:c.folder,login:String(disk?.user?.login||''),
     free:Math.max(0,Number(disk.total_space||0)-Number(disk.used_space||0))};
 }
 function mtsArchiveYdCheckFromMenu(){
   try{
     const r=mtsArchiveYdCheck_();
-    SpreadsheetApp.getUi().alert('Архивный Яндекс Диск доступен.\nАккаунт: '+(r.login||'API не сообщил')+
-      '\nПапка: '+r.folder+'\nСвободно: '+(r.free/1e9).toFixed(2)+' ГБ'+
-      '\n'+(r.verified?'Отличие от основного аккаунта подтверждено.':
-        'Отличие от основного аккаунта не подтверждено; проверьте вручную.')+
-      '\nТолько чтение. Папка и файлы не создавались.');
-    return {verified:r.verified};
+    SpreadsheetApp.getUi().alert('Архивная папка Яндекс Диска доступна.\nАккаунт: '+(r.login||'API не сообщил')+
+      '\nПапка: '+r.folder+'\nСвободно на диске аккаунта: '+(r.free/1e9).toFixed(2)+' ГБ'+
+      '\nИспользуется основной OAuth-токен. Проверен доступ на чтение; возможность записи не проверялась.'+
+      '\nПапка и файлы не создавались.');
+    return {verified:true,folder:r.folder};
   }catch(e){mtsRoomsError_(e);throw e;}
 }

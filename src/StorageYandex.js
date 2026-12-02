@@ -252,9 +252,7 @@ function mtsYdFolder_() {
   return value;
 }
 
-function mtsYdRequest_(method, endpoint, params = {}, accepted = [200, 201, 202, 204], explicitToken) {
-  const token=explicitToken===undefined?mtsYdToken_():explicitToken;
-  if(!token)throw Error('Токен выбранного Яндекс Диска не задан.');
+function mtsYdRequest_(method, endpoint, params = {}, accepted = [200, 201, 202, 204]) {
   if (!/^\/(?:resources(?:\/[a-z-]+)?|operations\/[^/?#]+)?(?:\/?|$)/.test(endpoint)) {
     throw new Error('Недопустимый путь API Яндекс Диска.');
   }
@@ -263,7 +261,7 @@ function mtsYdRequest_(method, endpoint, params = {}, accepted = [200, 201, 202,
   const url = MTS_YD.api + endpoint + (query ? '?' + query : '');
   const response = UrlFetchApp.fetch(url, {
     method,
-    headers: {'Authorization': 'OAuth ' + token},
+    headers: {'Authorization': 'OAuth ' + mtsYdToken_()},
     muteHttpExceptions: true,
     followRedirects: false
   });
