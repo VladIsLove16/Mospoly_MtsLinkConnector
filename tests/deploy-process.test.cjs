@@ -53,11 +53,40 @@ test('production cannot deploy on git push and supports SHA-verified rollback',(
   assert.match(flow,/git merge-base --is-ancestor/);
   assert.match(flow,/approved_sha/);
   assert.match(flow,/live-apps-script-before/);
-  assert.match(flow,/mode == 'publish' \|\| inputs\.mode == 'rollback'/);
+  assert.match(flow,/steps\.release\.outputs\.mode == 'publish' \|\| steps\.release\.outputs\.mode == 'rollback'/);
 });
 
 test('manual test upload stamps version without access to production',()=>{
   const script=read('scripts/push-test.mjs');
   assert.match(script,/buildInfoSource\(\{environment:'test',revision\}\)/);
   assert.match(script,/testId===productionId/);
+});
+
+test('issue release is explicit, owner-only, exact-main and test-deployment gated',()=>{
+  const flow=read('.github/workflows/deploy.yml');
+  assert.match(flow,/issues:\s*\n\s*types: \[opened\]/);
+  assert.match(flow,/github\.event\.issue\.title == 'MTS production release'/);
+  assert.match(flow,/github\.event\.sender\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/github\.event\.issue\.user\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/github\.event\.issue\.author_association == 'OWNER'/);
+  assert.match(flow,/REQUEST_BODY: \$\{\{ github\.event\.issue\.body \}\}/);
+  assert.doesNotMatch(flow,/run:[\s\S]*\$\{\{ github\.event\.issue\.body \}\}/);
+  assert.match(flow,/BASH_REMATCH\[1\]/);
+  assert.match(flow,/git ls-remote origin refs\/heads\/main/);
+  assert.match(flow,/test "\$APPROVED_SHA" = "\$sha"/);
+  assert.match(flow,/deploy-test\.yml\/runs\?head_sha=\$sha&status=success/);
+  assert.match(flow,/CLASP_DEPLOY_ENABLED/);
+  assert.match(flow,/environment: production/);
+});
+
+test('test issue release is owner-only and pinned to the current main revision',()=>{
+  const flow=read('.github/workflows/deploy-test.yml');
+  assert.match(flow,/github\.event\.issue\.title == 'MTS test release'/);
+  assert.match(flow,/github\.event\.sender\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/github\.event\.issue\.user\.id == github\.event\.repository\.owner\.id/);
+  assert.match(flow,/REQUEST_BODY: \$\{\{ github\.event\.issue\.body \}\}/);
+  assert.match(flow,/test "\$\{BASH_REMATCH\[1\]\}" = "\$GITHUB_SHA"/);
+  assert.match(flow,/git ls-remote origin refs\/heads\/main/);
+  assert.match(flow,/environment: test/);
+  assert.match(flow,/Refusing to replace production from test workflow/);
 });

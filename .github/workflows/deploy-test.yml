@@ -1,6 +1,8 @@
 name: Deploy Apps Script to test
 
 on:
+  issues:
+    types: [opened]
   push:
     branches: [staging]
     paths:
@@ -18,6 +20,14 @@ concurrency:
 
 jobs:
   deploy:
+    if: >-
+      github.event_name != 'issues' ||
+      (github.ref == 'refs/heads/main' &&
+       github.event.action == 'opened' &&
+       github.event.issue.title == 'MTS test release' &&
+       github.event.sender.id == github.event.repository.owner.id &&
+       github.event.issue.user.id == github.event.repository.owner.id &&
+       github.event.issue.author_association == 'OWNER')
     runs-on: ubuntu-latest
     environment: test
     timeout-minutes: 20
@@ -27,12 +37,25 @@ jobs:
 
       - name: Permit only main or staging
         shell: bash
+        env:
+          REQUEST_BODY: ${{ github.event.issue.body }}
         run: |
           set -euo pipefail
           case "$GITHUB_REF" in
             refs/heads/main|refs/heads/staging) ;;
             *) echo '::error::Test publishing is allowed only from main or staging'; exit 1 ;;
           esac
+          if [[ "$GITHUB_EVENT_NAME" == 'issues' ]]; then
+            [[ "$REQUEST_BODY" =~ ^test\ ([a-f0-9]{40})$ ]] || {
+              echo '::error::Test issue body must be exactly: test <40-character SHA>'; exit 1;
+            }
+            test "${BASH_REMATCH[1]}" = "$GITHUB_SHA" || {
+              echo '::error::Test request does not match main'; exit 1;
+            }
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || {
+              echo '::error::Main advanced after the test request'; exit 1;
+            }
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

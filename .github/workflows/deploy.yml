@@ -3,6 +3,8 @@ name: Deploy Apps Script (manual production release)
 # Production MUST NOT deploy on push/merge. Check, release and rollback are
 # separate explicit operations, bound to an exact SHA on main's history.
 on:
+  issues:
+    types: [opened]
   workflow_dispatch:
     inputs:
       mode:
@@ -18,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: production-apps-script
@@ -25,7 +28,17 @@ concurrency:
 
 jobs:
   production:
-    if: github.ref == 'refs/heads/main'
+    # Only an explicit new issue from the repository owner can request a release.
+    # Do not trust issue titles, author_association alone, or arbitrary write access.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issues' &&
+        github.event.action == 'opened' &&
+        github.event.issue.title == 'MTS production release' &&
+        github.event.sender.id == github.event.repository.owner.id &&
+        github.event.issue.user.id == github.event.repository.owner.id &&
+        github.event.issue.author_association == 'OWNER'))
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 25
@@ -41,11 +54,35 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
+          REQUEST_BODY: ${{ github.event.issue.body }}
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_ENABLED: ${{ vars.CLASP_DEPLOY_ENABLED }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/main'
           sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == 'issues' ]]; then
+            # Treat the issue as data; never interpolate it into executable shell.
+            # An issue must approve precisely the main revision tested in test.
+            [[ "$REQUEST_BODY" =~ ^publish\ ([a-f0-9]{40})$ ]] || {
+              echo '::error::Release issue body must be exactly: publish <40-character SHA>'; exit 1;
+            }
+            MODE=publish
+            APPROVED_SHA="${BASH_REMATCH[1]}"
+            live_main="$(git ls-remote origin refs/heads/main | cut -f1)"
+            test "$live_main" = "$sha" || {
+              echo '::error::Main advanced after the release request'; exit 1;
+            }
+            test "$APPROVED_SHA" = "$sha" || {
+              echo '::error::Release request does not match main'; exit 1;
+            }
+            # Require successful read-back from the separate test environment.
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-test.yml/runs?head_sha=$sha&status=success&per_page=100" \
+              --jq '.workflow_runs[] | select(.conclusion == "success" and (.head_branch == "main" or .head_branch == "staging")) | .head_sha' \
+              | grep -Fxq "$sha" || {
+              echo '::error::Exact revision has no successful test deployment'; exit 1;
+            }
+          fi
           case "$MODE" in
             check) ;;
             publish)
@@ -65,6 +102,7 @@ jobs:
             *) echo '::error::Unsupported release operation'; exit 1 ;;
           esac
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "Release operation: $MODE, revision: $sha"
 
       - name: Set up Node.js
@@ -81,7 +119,7 @@ jobs:
           node --test tests/*.test.cjs
 
       - name: Select archived source for rollback if requested
-        if: inputs.mode == 'rollback'
+        if: steps.release.outputs.mode == 'rollback'
         shell: bash
         env:
           TARGET_SHA: ${{ steps.release.outputs.sha }}
@@ -136,7 +174,7 @@ jobs:
           retention-days: 30
 
       - name: Stamp exact revision and publish approved production source
-        if: inputs.mode == 'publish' || inputs.mode == 'rollback'
+        if: steps.release.outputs.mode == 'publish' || steps.release.outputs.mode == 'rollback'
         shell: bash
         env:
           TARGET_SHA: ${{ steps.release.outputs.sha }}
@@ -150,7 +188,7 @@ jobs:
           clasp push --force
 
       - name: Read back deployed production revision
-        if: inputs.mode == 'publish' || inputs.mode == 'rollback'
+        if: steps.release.outputs.mode == 'publish' || steps.release.outputs.mode == 'rollback'
         shell: bash
         env:
           TARGET_SHA: ${{ steps.release.outputs.sha }}
