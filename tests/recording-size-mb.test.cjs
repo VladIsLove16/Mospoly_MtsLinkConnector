@@ -99,3 +99,41 @@ test('Yandex historical and new upload sizes display MB but verify exact bytes',
   assert.equal(c.get('Яндекс: статус'),'Загружено');
   assert.throws(()=>ctx.mtsYdConfirmFile_(c,{type:'file',size:33554431}),/Несовпадение размера/);
 });
+
+
+test('legacy raw duration seconds are mirrored to HH:MM:SS once, without rewriting raw values',()=>{
+  const {ctx,sh}=fixture();ctx.mtsRecSheet_();
+  const map=ctx.mtsRecColumns_(sh);
+  assert.equal(sh.rows[1][map['длительность записи, с']-1],3600);
+  assert.equal(sh.rows[1][map['длительность записи']-1],'01:00:00');
+  assert.ok(sh.hidden.has(map['длительность записи, с']));
+  const size=sh.getLastColumn();
+  ctx.mtsRecSheet_();
+  assert.equal(sh.getLastColumn(),size);
+  assert.equal(sh.rows[1][map['длительность записи']-1],'01:00:00');
+});
+test('new and updated source durations display HH:MM:SS even when longer than 24h',()=>{
+  const {ctx,sh}=fixture();ctx.mtsRecSheet_();
+  const map=ctx.mtsRecColumns_(sh);
+  const c=ctx.mtsRecContext_(sh,2);
+  c.set('Длительность записи, с',90061);
+  assert.equal(c.get('Длительность записи'),'25:01:01');
+  assert.equal(c.get('Длительность записи, с'),'90061');
+  ctx.mtsRecAppend_(sh,{'ID записи':'987',
+    'Длительность записи, с':3671.25});
+  assert.equal(sh.rows[2][map['длительность записи']-1],'01:01:11');
+  assert.equal(sh.rows[2][map['длительность записи, с']-1],3671.25);
+  assert.equal(ctx.mtsRecDurationDisplay_(null),'');
+  assert.equal(ctx.mtsRecDurationDisplay_(''),'');
+  assert.equal(ctx.mtsRecDurationDisplay_('not a duration'),'');
+});
+test('UTC conversion tracking columns are text formatted and hidden',()=>{
+  const {ctx,sh}=fixture();ctx.mtsRecSheet_();
+  const map=ctx.mtsRecColumns_(sh);
+  for(const name of ['конвертация: начало utc','конвертация: завершение utc']){
+    assert.ok(sh.hidden.has(map[name]));
+    assert.equal(sh.formats.get(map[name]),'@');
+  }
+  assert.ok(sh.hidden.has(map['конвертация: источник времени']));
+  assert.ok(map['время конвертации']);
+});
