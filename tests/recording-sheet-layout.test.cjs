@@ -51,7 +51,8 @@ function setup(){
     heading,recordA:'A-'+i,recordB:i===1?'=SUM(A2:A3)':'B-'+i,
     note:'Note for '+heading,hyperlink:'https://example.invalid/'+i,hidden:i%3===0
   }));
-  const shuffle=Array.from({length:columns.length},(_,i)=>(i*7)%columns.length);
+  // Reverse is always a permutation; i*7 mod N fails when N is divisible by 7.
+  const shuffle=Array.from({length:columns.length},(_,i)=>columns.length-1-i);
   const sh=new Sheet(shuffle.map(i=>columns[i]));
   const ui={ButtonSet:{YES_NO:'YN'},Button:{YES:'YES'},alerts:[],
     alert:(...args)=>{ui.alerts.push(args);return args.length>1?'YES':undefined;}};
@@ -76,7 +77,10 @@ test('reorders actual columns and preserves every cell, hyperlink, formula and n
   const result=f.ctx.mtsRecLayoutArrange_(f.sh);
   assert.ok(result.moved>0);
   const final=f.sh.columns;
-  assert.deepEqual(final.map(x=>x.heading),f.visible.concat(f.technical,f.extra));
+  // Preserve user-added columns in their ORIGINAL relative order, even
+  // if the mock starts with a reversed/shuffled sheet.
+  const extras=initial.map(x=>x.heading).filter(x=>f.extra.includes(x));
+  assert.deepEqual(final.map(x=>x.heading),f.visible.concat(f.technical,extras));
   assert.equal(final.length,initial.length);
   for(const original of initial){
     const after=final.find(x=>x.heading===original.heading && x.recordA===original.recordA);

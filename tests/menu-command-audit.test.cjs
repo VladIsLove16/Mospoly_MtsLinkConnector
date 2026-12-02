@@ -31,6 +31,7 @@ function fixture(){
   mtsYdArchiveApplyFromMenu:()=>{calls.push(['archive-apply']);return {complete:true};},
   mtsRecHistoricalFromMenu:()=>{calls.push(['history-recordings']);return {complete:true};},
   mtsRecTeacherBackfillFromMenu:()=>{calls.push(['teacher-backfill']);return {complete:true};},
+  mtsRecTimingBackfillFromMenu:()=>{calls.push(['timing-backfill']);return {restored:2};},
   mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
   mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
   mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
@@ -61,10 +62,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 89 commands are routed through declared static journal wrappers',()=>{
+test('all 90 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,89);
+ assert.equal(f.items.length,90);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -340,4 +341,17 @@ test('exception menu shows read-only ledger and distinct audited decisions',()=>
  ]);
  assert.equal(f.audits.length,6);
  assert.ok(f.audits.every(e=>e[5]==='Мониторинг'));
+});
+
+
+test('conversion timing history recovery is a separate explicit audited menu command',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const item=f.items.find(x=>x.handler==='mtsLogged_mtsRecTimingBackfillFromMenu');
+ assert.ok(item);
+ assert.match(item.label,/Восстановить время MP4/);
+ const outcome=f.ctx.mtsLogged_mtsRecTimingBackfillFromMenu();
+ assert.equal(outcome.restored,2);
+ assert.deepEqual(f.calls,[['timing-backfill']]);
+ assert.equal(f.audits.length,2);
+ assert.ok(f.audits.every(x=>x[5]==='Время конвертации'));
 });

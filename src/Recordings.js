@@ -103,6 +103,7 @@ function mtsRecStartConversion() {
     );
     if (answer !== SpreadsheetApp.getUi().Button.YES) return;
     // Фиксируем факт отправки ДО запроса, чтобы при обрыве не запускать дубль.
+    const requestedAt=new Date().toISOString();
     c.set('Статус конвертации', 'Запрос отправлен — проверить');
     SpreadsheetApp.flush();
     let result;
@@ -137,6 +138,8 @@ function mtsRecStartConversion() {
     }
     c.set('ID конвертации', String(result.id));
     c.set('Статус конвертации', 'waiting');
+    if(typeof mtsRecTimingStart_==='function')
+      mtsRecTimingStart_(c,String(result.id),requestedAt);
     c.set('Комментарий', 'Конвертация запущена ' + new Date().toLocaleString());
     SpreadsheetApp.getUi().alert('Конвертация запущена. ID: ' + result.id);
   } catch (e) { mtsRoomsError_(e); }
@@ -330,6 +333,8 @@ function mtsRecRefresh_(c, progressIndex) {
   else if (raw != null && raw !== '' && Number.isFinite(number) && number >= 0 && number <= 100)
     c.set('Прогресс конвертации, %', number);
   if (status === 'completed') {
+    if(typeof mtsRecTimingCompleted_==='function')
+      mtsRecTimingCompleted_(c,snapshot);
     if(!wasCompleted&&typeof mtsRecordingAuditEvent_==='function')
       mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
         'МТС подтвердил готовность MP4');
@@ -416,6 +421,37 @@ function mtsRecPrepareSizeDisplay_(sh, newColumns) {
     if (typeof sh.hideColumns === 'function') sh.hideColumns(rawCol);
   }
 }
+/** Safe, idempotent display-only conversion. Raw seconds remain numeric.
+ * HH:MM:SS is TEXT, so durations over 24 hours never wrap at midnight.
+ */
+function mtsRecDurationDisplay_(seconds){
+  const n=Number(seconds);
+  return seconds==null||String(seconds).trim()===''||
+    !Number.isFinite(n)||n<=0?'':mtsRecDurationText_(n);
+}
+/** On the first deployment, migrate existing numeric duration rows once.
+ * Future rows and metadata updates maintain the display value automatically.
+ */
+function mtsRecPrepareDurationDisplay_(sh,newColumns){
+  const cols=mtsRecColumns_(sh);
+  const raw=cols[mtsRoomsNormalize_('Длительность записи, с')],
+    display=cols[mtsRoomsNormalize_('Длительность записи')];
+  if(!raw||!display)return;
+  // Force a textual duration before backfilling; Google Sheets time values
+  // otherwise wrap after 24 hours and may suppress the leading 00.
+  if(typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1)
+    sh.getRange(2,display,sh.getMaxRows()-1,1).setNumberFormat('@');
+  if(newColumns.has(mtsRoomsNormalize_('Длительность записи'))&&
+     sh.getLastRow()>1){
+    const count=sh.getLastRow()-1;
+    const values=sh.getRange(2,raw,count,1).getValues();
+    // Avoid formulas so duration is an actual fixed value, not volatile.
+    sh.getRange(2,display,count,1)
+      .setValues(values.map(x=>[mtsRecDurationDisplay_(x[0])]));
+  }
+  // Existing hidden source still feeds precise API arithmetic.
+  if(typeof sh.hideColumns==='function')sh.hideColumns(raw);
+}
 function mtsRecSheet_() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
   let sh = book.getSheetByName(MTS_REC.sheetName);
@@ -441,6 +477,22 @@ function mtsRecSheet_() {
     }
   }
   mtsRecPrepareSizeDisplay_(sh,newColumns);
+  mtsRecPrepareDurationDisplay_(sh,newColumns);
+  const elapsedCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('Время конвертации')];
+  if(elapsedCol&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1)
+    sh.getRange(2,elapsedCol,sh.getMaxRows()-1,1).setNumberFormat('@');
+  // Persist ISO timestamps as TEXT; Google Sheets must never convert them
+  // into locale-dependent dates or time-zone-shifted display values.
+  for(const name of ['Конвертация: начало UTC','Конвертация: завершение UTC']){
+    if(newColumns.has(mtsRoomsNormalize_(name))&&sh.getMaxRows()>1){
+      const col=mtsRecColumns_(sh)[mtsRoomsNormalize_(name)];
+      sh.getRange(2,col,sh.getMaxRows()-1,1).setNumberFormat('@');
+    }
+    const col=mtsRecColumns_(sh)[mtsRoomsNormalize_(name)];
+    if(col&&typeof sh.hideColumns==='function')sh.hideColumns(col);
+  }
+  const provenance=mtsRecColumns_(sh)[mtsRoomsNormalize_('Конвертация: источник времени')];
+  if(provenance&&typeof sh.hideColumns==='function')sh.hideColumns(provenance);
   if (newColumns.has(mtsRoomsNormalize_('МТС: просмотр записи')))
     mtsRecBackfillViewerLinks_(sh);
   return sh;
@@ -497,6 +549,10 @@ function mtsRecContext_(sh, row) {
       const pair = MTS_REC_MB_PAIRS.find(x=>mtsRoomsNormalize_(x[0])===key);
       const mbCol = pair && cols[mtsRoomsNormalize_(pair[1])];
       if (mbCol) sh.getRange(row, mbCol).setValue(mtsRecMegabytes_(val));
+      if(key===mtsRoomsNormalize_('Длительность записи, с')){
+        const visible=cols[mtsRoomsNormalize_('Длительность записи')];
+        if(visible)sh.getRange(row,visible).setValue(mtsRecDurationDisplay_(val));
+      }
     }
   };
 }
@@ -570,6 +626,9 @@ function mtsRecAppend_(sh, record) {
     if (mbCol && Object.hasOwn(record,raw))
       values[mbCol-1] = mtsRecMegabytes_(record[raw]);
   }
+  const visible=cols[mtsRoomsNormalize_('Длительность записи')];
+  if(visible&&Object.hasOwn(record,'Длительность записи, с'))
+    values[visible-1]=mtsRecDurationDisplay_(record['Длительность записи, с']);
   sh.appendRow(values);
 }
 function mtsRecRequireHttps_(url) {

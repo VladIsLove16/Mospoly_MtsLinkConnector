@@ -297,6 +297,7 @@ function mtsRecRetrySubmit_(c,checked){
       if(typeof mtsRecordingAuditEvent_==='function')
         mtsRecordingAuditEvent_('Повтор canceled',c,'отправка',
           'Предыдущий ID '+checked.oldId+'; запрос на новый MP4');
+      const requestedAt=new Date().toISOString();
       let result;
       try{
         result=mtsRoomsApi_('post',
@@ -329,6 +330,8 @@ function mtsRecRetrySubmit_(c,checked){
       }
       c.set('ID конвертации',String(result.id));
       c.set('Статус конвертации','waiting');
+      if(typeof mtsRecTimingStart_==='function')
+        mtsRecTimingStart_(c,String(result.id),requestedAt);
       c.set('Комментарий','Повтор canceled: старый ID '+checked.oldId+
         ', новый ID '+result.id+' ('+new Date().toISOString()+')');
       if(typeof mtsRecDiagObserve_==='function')mtsRecDiagObserve_(c,null);
