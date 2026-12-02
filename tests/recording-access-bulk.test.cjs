@@ -322,3 +322,33 @@ test('mismatched meeting link-state note prevents all rights changes',()=>{
  assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/ссылка не совпадает/);
  assert.equal(f.api.length,0);
 });
+
+
+test('after 403 operator may resume only untouched pending PUTs, not failed ones',()=>{
+ const opts={putFails:2};
+ const f=fixture(opts);
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ const first=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(first.applied,1);
+ assert.equal(first.failed,1);
+ assert.equal(first.remaining,1);
+ assert.equal(first.stopped,true);
+ assert.equal(f.triggers.length,0);
+ opts.putFails=0; // operator repaired credentials after failure
+ const resume=f.ctx.mtsRecAccessResumeFromMenu();
+ assert.equal(resume.applied,1);
+ assert.equal(resume.remaining,0);
+ const puts=f.api.filter(x=>x.method==='put');
+ assert.deepEqual(puts.map(x=>x.route),[
+   'eventsessions/7001/records','records/1001','records/1002']);
+ assert.equal(f.triggers.length,0);
+ assert.equal(f.locked,0);
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,1);
+});
+
+test('resume requires a previously approved plan; it cannot bypass first approval',()=>{
+ const f=fixture();
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.throws(()=>f.ctx.mtsRecAccessResumeFromMenu(),/не был одобрен/);
+ assert.equal(f.api.length,0);
+});
