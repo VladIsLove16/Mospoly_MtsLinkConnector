@@ -51,7 +51,8 @@ function setup(){
     heading,recordA:'A-'+i,recordB:i===1?'=SUM(A2:A3)':'B-'+i,
     note:'Note for '+heading,hyperlink:'https://example.invalid/'+i,hidden:i%3===0
   }));
-  const shuffle=Array.from({length:columns.length},(_,i)=>(i*7)%columns.length);
+  // Reverse is always a permutation; i*7 mod N fails when N is divisible by 7.
+  const shuffle=Array.from({length:columns.length},(_,i)=>columns.length-1-i);
   const sh=new Sheet(shuffle.map(i=>columns[i]));
   const ui={ButtonSet:{YES_NO:'YN'},Button:{YES:'YES'},alerts:[],
     alert:(...args)=>{ui.alerts.push(args);return args.length>1?'YES':undefined;}};
