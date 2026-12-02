@@ -131,7 +131,8 @@ function fixture({count=2,personalCount=count,fullFirst=false,brokenLink=false,
       return {};
     },
     mtsAccountsMembers_:members=>({
-      byEmail:new Map(members.map(m=>[m.email,m]))
+      byEmail:new Map(members.map(m=>[m.email,m])),
+      byId:new Map(members.map(m=>[String(m.id),m]))
     }),
     mtsRoomsNormalize_:v=>String(v||'').trim().toLowerCase(),
     mtsAccountsRead_:()=>({rows:registry}),
@@ -525,4 +526,55 @@ test('selected history retry rejects selection on a different sheet',()=>{
   assert.throws(()=>f.ctx.mtsTransferRetryLinkHistorySelected(),/основной лист/);
   assert.equal(f.historyRows[1][9],'Требуется исправление');
   assert.equal(f.calls.filter(x=>x.type==='partner').length,1);
+});
+
+test('manual transfer works without any disabled owner and only moves selected rows',()=>{
+  const f=fixture({count:2,sourceFlag:'Да',selectedRows:[2]});
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  assert.equal(p.candidates.length,1);
+  assert.equal(p.candidates[0].target.number,270);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,0);
+  assert.equal(f.ctx.mtsTransferOwnerApply_(p).moved,1);
+  assert.equal(f.rows[0].account,'room270@example.org');
+  assert.equal(f.rows[1].account,personal);
+  assert.equal(f.calls.filter(x=>x.type==='partner').length,0,'unchanged link never writes partner file');
+  assert.equal(f.historyRows[1][11],'Нет');
+});
+test('manual transfer skips the current allowed account and chooses the next available one',()=>{
+  const f=fixture({count:1,personalCount:0,sourceFlag:'Да'});
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  assert.equal(p.candidates[0].sourceId,'270');
+  assert.equal(p.candidates[0].target.number,271);
+  assert.equal(f.ctx.mtsTransferOwnerApply_(p).moved,1);
+  assert.equal(f.rows[0].state.ownerId,'271');
+});
+test('manual transfer cannot operate on all rows or on unconfirmed owners',()=>{
+  const f=fixture({count:1,missingSource:true,sourceFlag:'Да'});
+  assert.throws(()=>f.ctx.mtsTransferOwnerPlan_({scope:'all',mode:'manual'}),/только для выделенных/);
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  assert.equal(p.candidates.length,0);
+  assert.match(p.issues[0],/владелец не подтверждён/);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,0);
+});
+test('manual transfer skips same owner when no alternative has capacity',()=>{
+  const f=fixture({count:1,personalCount:0,sourceFlag:'Да'});
+  for(let i=0;i<10;i++)f.data.push({id:900+i,eventId:1900+i,
+    link:link(1900+i,900+i),createdByUser:{id:271}});
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  assert.equal(p.candidates.length,0);
+  assert.match(p.issues[0],/нет другого разрешённого аккаунта/);
+});
+test('manual transfer uses existing link-change handling only if API changes the URL',()=>{
+  const f=fixture({count:1,sourceFlag:'Да',cosmeticLink:true});
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  assert.equal(f.ctx.mtsTransferOwnerApply_(p).moved,1);
+  assert.equal(f.calls.filter(x=>x.type==='partner').length,1);
+  assert.equal(f.historyRows[1][11],'Да');
+});
+test('manual confirmation is canceled when actual owner changes after preview',()=>{
+  const f=fixture({count:1,sourceFlag:'Да'});
+  const p=f.ctx.mtsTransferOwnerPlan_({scope:'selected',mode:'manual'});
+  f.data[0].createdByUser={id:270};
+  assert.throws(()=>f.ctx.mtsTransferOwnerApply_(p),/Список встреч изменился/);
+  assert.equal(f.calls.filter(x=>x.type==='api').length,0);
 });

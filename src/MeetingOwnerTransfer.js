@@ -222,8 +222,10 @@ function mtsTransferDisabledSources_(members){
 }
 
 function mtsTransferOwnerPlan_(options){
-  const scope=options.scope;
+  const scope=options.scope,mode=options.mode||'disabled';
   if(scope!=='selected'&&scope!=='all')throw Error('Неизвестный режим переноса владельца.');
+  if(!['disabled','manual'].includes(mode)||(mode==='manual'&&scope!=='selected'))
+    throw Error('Ручная смена владельца доступна только для выделенных встреч.');
 
   const sh=mtsMeetingMaster_();
   if(scope==='selected'&&SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())
@@ -235,7 +237,8 @@ function mtsTransferOwnerPlan_(options){
     ?Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
     :mtsBulkRows_(sh,'selected');
   const members=mtsRoomsListAll_('organization/members');
-  const sources=mtsTransferDisabledSources_(members);
+  const sources=mode==='manual'?new Map():mtsTransferDisabledSources_(members);
+  const memberById=mode==='manual'?mtsAccountsMembers_(members).byId:null;
   const targets=mtsAccountsSelected_(members,false)
     .filter(m=>m.number!=null&&m.number>=MTS_ROOMS.firstRoom&&
       m.number<=MTS_ROOMS.lastRoom)
@@ -269,12 +272,24 @@ function mtsTransferOwnerPlan_(options){
       const matched=mtsBulkMatchMeeting_(link,index);
       const meeting=state&&state.sessionId&&index.byId.get(String(state.sessionId))||matched.meeting;
       if(!meeting){
-        if(sources.has(recorded))issues.push('Строка '+row+': '+matched.reason);
+        if(mode==='manual'||sources.has(recorded))issues.push('Строка '+row+': '+matched.reason);
         else skipped++;
         continue;
       }
-      const source=disabledById.get(String(meeting.createdByUser&&meeting.createdByUser.id||''));
-      if(!source){skipped++;continue;}
+      const actualOwnerId=String(meeting.createdByUser&&meeting.createdByUser.id||'');
+      const member=mode==='manual'?memberById.get(actualOwnerId):null;
+      const source=mode==='manual'?
+        (member&&member.email?{id:actualOwnerId,email:mtsTransferEmail_(member.email)}:null):
+        disabledById.get(actualOwnerId);
+      if(!source){
+        if(mode==='manual')issues.push('Строка '+row+': фактический владелец не подтверждён в организации.');
+        else skipped++;
+        continue;
+      }
+      if(mode==='manual'&&(!matched.meeting||String(matched.meeting.id)!==String(meeting.id))){
+        issues.push('Строка '+row+': текущая ссылка не подтверждает сохранённую сессию. Сначала выполните «Привязать существующие».');
+        continue;
+      }
       const eventId=String(meeting.eventId||''),sessionId=String(meeting.id);
       if(!/^\d+$/.test(eventId)||!/^\d+$/.test(sessionId)){
         issues.push('Строка '+row+': API не вернул числовые ID встречи.');continue;
@@ -304,12 +319,17 @@ function mtsTransferOwnerPlan_(options){
   const candidates=[];
   for(const item of eligible){
     if(scope==='all'&&candidates.length>=MTS_OWNER_TRANSFER.maxBatch)break;
-    const target=targets.find(m=>capacity.get(String(m.id))>0);
-    if(!target)break;
+    const target=targets.find(m=>capacity.get(String(m.id))>0&&
+      (mode!=='manual'||String(m.id)!==item.sourceId));
+    if(!target){
+      if(mode!=='manual')break;
+      issues.push('Строка '+item.row+': нет другого разрешённого аккаунта со свободным лимитом.');
+      continue;
+    }
     candidates.push({...item,target});
     capacity.set(String(target.id),capacity.get(String(target.id))-1);
   }
-  return {scope,disabledOwners:sources.size,
+  return {scope,mode,disabledOwners:sources.size,
     sh,map,eligible:eligible.length,skipped,candidates,issues};
 }
 
@@ -319,16 +339,17 @@ function mtsTransferOwnerApply_(previous){
   const result={moved:0,attempted:0,remaining:0,error:'',errors:[],warnings:[]};
   try{
     // The dialog happens without a lock. Recheck ownership, capacity and IDs after confirmation.
-    const plan=mtsTransferOwnerPlan_({scope:previous.scope});
-    if(plan.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(',')!==
-       previous.candidates.map(x=>x.sourceId+':'+x.sessionId+':'+x.target.id).join(','))
+    const plan=mtsTransferOwnerPlan_({scope:previous.scope,mode:previous.mode});
+    const fingerprint=p=>JSON.stringify(p.candidates.map(x=>
+      [x.row,x.sourceId,x.eventId,x.sessionId,x.target.id,x.link,x.apiLink]));
+    if(fingerprint(plan)!==fingerprint(previous))
       throw Error('Список встреч изменился после подтверждения. Проверьте его заново.');
     result.warnings.push(...plan.issues);
     for(const item of plan.candidates){
       result.attempted++;
       try{
         // API is authoritative. First reconcile stale local ownership to the
-        // confirmed disabled source, so a failed move cannot leave a wrong owner.
+        // confirmed API source, so a failed move cannot leave a wrong owner.
         const currentCell=plan.sh.getRange(item.row,plan.map['ссылка'][0]);
         const currentState=mtsRoomsReadState_(currentCell);
         if(item.recordedEmail!==item.sourceEmail||String(currentState.ownerId)!==item.sourceId){
@@ -494,10 +515,10 @@ function mtsTransferRecover_(scope){
 function mtsTransferRecoverSelected(){return mtsTransferRecover_('selected');}
 function mtsTransferRecoverAll(){return mtsTransferRecover_('all');}
 
-function mtsTransferOwnerPrompt_(scope){
+function mtsTransferOwnerPrompt_(scope,mode='disabled'){
   const ui=SpreadsheetApp.getUi();
   try{
-    const plan=mtsTransferOwnerPlan_({scope});
+    const plan=mtsTransferOwnerPlan_({scope,mode});
     if(!plan.candidates.length){
       ui.alert('Нет встреч, которые можно безопасно перенести. '+
         'Другие строки не менялись.'+(plan.issues.length?
@@ -507,7 +528,8 @@ function mtsTransferOwnerPrompt_(scope){
     const list=plan.candidates.slice(0,20).map(x=>'Строка '+x.row+': '+x.sourceEmail+
       ' / '+x.sessionId+' → Комната '+x.target.number).join('\n');
     const answer=ui.alert('Подтвердите перенос владельца',
-      'Источники: аккаунты с «Использовать» = Нет ('+plan.disabledOwners+').\n'+
+      (mode==='manual'?'Источники: только выделенные встречи, независимо от флага текущего владельца. Новый владелец отличается от текущего.\n':
+        'Источники: аккаунты с «Использовать» = Нет ('+plan.disabledOwners+').\n')+
       'Запланировано '+plan.candidates.length+' встреч (из '+plan.eligible+' подходящих).\n'+
       (scope==='all'?'В режиме всего листа — не более '+MTS_OWNER_TRANSFER.maxBatch+' за запуск.\n':'')+
       list+(plan.candidates.length>20?'\nИ ещё '+(plan.candidates.length-20)+' встреч.':'')+
@@ -526,8 +548,11 @@ function mtsTransferOwnerPrompt_(scope){
       (notes.length?'\nТребуют внимания:\n'+notes.slice(0,18).join('\n')+
         (notes.length>18?'\nОстальных сообщений: '+(notes.length-18):''):
         '\nВладельцы и ID подтверждены.')+
-      (result.remaining?'\nДля оставшихся встреч повторите команду.':''));
+      (result.remaining?(mode==='manual'?'\nПеред повтором выделите только ещё не перенесённые встречи; не повторяйте неопределённые операции без проверки МТС.':'\nДля оставшихся встреч повторите команду.') :''));
   }catch(e){ui.alert('Перенос отменён: '+String(e.message||e));throw e;}
 }
 function mtsTransferOwnerSelected(){return mtsTransferOwnerPrompt_('selected');}
 function mtsTransferOwnerAll(){return mtsTransferOwnerPrompt_('all');}
+
+/** Explicit operator action only; never use this mode for all rows or automation. */
+function mtsTransferOwnerManualSelected(){return mtsTransferOwnerPrompt_('selected','manual');}

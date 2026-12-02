@@ -22,6 +22,7 @@ function fixture(){
   })},
   mtsBulkCreateSelected:()=>{calls.push(['create']);return 'created';},
   mtsTransferOwnerSelected:()=>{calls.push(['transfer']);return undefined;},
+  mtsTransferOwnerManualSelected:()=>{calls.push(['transfer-manual']);return undefined;},
   mtsTransferRetryLinkHistorySelected:()=>{calls.push(['retry-link:selected']);return {scope:'selected'};},
   mtsTransferRetryLinkHistoryAll:()=>{calls.push(['retry-link:all']);return {scope:'all'};},
   mtsAccountsRefreshFromMenu:()=>{calls.push(['accounts']);return {updated:3};},
@@ -380,4 +381,15 @@ test('organization-only recording rights have staged menu and audited change ope
   ['access-preview'],['access-approve'],['access-status'],['access-resume'],['access-stop']]);
  assert.equal(f.audits.length,8,'status inspection is quiet');
  assert.ok(f.audits.every(x=>x[5]==='Доступ к онлайн-записям'));
+});
+
+test('manual owner change is exposed only for selected meetings and uses existing audit',()=>{
+ const f=fixture();
+ const item=f.items.find(x=>x.handler==='mtsLogged_mtsTransferOwnerManualSelected');
+ assert.ok(item);
+ assert.equal(item.label,'Сменить владельца — выделенные');
+ assert.ok(!f.items.some(x=>x.label==='Сменить владельца — весь лист'));
+ f.ctx.mtsLogged_mtsTransferOwnerManualSelected();
+ assert.deepEqual(f.calls.map(x=>x[0]),['transfer-manual']);
+ assert.equal(f.audits.length,2);
 });

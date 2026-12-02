@@ -57,6 +57,7 @@ function onOpen(){
       .addItem('Вкл./выкл. автоизменение названия/описания', 'mtsLogged_mtsMeetingAutoDetailsToggleFromMenu')
       .addItem('Вкл./выкл. автоизменение участников/ADMIN', 'mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu'))
     .addSubMenu(ui.createMenu('Владельцы и перенос')
+      .addItem('Сменить владельца — выделенные', 'mtsLogged_mtsTransferOwnerManualSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsLogged_mtsTransferOwnerSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
       .addItem('Восстановить владельцев — выделенные', 'mtsLogged_mtsTransferRecoverSelected')
@@ -304,6 +305,9 @@ function mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu(){
     ()=>mtsMeetingAutoParticipantsToggleFromMenu());
 }
 
+function mtsLogged_mtsTransferOwnerManualSelected(){
+  return mtsMenuAuditRun_("Перенос владельца","Сменить владельца — выделенные",()=>mtsTransferOwnerManualSelected());
+}
 function mtsLogged_mtsTransferOwnerSelected(){
   return mtsMenuAuditRun_("Перенос владельца","Перенести встречи аккаунтов «Нет» — выделенные",()=>mtsTransferOwnerSelected());
 }
