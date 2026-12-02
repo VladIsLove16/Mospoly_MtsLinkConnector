@@ -55,8 +55,11 @@ function fixture(options={}){
  };
  const props=new Map(),api=[],audit=[],alerts=[],triggers=[],log=[];
  let lock=0,owner='101',selected=null,remoteRecordSession='7001';
+ const link='https://my.mts-link.ru/organization/room7001';
+ const masterState={sessionId:'7001',ownerId:'101',eventId:'999',link};
  const master=new Map([['7001',{sessionId:'7001',ownerId:'101',
-   title:'Программирование',account:'room@example.edu',eventId:'999'}]]);
+   title:'Программирование',account:'room@example.edu',eventId:'999',
+   row:2,link}]]);
  const remoteMeetings=[{id:7001,createdByUser:{id:101}}];
  const ui={
    ButtonSet:{OK:'OK',OK_CANCEL:'OK_CANCEL',YES_NO:'YES_NO'},
@@ -69,6 +72,14 @@ function fixture(options={}){
    MTS_REC:{sheetName:'МТС Записи'},
    mtsRoomsNormalize_:v=>String(v||'').trim().toLowerCase(),
    mtsAutoIndex_:()=>master,
+   mtsAutoMaster_:()=>({
+     getRange:(row,col)=>{
+       assert.equal(row,2);assert.equal(col,5);
+       return {getDisplayValue:()=>link,getNote:()=>JSON.stringify(masterState)};
+     }
+   }),
+   mtsRoomsHeaderMap_:()=>({'ссылка':[5]}),
+   mtsRoomsReadState_:cell=>JSON.parse(cell.getNote()),
    mtsRecColumns_:sh=>{
      const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
      return Object.fromEntries(h.map((v,i)=>[v.toLowerCase(),i+1]));
@@ -144,7 +155,7 @@ function fixture(options={}){
  vm.runInContext(fs.readFileSync(path.resolve(
    __dirname,'../src/RecordingAccessBulk.js'),'utf8'),ctx);
  return {ctx,book,props,api,audit,alerts,log,master,remoteMeetings,
-   recordings,recordRows,triggers,get active(){return selected;},
+   recordings,recordRows,triggers,masterState,get active(){return selected;},
    get locked(){return lock;},
    setRecordSession:id=>{remoteRecordSession=id;}
  };
@@ -302,4 +313,12 @@ test('source owner changes after plan creation are blocked before modifying righ
  const sh=f.book.getSheetByName('МТС Доступ к записям');
  assert.equal(sh.getRange(2,6).getDisplayValues()[0][0],
    'Ошибка — проверить вручную');
+});
+
+
+test('mismatched meeting link-state note prevents all rights changes',()=>{
+ const f=fixture();
+ f.masterState.link='https://my.mts-link.ru/other-room';
+ assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/ссылка не совпадает/);
+ assert.equal(f.api.length,0);
 });
