@@ -714,6 +714,9 @@ function mtsBulkConvert_(scope) {
           if(prior.progress!=null&&prior.progress!==''&&Number.isFinite(progress)&&progress>=0&&progress<=100)
             c.set('Прогресс конвертации, %',progress);
           c.set('Комментарий','Конвертация обнаружена в МТС Линк; повтор не запускался.');
+          if(String(prior.state||'').toLowerCase()==='completed'&&
+             typeof mtsRecTimingFromRemote_==='function')
+            mtsRecTimingFromRemote_(c,prior);
           skip('МТС уже знает конвертацию '+prior.id+
             ' (статус '+String(prior.state||'неизвестен')+'); новый запрос не отправлен.',
             !['completed','waiting','processing','конвертация уже выполняется']
@@ -729,12 +732,15 @@ function mtsBulkConvert_(scope) {
         mtsRecFillSourceInfo_(c); // Best effort: original bytes/duration before conversion.
         c.set('Статус конвертации','Запрос отправлен — проверить');
         SpreadsheetApp.flush();
+        const requestedAt=new Date().toISOString();
         try {
           const result=mtsRoomsApi_('post','records/'+encodeURIComponent(recordId)+'/conversions',
             {quality:'720',view:'chat'});
           if(!result||!result.id) throw new Error('API не вернул ID конвертации; проверьте вручную.');
           c.set('ID конвертации',String(result.id));
           c.set('Статус конвертации','waiting');
+          if(typeof mtsRecTimingStart_==='function')
+            mtsRecTimingStart_(c,String(result.id),requestedAt);
           c.set('Комментарий','Пакетный запуск: '+new Date().toISOString());
           stats['Новых запусков']++;busyOwners.add(owner);usedOwners.add(owner);
         } catch(e) {
