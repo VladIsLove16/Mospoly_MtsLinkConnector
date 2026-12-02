@@ -15,11 +15,11 @@ function mtsAutoMaster_(){
   if(!sh)throw Error('Основной лист '+name+' не найден.');
   return sh;
 }
-function mtsAutoIndex_(){
+function mtsAutoIndex_(onDuplicate){
   const sh=mtsAutoMaster_(),h=mtsRoomsHeaderMap_(sh);
   const linkCol=(h['ссылка']||[])[0];
   if(!linkCol)throw Error('Нет столбца «ссылка».');
-  const n=sh.getLastRow()-1,bySession=new Map();
+  const n=sh.getLastRow()-1,bySession=new Map(),duplicates=new Map();
   if(n<1)return bySession;
   const notes=sh.getRange(2,linkCol,n,1).getNotes();
   const rows=sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues();
@@ -39,7 +39,15 @@ function mtsAutoIndex_(){
       link:rows[i][linkCol-1]||'',
       partnerName:partnerCol?rows[i][partnerCol-1]||'':''};
     if(!d.link||!d.title)continue;
-    if(bySession.has(d.sessionId))throw Error('ID сессии '+d.sessionId+' сопоставлен нескольким строкам.');
+    if(bySession.has(d.sessionId)||duplicates.has(d.sessionId)){
+      if(typeof onDuplicate!=='function')
+        throw Error('ID сессии '+d.sessionId+' сопоставлен нескольким строкам.');
+      const first=duplicates.get(d.sessionId)||bySession.get(d.sessionId);
+      duplicates.set(d.sessionId,first);
+      bySession.delete(d.sessionId);
+      onDuplicate(first,d);
+      continue;
+    }
     bySession.set(d.sessionId,d);
   }
   return bySession;

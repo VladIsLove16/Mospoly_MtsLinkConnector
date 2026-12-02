@@ -1,8 +1,8 @@
 /**
  * Admin-approved, resumable access policy for MTS online-recordings.
  *
- * Scope: verified meetings managed by this connector, plus their EXACT
- * recording IDs in "МТС Записи". No effect on unrelated organization events.
+ * Scope: verified permanent meetings managed by this connector, once per
+ * session ID. No effect on unrelated organization events.
  * Policy: isViewable=true, viewAccess=memberships (ORGANIZATION EMPLOYEES).
  * Never changes the password, meeting roles, Yandex links, MP4 or membership.
  *
@@ -26,6 +26,7 @@ const MTS_RECORD_ACCESS=Object.freeze({
   sent:'Отправлено — проверить',
   applied:'Применено',
   blocked:'Ошибка — проверить вручную',
+  excluded:'Пропущено — проверить данные',
   canceled:'Отменено'
 });
 function mtsRecAccessProps_(){return PropertiesService.getScriptProperties();}
@@ -85,86 +86,77 @@ function mtsRecAccessSummary_(rows){
     pending:statuses[MTS_RECORD_ACCESS.pending]||0,
     applied:statuses[MTS_RECORD_ACCESS.applied]||0,
     blocked:statuses[MTS_RECORD_ACCESS.blocked]||0,
-    sent:statuses[MTS_RECORD_ACCESS.sent]||0};
+    sent:statuses[MTS_RECORD_ACCESS.sent]||0,
+    excluded:statuses[MTS_RECORD_ACCESS.excluded]||0};
 }
-function mtsRecAccessReadRecords_(book,managed){
-  const sh=book.getSheetByName(MTS_REC.sheetName);
-  if(!sh||sh.getLastRow()<2)return [];
-  const cols=mtsRecColumns_(sh);
-  const required=['ID записи','ID сессии','Дата записи'];
-  if(required.some(name=>!cols[mtsRoomsNormalize_(name)]))
-    throw Error('МТС Записи: нет ID записи/сессии или даты.');
-  const headers=['ID записи','ID сессии','Дата записи'];
-  const ids=new Map(),values=sh.getRange(2,1,sh.getLastRow()-1,
-    sh.getLastColumn()).getDisplayValues();
-  for(let i=0;i<values.length;i++){
-    const get=name=>String(values[i][cols[mtsRoomsNormalize_(name)]-1]||'').trim();
-    const id=get('ID записи'),session=get('ID сессии');
-    if(!id)continue;
-    if(!/^\d+$/.test(id)||!/^\d+$/.test(session))
-      throw Error('МТС Записи, строка '+(i+2)+': некорректные ID.');
-    if(ids.has(id))throw Error('ID записи '+id+' дублируется в «МТС Записи».');
-    ids.set(id,{id,session,date:get('Дата записи')});
-  }
-  return [...ids.values()].filter(r=>managed.has(r.session));
+/** Old plans remain inspectable/cancelable, but cannot send individual PUTs. */
+function mtsRecAccessRequireSessions_(plan){
+  if(plan.rows.some(r=>r[0]!=='Встреча'||String(r[2]||'')!==''))
+    throw Error('Устаревший план с отдельными записями. Остановите оставшиеся операции и подготовьте новый план по встречам.');
 }
-/** A link-state note is authoritative only when it still matches its cell.
- * mtsAutoIndex_ includes some legacy mismatches for read-only indexing, so
- * dangerous permission PUTs MUST use this stricter source verification.
- */
+/** Reuse the managed index, but isolate duplicate/mismatched source sessions. */
 function mtsRecAccessVerifiedIndex_(){
-  const index=mtsAutoIndex_(),sh=mtsAutoMaster_(),
-    h=mtsRoomsHeaderMap_(sh),col=(h['ссылка']||[])[0];
+  const issues=new Map();
+  const index=mtsAutoIndex_((first,other)=>{
+    issues.set(first.sessionId,{meeting:first,reason:
+      'ID сессии сопоставлен нескольким строкам: '+first.row+', '+other.row});
+  }),sh=mtsAutoMaster_(),h=mtsRoomsHeaderMap_(sh),col=(h['ссылка']||[])[0];
   if(!col)throw Error('Основной лист: нет столбца «ссылка».');
   for(const meeting of index.values()){
     const cell=sh.getRange(meeting.row,col);
     const state=mtsRoomsReadState_(cell);
     const live=String(cell.getDisplayValue()||'').trim();
-    if(!state||String(state.sessionId||'')!==meeting.sessionId||
+    let reason='';
+    if(!/^\d+$/.test(meeting.sessionId)||!/^\d+$/.test(meeting.ownerId)||
+       !/^\d+$/.test(meeting.eventId))
+      reason='Некорректный ID сессии, мероприятия или владельца';
+    else if(!state||String(state.sessionId||'')!==meeting.sessionId||
        String(state.ownerId||'')!==meeting.ownerId||
        String(state.eventId||'')!==meeting.eventId||
-       String(state.link||'').trim()!==live||live!==String(meeting.link||'').trim())
-      throw Error('Основной лист, строка '+meeting.row+
-        ': ссылка не совпадает с проверенным ID сессии. Права не изменены.');
-  }
-  return index;
-}
-function mtsRecAccessPlan_(book){
-  const index=mtsRecAccessVerifiedIndex_();
-  if(!index.size)throw Error('Нет проверенных встреч в MTS_MASTER_SHEET.');
-  const remote=mtsRoomsListAll_('eventsessions/endless');
-  const bySession=new Map();
-  for(const session of remote){
-    if(session&&session.id!=null){
-      const id=String(session.id);
-      if(bySession.has(id))throw Error('МТС вернул повтор ID сессии '+id);
-      bySession.set(id,session);
+       !live||String(state.link||'').trim()!==live||live!==String(meeting.link||'').trim())
+      reason='Основной лист, строка '+meeting.row+': ссылка не совпадает с проверенным ID сессии';
+    if(reason){
+      issues.set(meeting.sessionId,{meeting,reason});
+      index.delete(meeting.sessionId);
     }
   }
-  const meetings=[...index.values()];
-  const used=new Set();
-  for(const meeting of meetings){
-    const s=bySession.get(meeting.sessionId);
-    if(!/^\d+$/.test(meeting.sessionId)||!/^\d+$/.test(meeting.ownerId)||
-       !s||!s.createdByUser||String(s.createdByUser.id)!==meeting.ownerId)
-      throw Error('Сессия '+meeting.sessionId+
-        ' отсутствует в организации или владелец не совпадает. '+
-        'Остановлено без изменения прав.');
-    if(used.has(meeting.sessionId))throw Error('Повтор ID сессии '+meeting.sessionId);
-    used.add(meeting.sessionId);
+  return {index,issues};
+}
+function mtsRecAccessRemote_(){
+  const remote=new Map();
+  for(const obj of mtsRoomsListAll_('eventsessions/endless')){
+    if(!obj||obj.id==null)continue;
+    const id=String(obj.id);
+    // Null means ambiguous, not a verified match; do not affect other IDs.
+    remote.set(id,remote.has(id)?null:obj);
   }
-  const records=mtsRecAccessReadRecords_(book,index);
-  const byId=new Map(records.map(r=>[r.id,r]));
-  const rows=[];
-  meetings.sort((a,b)=>a.sessionId.localeCompare(b.sessionId)).forEach(m=>{
+  return remote;
+}
+function mtsRecAccessRemoteIssue_(meeting,remote){
+  const actual=remote.get(meeting.sessionId);
+  if(remote.has(meeting.sessionId)&&!actual)return 'МТС вернул повтор ID сессии';
+  if(!actual||!actual.createdByUser||String(actual.createdByUser.id)!==meeting.ownerId)
+    return 'Сессия отсутствует в организации или владелец не совпадает';
+  return '';
+}
+function mtsRecAccessPlan_(book){
+  const {index,issues}=mtsRecAccessVerifiedIndex_();
+  if(!index.size&&!issues.size)throw Error('Нет проверенных встреч в MTS_MASTER_SHEET.');
+  const remote=mtsRecAccessRemote_(),rows=[];
+  for(const meeting of index.values()){
+    const reason=mtsRecAccessRemoteIssue_(meeting,remote);
+    if(reason)issues.set(meeting.sessionId,{meeting,reason});
+  }
+  const all=new Map([...index.values()].map(m=>[m.sessionId,m]));
+  for(const {meeting} of issues.values())all.set(meeting.sessionId,meeting);
+  [...all.values()].sort((a,b)=>a.sessionId.localeCompare(b.sessionId)).forEach(m=>{
+    const issue=issues.get(m.sessionId);
     rows.push(['Встреча',m.sessionId,'',String(m.title||'').slice(0,150),
-      String(m.account||'').slice(0,120),MTS_RECORD_ACCESS.pending,'','']);
-    records.filter(r=>r.session===m.sessionId).sort((a,b)=>a.id.localeCompare(b.id))
-      .forEach(r=>rows.push(['Запись',m.sessionId,r.id,
-        String(m.title||'').slice(0,150),String(m.account||'').slice(0,120),
-        MTS_RECORD_ACCESS.pending,'','']));
+      String(m.account||'').slice(0,120),
+      issue?MTS_RECORD_ACCESS.excluded:MTS_RECORD_ACCESS.pending,
+      issue?mtsRecAccessTime_():'',issue?issue.reason:'']);
   });
-  return {rows,records:byId};
+  return {rows};
 }
 function mtsRecAccessTime_(){
   return Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss');
@@ -210,12 +202,15 @@ function mtsRecAccessPrepareFromMenu(){
         preparedAt:new Date().toISOString(),errors:0
       };
       mtsRecAccessSave_(state);
+      for(const row of result.rows)if(row[5]===MTS_RECORD_ACCESS.excluded)
+        mtsRecAccessAudit_(state,row[1],'пропущено',row[7]);
       preview={...mtsRecAccessSummary_(result.rows),runId:state.runId,sheet:sh};
     }finally{lock.releaseLock();}
     SpreadsheetApp.setActiveSheet(preview.sheet);
     SpreadsheetApp.getUi().alert('План доступа — только просмотр',
       'Подготовлено встреч: '+preview.sessions+
-      '\nОтдельных записей: '+preview.recordings+
+      '\nГотово к обработке: '+preview.pending+
+      '\nПропущено (проверьте данные): '+preview.excluded+
       '\nПрава: просмотр ВСЕМИ сотрудниками организации МТС Линк.'+
       '\nТолько встречи, управляемые текущим коннектором.'+
       '\n\nПока никаких PUT-запросов МТС не выполнено.'+
@@ -228,14 +223,15 @@ function mtsRecAccessApproveFromMenu(){
   try{
     const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
     const plan=mtsRecAccessEnsure_(book),summary=mtsRecAccessSummary_(plan.rows);
+    mtsRecAccessRequireSessions_(plan);
     if(plan.state.approved)throw Error('План уже выполняется.');
     if(!summary.pending)throw Error('Нет ожидающих запросов в плане.');
     if(summary.sent||summary.blocked)
       throw Error('В плане есть неподтверждённые или ошибочные запросы. '+
         'Сначала проверьте их вручную, не создавайте дубликатов.');
     const answer=ui.prompt('Открыть доступ сотрудникам Московского Политеха',
-      'Будут изменены права просмотра '+summary.sessions+' встреч и '+
-      summary.recordings+' записей. Это доступ ВСЕМ сотрудникам '+
+      'Будут изменены права записей '+summary.pending+' встреч. '+
+      'Пропущено из-за данных: '+summary.excluded+'. Это доступ ВСЕМ сотрудникам '+
       'организации, даже если они не участвовали во встрече.\n'+
       'Для подтверждения напишите: ПРИМЕНИТЬ',
       ui.ButtonSet.OK_CANCEL);
@@ -262,38 +258,6 @@ function mtsRecAccessApproveFromMenu(){
     return mtsRecAccessRunBatch_();
   }catch(e){mtsRoomsError_(e);}
 }
-function mtsRecAccessRecordDate_(value){
-  const text=String(value||'').trim();
-  const iso=/^(\d{4})-(\d{2})-(\d{2})/.exec(text);
-  const ru=/^(\d{2})\.(\d{2})\.(\d{4})/.exec(text);
-  const day=iso?iso[0]:ru?ru[3]+'-'+ru[2]+'-'+ru[1]:'';
-  if(!day)throw Error('Нет проверенной даты исходной записи.');
-  const millis=Date.parse(day+'T00:00:00Z');
-  if(!Number.isFinite(millis)||new Date(millis).toISOString().slice(0,10)!==day)
-    throw Error('Дата записи некорректна.');
-  return day;
-}
-function mtsRecAccessFindRecord_(book,id,session){
-  const sh=book.getSheetByName(MTS_REC.sheetName),cols=sh&&mtsRecColumns_(sh);
-  if(!sh||!cols)throw Error('Лист «МТС Записи» недоступен.');
-  const needed=['ID записи','ID сессии','Дата записи'];
-  if(needed.some(n=>!cols[mtsRoomsNormalize_(n)]))throw Error('Нет полей идентичности записи.');
-  const values=sh.getRange(2,1,Math.max(0,sh.getLastRow()-1),
-    sh.getLastColumn()).getDisplayValues();
-  const get=(r,n)=>String(r[cols[mtsRoomsNormalize_(n)]-1]||'').trim();
-  const matched=values.filter(r=>get(r,'ID записи')===id);
-  if(matched.length!==1||get(matched[0],'ID сессии')!==session)
-    throw Error('Запись и сессия больше не совпадают с подготовленным планом.');
-  const day=mtsRecAccessRecordDate_(get(matched[0],'Дата записи'));
-  const api=mtsRoomsApi_('get','records?from='+
-    encodeURIComponent(day+' 00:00:00')+'&id='+id+'&limit=100&offset=0');
-  const items=mtsRoomsItems_(api).filter(x=>String(x&&x.id||'')===id);
-  if(items.length!==1||items[0].isDeleted===true||
-     !items[0].eventSession||
-     String(items[0].eventSession.id||'')!==session)
-    throw Error('МТС не подтвердил точное соответствие записи и сессии.');
-  return true;
-}
 function mtsRecAccessAudit_(state,id,status,detail){
   if(typeof mtsAuditWrite_!=='function')return;
   try{
@@ -309,53 +273,35 @@ function mtsRecAccessRunBatch_(){
     const book=SpreadsheetApp.getActiveSpreadsheet();
     const plan=mtsRecAccessEnsure_(book);
     if(!plan.state.approved)return {skipped:true,reason:'Нет разрешения оператора'};
+    mtsRecAccessRequireSessions_(plan);
     const report={checked:0,applied:0,failed:0,remaining:0,stopped:false};
-    const master=mtsRecAccessVerifiedIndex_();
-    const endless=mtsRoomsListAll_('eventsessions/endless'),remote=new Map();
-    for(const obj of endless)if(obj&&obj.id!=null){
-      const key=String(obj.id);
-      if(remote.has(key))throw Error('Дубликат ID сессии МТС '+key);
-      remote.set(key,obj);
-    }
+    const {index:master,issues}=mtsRecAccessVerifiedIndex_();
+    const remote=mtsRecAccessRemote_();
     const started=Date.now();
     for(let i=0;i<plan.rows.length;i++){
       if(report.checked>=MTS_RECORD_ACCESS.batch||
          Date.now()-started>MTS_RECORD_ACCESS.maxMs-15000)break;
       const r=plan.rows[i];
       if(r[5]!==MTS_RECORD_ACCESS.pending)continue;
-      const type=r[0],session=String(r[1]),record=String(r[2]);
-      const m=master.get(session),actual=remote.get(session);
-      // Freeze source identity per PUT. If meeting was moved, DO NOT PUT.
-      const good=!!(m&&actual&&actual.createdByUser&&
-        String(actual.createdByUser.id)===m.ownerId&&
-        String(r[3])===String(m.title||'').slice(0,150)&&
-        String(r[4])===String(m.account||'').slice(0,120)&&
-        ((type==='Встреча'&&!record)||
-         (type==='Запись'&&/^\d+$/.test(record))));
-      if(!good) {
+      const session=String(r[1]),m=master.get(session);
+      const reason=issues.get(session)?.reason||
+        (!m?'Встреча больше не подтверждена основным листом':
+          mtsRecAccessRemoteIssue_(m,remote))||
+        ((String(r[3])!==String(m?.title||'').slice(0,150)||
+          String(r[4])!==String(m?.account||'').slice(0,120))?
+          'Дисциплина или аккаунт изменились после подготовки плана':'');
+      if(reason){
         plan.sh.getRange(i+2,6,1,3)
-          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),
-            'Владелец или идентификатор встречи изменился']]);
+          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),reason]]);
+        mtsRecAccessAudit_(plan.state,session,'пропущено',reason);
         report.failed++;report.checked++;continue;
-      }
-      // A verified, time-bounded GET is mandatory before widening a specific
-      // recording's access. No guessing from a bare sheet ID.
-      if(type==='Запись'){
-        try{mtsRecAccessFindRecord_(book,record,session);}
-        catch(e){
-          plan.sh.getRange(i+2,6,1,3)
-            .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),
-              String(e&&e.message||e).slice(0,240)]]);
-          report.failed++;report.checked++;continue;
-        }
       }
       // Write-ahead marker before PUT. Never blindly resubmit after an error.
       plan.sh.getRange(i+2,6,1,3)
         .setValues([[MTS_RECORD_ACCESS.sent,mtsRecAccessTime_(),'PUT отправляется']]);
       SpreadsheetApp.flush();
-      const id=type==='Встреча'?session:record;
-      const endpoint=type==='Встреча'?'eventsessions/'+session+'/records':
-        'records/'+record;
+      const id=session;
+      const endpoint='eventsessions/'+session+'/records';
       try{
         mtsRoomsApi_('put',endpoint,
           {isViewable:'true',viewAccess:MTS_RECORD_ACCESS.policy});
@@ -406,6 +352,7 @@ function mtsRecAccessResumeFromMenu(){
   try{
     const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
     const plan=mtsRecAccessEnsure_(book),summary=mtsRecAccessSummary_(plan.rows);
+    mtsRecAccessRequireSessions_(plan);
     if(plan.state.approved)throw Error('План уже выполняется.');
     if(!plan.state.approvedAt)
       throw Error('План ещё не был одобрен. Сначала подтвердите его.');
@@ -435,7 +382,8 @@ function mtsRecAccessStatusFromMenu(){
     const stats=mtsRecAccessSummary_(rows);
     SpreadsheetApp.setActiveSheet(sh);
     SpreadsheetApp.getUi().alert('План доступа к записям',
-      'Встреч: '+stats.sessions+'\nЗаписей: '+stats.recordings+
+      'Встреч: '+stats.sessions+'\nОтдельных записей (старый план): '+stats.recordings+
+      '\nПропущено (данные): '+stats.excluded+
       '\nПрименено: '+stats.applied+'\nОжидает: '+stats.pending+
       '\nНе подтверждено: '+(stats.blocked+stats.sent)+
       '\nАвтоматическое выполнение: '+(state.approved?'включено':'выключено')+

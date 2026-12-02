@@ -61,6 +61,17 @@ function fixture(options={}){
    title:'Программирование',account:'room@example.edu',eventId:'999',
    row:2,link}]]);
  const remoteMeetings=[{id:7001,createdByUser:{id:101}}];
+ const cells=new Map([[2,{link,state:masterState}]]);
+ function addMeeting(id,teacher=''){
+   const sessionId=String(id),row=master.size+2;
+   const link='https://my.mts-link.ru/organization/room'+sessionId;
+   const state={sessionId,ownerId:'101',eventId:'999',link};
+   cells.set(row,{link,state});
+   master.set(sessionId,{...state,row,title:'Дисциплина '+id,
+     account:'room@example.edu',teacher});
+   remoteMeetings.push({id:Number(id),createdByUser:{id:101}});
+   return state;
+ }
  const ui={
    ButtonSet:{OK:'OK',OK_CANCEL:'OK_CANCEL',YES_NO:'YES_NO'},
    Button:{YES:'YES',OK:'OK'},
@@ -74,8 +85,9 @@ function fixture(options={}){
    mtsAutoIndex_:()=>master,
    mtsAutoMaster_:()=>({
      getRange:(row,col)=>{
-       assert.equal(row,2);assert.equal(col,5);
-       return {getDisplayValue:()=>link,getNote:()=>JSON.stringify(masterState)};
+       assert.equal(col,5);
+       const cell=cells.get(row);assert.ok(cell);
+       return {getDisplayValue:()=>cell.link,getNote:()=>JSON.stringify(cell.state)};
      }
    }),
    mtsRoomsHeaderMap_:()=>({'ссылка':[5]}),
@@ -155,50 +167,41 @@ function fixture(options={}){
  vm.runInContext(fs.readFileSync(path.resolve(
    __dirname,'../src/RecordingAccessBulk.js'),'utf8'),ctx);
  return {ctx,book,props,api,audit,alerts,log,master,remoteMeetings,
-   recordings,recordRows,triggers,masterState,get active(){return selected;},
+   recordings,recordRows,triggers,masterState,addMeeting,get active(){return selected;},
    get locked(){return lock;},
    setRecordSession:id=>{remoteRecordSession=id;}
  };
 }
 
-test('planning is read-only, scoped to verified managed sessions and exact records',()=>{
+test('planning is read-only and contains one row per managed session',()=>{
  const f=fixture();
  const preview=f.ctx.mtsRecAccessPrepareFromMenu();
  assert.equal(preview.sessions,1);
- assert.equal(preview.recordings,2);
- assert.equal(preview.total,3);
- assert.equal(f.api.length,0,'preview may fetch inventory, but not PUT');
- assert.equal(f.triggers.length,0,'no automated changes until approved');
+ assert.equal(preview.recordings,0);
+ assert.equal(preview.total,1);
+ assert.equal(f.api.length,0);
+ assert.equal(f.triggers.length,0);
  assert.equal(f.locked,0);
  const sh=f.book.getSheetByName('МТС Доступ к записям');
- assert.equal(sh.getRange(2,1,3,3).getDisplayValues().map(x=>x.join(',')).
-   join(';'),'Встреча,7001,;Запись,7001,1001;Запись,7001,1002');
- const previewAgain=()=>f.ctx.mtsRecAccessPrepareFromMenu();
- assert.throws(previewAgain,/незаконченный план/);
+ assert.equal(sh.getRange(2,1,1,3).getDisplayValues()[0].join(','),'Встреча,7001,');
+ assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/незаконченный план/);
 });
-test('explicit phrase approval sends session and record PUT using memberships, not public all',()=>{
+test('approval sends only session PUT using memberships, not public all',()=>{
  const f=fixture();
  f.ctx.mtsRecAccessPrepareFromMenu();
  const outcome=f.ctx.mtsRecAccessApproveFromMenu();
- assert.equal(outcome.applied,3);
+ assert.equal(outcome.applied,1);
  assert.equal(outcome.remaining,0);
- assert.equal(f.triggers.length,0,'trigger removed after full completion');
+ assert.equal(f.triggers.length,0);
  assert.equal(f.locked,0);
- const updates=f.api.filter(x=>x.method==='put');
- assert.equal(updates.length,3);
- assert.deepEqual(updates.map(x=>x.route),[
-   'eventsessions/7001/records','records/1001','records/1002']);
- for(const put of updates){
-   assert.equal(put.payload.isViewable,'true');
-   assert.equal(put.payload.viewAccess,'memberships');
-   assert.equal(Object.keys(put.payload).length,2,'never clear a password');
- }
- assert.ok(f.api.some(x=>x.method==='get'&&x.route.includes('&id=1001&')));
- assert.equal(f.audit.length,3);
- const sheet=f.book.getSheetByName('МТС Доступ к записям');
- assert.ok(sheet.getRange(2,6,3,1).getDisplayValues()
-   .every(x=>x[0]==='Применено'));
- assert.equal(f.ctx.mtsRecAccessStatusFromMenu().applied,3);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records']);
+ const put=f.api[0];
+ assert.equal(put.method,'put');
+ assert.equal(put.payload.isViewable,'true');
+ assert.equal(put.payload.viewAccess,'memberships');
+ assert.equal(Object.keys(put.payload).length,2);
+ assert.equal(f.audit.length,1);
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().applied,1);
 });
 test('wrong phrase or decline causes zero requests and no trigger',()=>{
  const f=fixture({badPhrase:true});
@@ -211,23 +214,27 @@ test('wrong phrase or decline causes zero requests and no trigger',()=>{
  assert.equal(canceled.ctx.mtsRecAccessApproveFromMenu().canceled,true);
  assert.equal(canceled.api.length,0);
 });
-test('verified owner mismatch blocks planning before any MTS mutation',()=>{
+test('owner mismatch excludes just the affected session',()=>{
  const f=fixture();
+ f.addMeeting(7002);
  f.remoteMeetings[0].createdByUser.id=102;
- assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/владелец не совпадает/);
+ const preview=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(preview.excluded,1);
+ assert.equal(preview.pending,1);
  assert.equal(f.api.length,0);
- assert.equal(f.book.getSheetByName('МТС Доступ к записям'),null);
-});
-test('a different record session blocks just that record, not another record',()=>{
- const f=fixture();
- f.ctx.mtsRecAccessPrepareFromMenu();
- f.setRecordSession('7002');
  const report=f.ctx.mtsRecAccessApproveFromMenu();
- assert.equal(report.applied,1,'session policy was applied');
- assert.equal(report.failed,2);
- assert.equal(f.api.filter(x=>x.method==='put').length,1);
- assert.equal(f.book.getSheetByName('МТС Доступ к записям')
-   .getRange(3,6,1,1).getDisplayValues()[0][0],'Ошибка — проверить вручную');
+ assert.equal(report.applied,1);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+});
+test('recording rows are irrelevant and missing teacher does not prevent access update',()=>{
+ const f=fixture({recordRows:[['bad','bad','bad']]});
+ f.addMeeting(7002,'');
+ f.setRecordSession('9999');
+ const preview=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(preview.pending,2);
+ const report=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(report.applied,2);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records']);
 });
 test('a failed MTS PUT never automatically retries, is written ahead and stops on 403',()=>{
  const f=fixture({putFails:1});
@@ -246,9 +253,9 @@ test('cancel remaining plan leaves completed actions unchanged and records audit
  const f=fixture();
  f.ctx.mtsRecAccessPrepareFromMenu();
  const stopped=f.ctx.mtsRecAccessStopFromMenu();
- assert.equal(stopped.stopped,3);
+ assert.equal(stopped.stopped,1);
  const sh=f.book.getSheetByName('МТС Доступ к записям');
- assert.ok(sh.getRange(2,6,3,1).getDisplayValues().every(x=>x[0]==='Отменено'));
+ assert.ok(sh.getRange(2,6,1,1).getDisplayValues().every(x=>x[0]==='Отменено'));
  assert.equal(f.api.length,0);
  f.ctx.mtsRecAccessPrepareFromMenu();
  assert.equal(f.api.length,0);
@@ -267,17 +274,17 @@ test('existing user sheet with same name is never overwritten',()=>{
  assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/занят другими данными/);
  assert.equal(custom.getRange(1,1).getDisplayValues()[0][0],'User-owned information');
 });
-test('duplicate recording IDs or ambiguous source prevent planning',()=>{
+test('duplicate recording IDs do not affect planning',()=>{
  const f=fixture({recordRows:[['1001','7001','2026-11-23'],['1001','7001','2026-11-23']]});
- assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/дублируется/);
+ const preview=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(preview.pending,1);
  assert.equal(f.api.length,0);
 });
 
 
 test('a large approved plan resumes automatically in bounded chunks and removes trigger on finish',()=>{
- const rows=Array.from({length:11},(_,i)=>
-   [String(3001+i),'7001','2026-11-23 10:00:00']);
- const f=fixture({recordRows:rows});
+ const f=fixture();
+ for(let id=7002;id<=7012;id++)f.addMeeting(id);
  const preview=f.ctx.mtsRecAccessPrepareFromMenu();
  assert.equal(preview.total,12);
  const first=f.ctx.mtsRecAccessApproveFromMenu();
@@ -298,7 +305,7 @@ test('other organization sessions outside the connector are never put on the pla
  f.remoteMeetings.push({id:9008,createdByUser:{id:101}});
  f.ctx.mtsRecAccessPrepareFromMenu();
  const result=f.ctx.mtsRecAccessApproveFromMenu();
- assert.equal(result.applied,3);
+ assert.equal(result.applied,1);
  assert.ok(f.api.every(x=>!x.route.includes('9008')));
 });
 
@@ -308,7 +315,7 @@ test('source owner changes after plan creation are blocked before modifying righ
  f.remoteMeetings[0].createdByUser.id=4321;
  const result=f.ctx.mtsRecAccessApproveFromMenu();
  assert.equal(result.applied,0);
- assert.equal(result.failed,3);
+ assert.equal(result.failed,1);
  assert.equal(f.api.length,0,'no GET or PUT when source session changed owner');
  const sh=f.book.getSheetByName('МТС Доступ к записям');
  assert.equal(sh.getRange(2,6).getDisplayValues()[0][0],
@@ -316,17 +323,24 @@ test('source owner changes after plan creation are blocked before modifying righ
 });
 
 
-test('mismatched meeting link-state note prevents all rights changes',()=>{
+test('mismatched meeting link-state note excludes only affected meeting',()=>{
  const f=fixture();
+ f.addMeeting(7002);
  f.masterState.link='https://my.mts-link.ru/other-room';
- assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/ссылка не совпадает/);
+ const preview=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(preview.excluded,1);
+ assert.equal(preview.pending,1);
  assert.equal(f.api.length,0);
+ const report=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(report.applied,1);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
 });
 
 
 test('after 403 operator may resume only untouched pending PUTs, not failed ones',()=>{
  const opts={putFails:2};
  const f=fixture(opts);
+ f.addMeeting(7002);f.addMeeting(7003);
  f.ctx.mtsRecAccessPrepareFromMenu();
  const first=f.ctx.mtsRecAccessApproveFromMenu();
  assert.equal(first.applied,1);
@@ -340,7 +354,7 @@ test('after 403 operator may resume only untouched pending PUTs, not failed ones
  assert.equal(resume.remaining,0);
  const puts=f.api.filter(x=>x.method==='put');
  assert.deepEqual(puts.map(x=>x.route),[
-   'eventsessions/7001/records','records/1001','records/1002']);
+   'eventsessions/7001/records','eventsessions/7002/records','eventsessions/7003/records']);
  assert.equal(f.triggers.length,0);
  assert.equal(f.locked,0);
  assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,1);
@@ -351,4 +365,31 @@ test('resume requires a previously approved plan; it cannot bypass first approva
  f.ctx.mtsRecAccessPrepareFromMenu();
  assert.throws(()=>f.ctx.mtsRecAccessResumeFromMenu(),/не был одобрен/);
  assert.equal(f.api.length,0);
+});
+
+test('ambiguous remote ID excludes just that session',()=>{
+ const f=fixture();f.addMeeting(7002);
+ f.remoteMeetings.push({id:7001,createdByUser:{id:101}});
+ const p=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(p.excluded,1);
+ assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+});
+test('legacy plan cannot send recording PUT even from an already approved trigger',()=>{
+ const f=fixture();
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ const sh=f.book.getSheetByName('МТС Доступ к записям');
+ sh.getRange(3,1,1,8).setValues([['Запись','7001','1001','Программирование',
+   'room@example.edu','Ожидает','','']]);
+ const key='MTS_RECORD_ACCESS_PLAN_V1',state=JSON.parse(f.props.get(key));
+ state.signature=f.ctx.mtsRecAccessSignature_(f.ctx.mtsRecAccessPlanRows_(sh));
+ f.props.set(key,JSON.stringify(state));
+ assert.throws(()=>f.ctx.mtsRecAccessApproveFromMenu(),/Устаревший план/);
+ state.approved=true;state.approvedAt='old';
+ f.props.set(key,JSON.stringify(state));
+ assert.equal(f.ctx.mtsRecAccessContinue().stopped,true);
+ assert.equal(f.api.length,0);
+ assert.equal(sh.getRange(3,6).getDisplayValues()[0][0],'Ожидает');
+ assert.equal(f.ctx.mtsRecAccessStopFromMenu().stopped,2);
+ assert.equal(f.ctx.mtsRecAccessPrepareFromMenu().recordings,0);
 });
