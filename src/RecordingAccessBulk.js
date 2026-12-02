@@ -104,16 +104,18 @@ function mtsRecAccessVerifiedIndex_(){
   if(!col)throw Error('Основной лист: нет столбца «ссылка».');
   for(const meeting of index.values()){
     const cell=sh.getRange(meeting.row,col);
-    const state=mtsRoomsReadState_(cell);
+    let state,reason='';
+    try{state=mtsRoomsReadState_(cell);}catch(e){
+      reason='Повреждено примечание к ссылке: проверьте привязку встречи';
+    }
     const live=String(cell.getDisplayValue()||'').trim();
-    let reason='';
     if(!/^\d+$/.test(meeting.sessionId)||!/^\d+$/.test(meeting.ownerId)||
        !/^\d+$/.test(meeting.eventId))
       reason='Некорректный ID сессии, мероприятия или владельца';
-    else if(!state||String(state.sessionId||'')!==meeting.sessionId||
+    else if(!reason&&(!state||String(state.sessionId||'')!==meeting.sessionId||
        String(state.ownerId||'')!==meeting.ownerId||
        String(state.eventId||'')!==meeting.eventId||
-       !live||String(state.link||'').trim()!==live||live!==String(meeting.link||'').trim())
+       !live||String(state.link||'').trim()!==live||live!==String(meeting.link||'').trim()))
       reason='Основной лист, строка '+meeting.row+': ссылка не совпадает с проверенным ID сессии';
     if(reason){
       issues.set(meeting.sessionId,{meeting,reason});
@@ -135,9 +137,27 @@ function mtsRecAccessRemote_(){
 function mtsRecAccessRemoteIssue_(meeting,remote){
   const actual=remote.get(meeting.sessionId);
   if(remote.has(meeting.sessionId)&&!actual)return 'МТС вернул повтор ID сессии';
-  if(!actual||!actual.createdByUser||String(actual.createdByUser.id)!==meeting.ownerId)
-    return 'Сессия отсутствует в организации или владелец не совпадает';
+  if(!actual)return 'Сессия не найдена в списке постоянных встреч МТС';
+  const actualId=String(actual.createdByUser?.id??'');
+  if(!actualId)return 'МТС не вернул ID владельца сессии';
+  if(actualId!==meeting.ownerId)
+    return 'Владелец не совпадает: сохранённый ID '+meeting.ownerId+', фактический ID '+actualId;
   return '';
+}
+/** Context is persisted in the existing result cell for the derived monitor. */
+function mtsRecAccessDetail_(meeting,reason){
+  let teacher=String(meeting?.teacher||'').trim();
+  if(meeting&&!teacher&&typeof mtsRoomsRow_==='function'){
+    try{
+      const sh=mtsAutoMaster_();
+      teacher=String(mtsRoomsRow_(sh,meeting.row,mtsRoomsHeaderMap_(sh)).description||'').trim();
+    }catch(_){}
+  }
+  const compact=value=>String(value||'').replace(/[\r\n\t]+/g,' ').slice(0,100);
+  return String(reason||'')+(meeting?
+    '; строка основного листа '+meeting.row+
+    '; преподаватель в таблице: '+(compact(teacher)||'не указан')+
+    '; сохранённый ID владельца: '+(compact(meeting.ownerId)||'не указан'):'');
 }
 function mtsRecAccessPlan_(book){
   const {index,issues}=mtsRecAccessVerifiedIndex_();
@@ -154,7 +174,7 @@ function mtsRecAccessPlan_(book){
     rows.push(['Встреча',m.sessionId,'',String(m.title||'').slice(0,150),
       String(m.account||'').slice(0,120),
       issue?MTS_RECORD_ACCESS.excluded:MTS_RECORD_ACCESS.pending,
-      issue?mtsRecAccessTime_():'',issue?issue.reason:'']);
+      issue?mtsRecAccessTime_():'',issue?mtsRecAccessDetail_(m,issue.reason):'']);
   });
   return {rows};
 }
@@ -266,6 +286,22 @@ function mtsRecAccessAudit_(state,id,status,detail){
       'Доступ к онлайн-записям',id,'','МТС Линк');
   }catch(e){Logger.log('Не удалось записать аудит изменения доступа');}
 }
+/** Read-only projection of the current plan; the monitor never calls MTS here. */
+function mtsRecAccessMonitorRows_(book){
+  if(!mtsRecAccessPlanState_())return [];
+  const {rows}=mtsRecAccessEnsure_(book);
+  return rows.flatMap((r,i)=>{
+    const status=r[5];
+    if(![MTS_RECORD_ACCESS.excluded,MTS_RECORD_ACCESS.blocked,MTS_RECORD_ACCESS.sent].includes(status))
+      return [];
+    return [{ref:'ID сессии '+r[1]+(r[2]?' / ID записи '+r[2]:''),
+      title:r[3]||'Встреча '+r[1],account:r[4],status,detail:r[7],
+      action:status===MTS_RECORD_ACCESS.excluded?
+        'Встречи → Сверка с МТС Линк — только чтение; затем новый план':
+        'Записи → Права онлайн-записей → Открыть план и статус; проверить вручную',
+      at:r[6]}];
+  });
+}
 function mtsRecAccessRunBatch_(){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Глобальная блокировка занята'};
@@ -291,14 +327,15 @@ function mtsRecAccessRunBatch_(){
           String(r[4])!==String(m?.account||'').slice(0,120))?
           'Дисциплина или аккаунт изменились после подготовки плана':'');
       if(reason){
+        const detail=mtsRecAccessDetail_(m||issues.get(session)?.meeting,reason);
         plan.sh.getRange(i+2,6,1,3)
-          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),reason]]);
-        mtsRecAccessAudit_(plan.state,session,'пропущено',reason);
+          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),detail]]);
+        mtsRecAccessAudit_(plan.state,session,'пропущено',detail);
         report.failed++;report.checked++;continue;
       }
       // Write-ahead marker before PUT. Never blindly resubmit after an error.
       plan.sh.getRange(i+2,6,1,3)
-        .setValues([[MTS_RECORD_ACCESS.sent,mtsRecAccessTime_(),'PUT отправляется']]);
+        .setValues([[MTS_RECORD_ACCESS.sent,mtsRecAccessTime_(),mtsRecAccessDetail_(m,'PUT отправляется')]]);
       SpreadsheetApp.flush();
       const id=session;
       const endpoint='eventsessions/'+session+'/records';
@@ -314,7 +351,7 @@ function mtsRecAccessRunBatch_(){
         const message=String(e&&e.message||e).replace(/https?:\/\/\S+/gi,'[URL]')
           .slice(0,220);
         plan.sh.getRange(i+2,6,1,3)
-          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),message]]);
+          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),mtsRecAccessDetail_(m,message)]]);
         mtsRecAccessAudit_(plan.state,id,'не подтверждено',message);
         report.failed++;
         if([401,403,429].includes(Number(e&&e.httpCode)))report.stopped=true;

@@ -143,6 +143,20 @@ function mtsMonitorCollect_(book){
       }
     }
   }
+  // The access plan is the source of truth; do not write directly to this view.
+  if(typeof mtsRecAccessMonitorRows_==='function'){
+    try{
+      for(const item of mtsRecAccessMonitorRows_(book)){
+        push('Проблема','Права записей','МТС Доступ к записям',
+          item.ref,item.title,item.status,item.detail,item.action,item.account);
+        if(item.at)rows[rows.length-1][8]=item.at;
+      }
+    }catch(e){
+      push('Проблема','Права записей','МТС Доступ к записям','—','План доступа',
+        'Не удалось прочитать план',e&&e.message||e,
+        'Записи → Права онлайн-записей → Открыть план и статус');
+    }
+  }
   const snapshot=mtsMonitorPartnerRead_();
   const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
   let dailyTrigger=false;

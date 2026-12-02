@@ -91,7 +91,7 @@ function fixture(options={}){
      }
    }),
    mtsRoomsHeaderMap_:()=>({'ссылка':[5]}),
-   mtsRoomsReadState_:cell=>JSON.parse(cell.getNote()),
+   mtsRoomsReadState_:cell=>{const state=JSON.parse(cell.getNote());if(state.broken)throw Error('Повреждено примечание');return state;},
    mtsRecColumns_:sh=>{
      const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
      return Object.fromEntries(h.map((v,i)=>[v.toLowerCase(),i+1]));
@@ -392,4 +392,41 @@ test('legacy plan cannot send recording PUT even from an already approved trigge
  assert.equal(sh.getRange(3,6).getDisplayValues()[0][0],'Ожидает');
  assert.equal(f.ctx.mtsRecAccessStopFromMenu().stopped,2);
  assert.equal(f.ctx.mtsRecAccessPrepareFromMenu().recordings,0);
+});
+
+test('specific owner mismatch and teaching context are exposed to the monitor',()=>{
+ const f=fixture();f.master.get('7001').teacher='Иванов И.И.';
+ f.remoteMeetings[0].createdByUser.id=4321;
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ const rows=f.ctx.mtsRecAccessMonitorRows_(f.book);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].ref,'ID сессии 7001');
+ assert.match(rows[0].detail,/фактический ID 4321/);
+ assert.match(rows[0].detail,/строка основного листа 2/);
+ assert.match(rows[0].detail,/Иванов И.И./);
+ assert.equal(f.api.length,0);
+});
+test('missing session and missing remote owner are distinguished',()=>{
+ const f=fixture();f.addMeeting(7002);
+ f.remoteMeetings.shift();delete f.remoteMeetings[0].createdByUser;
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ const rows=f.ctx.mtsRecAccessMonitorRows_(f.book);
+ assert.equal(rows.length,2);
+ assert.match(rows[0].detail,/Сессия не найдена/);
+ assert.match(rows[1].detail,/не вернул ID владельца/);
+});
+test('a throwing state reader excludes only that meeting',()=>{
+ const f=fixture();f.addMeeting(7002);f.masterState.broken=true;
+ const p=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(p.excluded,1);assert.equal(p.pending,1);
+ assert.match(f.ctx.mtsRecAccessMonitorRows_(f.book)[0].detail,/Повреждено примечание/);
+ assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+});
+test('monitor shows failed PUT but not completed session',()=>{
+ const f=fixture({putFails:2});f.addMeeting(7002);
+ f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
+ const rows=f.ctx.mtsRecAccessMonitorRows_(f.book);
+ assert.equal(rows.length,1);assert.equal(rows[0].ref,'ID сессии 7002');
+ assert.match(rows[0].detail,/Forbidden/);
 });

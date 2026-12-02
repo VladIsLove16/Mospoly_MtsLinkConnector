@@ -261,3 +261,26 @@ test('monitor rejects an existing different J-column header instead of overwriti
  assert.throws(()=>f.ctx.mtsMonitorRefresh_(),/занят другими данными/);
  assert.equal(old.getRange(4,10).getDisplayValues()[0][0],'Мой столбец');
 });
+
+test('access problems appear in the existing monitor and disappear when the source plan no longer reports them',()=>{
+ const f=fixture();let issues=[{ref:'ID сессии 7001',title:'Программирование',
+   status:'Пропущено — проверить данные',detail:'Владелец не совпадает: сохранённый ID 101, фактический ID 102; преподаватель в таблице: Иванов',
+   action:'Сверить встречу',account:'room@example.edu',at:'15.11.2026 10:00:00'}];
+ f.ctx.mtsRecAccessMonitorRows_=book=>{assert.equal(book,f.book);return issues;};
+ let rows=f.ctx.mtsMonitorCollect_(f.book).rows.filter(r=>r[1]==='Права записей');
+ assert.equal(rows.length,1);assert.equal(rows[0][0],'Проблема');
+ assert.equal(rows[0][2],'МТС Доступ к записям');
+ assert.equal(rows[0][3],'ID сессии 7001');
+ assert.match(rows[0][6],/фактический ID 102/);
+ assert.equal(rows[0][8],'15.11.2026 10:00:00');
+ assert.equal(rows[0][9],'room@example.edu');
+ issues=[];rows=f.ctx.mtsMonitorCollect_(f.book).rows.filter(r=>r[1]==='Права записей');
+ assert.equal(rows.length,0);
+});
+test('a damaged access plan is reported without hiding other monitoring problems',()=>{
+ const f=fixture();
+ f.ctx.mtsRecAccessMonitorRows_=()=>{throw Error('Повреждён план');};
+ const view=f.ctx.mtsMonitorCollect_(f.book);
+ assert.ok(view.rows.some(r=>r[1]==='Права записей'&&r[5]==='Не удалось прочитать план'));
+ assert.ok(view.rows.some(r=>r[5]==='canceled'));
+});
