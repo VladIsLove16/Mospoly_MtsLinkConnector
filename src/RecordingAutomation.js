@@ -201,6 +201,9 @@ function mtsAutoConvert_(ctx){
       if(old.progress!=null&&old.progress!==''&&Number.isFinite(pct)&&pct>=0&&pct<=100)
         c.set('Прогресс конвертации, %',pct);
       if(String(old.state||'').toLowerCase()==='completed'&&
+         typeof mtsRecTimingFromRemote_==='function')
+        mtsRecTimingFromRemote_(c,old);
+      if(String(old.state||'').toLowerCase()==='completed'&&
          typeof mtsRecordingAuditEvent_==='function')
         mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
           'Ранее выполненная конвертация обнаружена в МТС Линк');
@@ -210,11 +213,14 @@ function mtsAutoConvert_(ctx){
     mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
+    const requestedAt=new Date().toISOString();
     try{
       const result=mtsRoomsApi_('post','records/'+encodeURIComponent(id)+'/conversions',
         {quality:'720',view:'chat'});
       if(!result||!result.id)throw Error('API не вернул ID конвертации.');
       c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
+      if(typeof mtsRecTimingStart_==='function')
+        mtsRecTimingStart_(c,String(result.id),requestedAt);
       usedOwners.add(owner);remote.busy.add(owner);started++;
       if(typeof mtsRecordingAuditEvent_==='function')
         mtsRecordingAuditEvent_('Конвертация MP4',c,'запущено',
