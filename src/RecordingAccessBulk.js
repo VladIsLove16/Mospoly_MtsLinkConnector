@@ -399,6 +399,35 @@ function mtsRecAccessContinue(){
     return {stopped:true,error:String(e&&e.message||e).slice(0,200)};
   }
 }
+/** Explicitly resume ONLY untouched pending rows after an API outage.
+ * Previously sent/blocked rows are never retried, even if they had HTTP 403.
+ */
+function mtsRecAccessResumeFromMenu(){
+  try{
+    const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
+    const plan=mtsRecAccessEnsure_(book),summary=mtsRecAccessSummary_(plan.rows);
+    if(plan.state.approved)throw Error('План уже выполняется.');
+    if(!plan.state.approvedAt)
+      throw Error('План ещё не был одобрен. Сначала подтвердите его.');
+    if(!summary.pending)throw Error('Нет ожидающих запросов.');
+    if(ui.alert('Продолжить оставшиеся права',
+      'Продолжить только '+summary.pending+' ранее НЕ отправленных запросов? '+
+      'Ошибочные и неподтверждённые операции ('+
+      (summary.blocked+summary.sent)+') повторяться НЕ будут.',
+      ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+    const lock=LockService.getScriptLock();
+    if(!lock.tryLock(1000))throw Error('МТС занят. Повторите позже.');
+    try{
+      const latest=mtsRecAccessEnsure_(book);
+      if(latest.state.runId!==plan.state.runId||latest.state.approved)
+        throw Error('План изменился после подтверждения.');
+      latest.state.approved=true;
+      mtsRecAccessSave_(latest.state);
+      mtsRecAccessInstallTrigger_();
+    }finally{lock.releaseLock();}
+    return mtsRecAccessRunBatch_();
+  }catch(e){mtsRoomsError_(e);}
+}
 function mtsRecAccessStatusFromMenu(){
   try{
     const book=SpreadsheetApp.getActiveSpreadsheet(),
