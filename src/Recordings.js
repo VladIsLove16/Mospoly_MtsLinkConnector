@@ -481,7 +481,11 @@ function mtsRecSheet_() {
       const col=mtsRecColumns_(sh)[mtsRoomsNormalize_(name)];
       sh.getRange(2,col,sh.getMaxRows()-1,1).setNumberFormat('@');
     }
+    const col=mtsRecColumns_(sh)[mtsRoomsNormalize_(name)];
+    if(col&&typeof sh.hideColumns==='function')sh.hideColumns(col);
   }
+  const provenance=mtsRecColumns_(sh)[mtsRoomsNormalize_('Конвертация: источник времени')];
+  if(provenance&&typeof sh.hideColumns==='function')sh.hideColumns(provenance);
   if (newColumns.has(mtsRoomsNormalize_('МТС: просмотр записи')))
     mtsRecBackfillViewerLinks_(sh);
   return sh;
