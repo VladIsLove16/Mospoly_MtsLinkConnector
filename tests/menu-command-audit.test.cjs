@@ -68,10 +68,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 95 commands are routed through declared static journal wrappers',()=>{
+test('all 96 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,95);
+ assert.equal(f.items.length,96);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -385,6 +385,7 @@ test('organization-only recording rights have staged menu and audited change ope
 
 test('manual owner change is exposed only for selected meetings and uses existing audit',()=>{
  const f=fixture();
+ f.ctx.onOpen();
  const item=f.items.find(x=>x.handler==='mtsLogged_mtsTransferOwnerManualSelected');
  assert.ok(item);
  assert.equal(item.label,'Сменить владельца — выделенные');
