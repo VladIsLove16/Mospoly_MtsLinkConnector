@@ -261,3 +261,45 @@ test('duplicate recording IDs or ambiguous source prevent planning',()=>{
  assert.throws(()=>f.ctx.mtsRecAccessPrepareFromMenu(),/дублируется/);
  assert.equal(f.api.length,0);
 });
+
+
+test('a large approved plan resumes automatically in bounded chunks and removes trigger on finish',()=>{
+ const rows=Array.from({length:11},(_,i)=>
+   [String(3001+i),'7001','2026-11-23 10:00:00']);
+ const f=fixture({recordRows:rows});
+ const preview=f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.equal(preview.total,12);
+ const first=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(first.applied,8);
+ assert.equal(first.remaining,4);
+ assert.equal(f.triggers.length,1);
+ const second=f.ctx.mtsRecAccessContinue();
+ assert.equal(second.applied,4);
+ assert.equal(second.remaining,0);
+ assert.equal(f.triggers.length,0);
+ assert.equal(f.api.filter(x=>x.method==='put').length,12);
+ assert.equal(f.audit.length,12);
+ assert.equal(f.locked,0);
+});
+
+test('other organization sessions outside the connector are never put on the plan',()=>{
+ const f=fixture();
+ f.remoteMeetings.push({id:9008,createdByUser:{id:101}});
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ const result=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(result.applied,3);
+ assert.ok(f.api.every(x=>!x.route.includes('9008')));
+});
+
+test('source owner changes after plan creation are blocked before modifying rights',()=>{
+ const f=fixture();
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ f.remoteMeetings[0].createdByUser.id=4321;
+ const result=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(result.applied,0);
+ assert.equal(result.failed,3);
+ assert.equal(f.api.length,0,'no GET or PUT when source session changed owner');
+ const sh=f.book.getSheetByName('МТС Доступ к записям');
+ assert.equal(sh.getRange(2,6).getDisplayValues()[0][0],
+   'Ошибка — проверить вручную');
+});
