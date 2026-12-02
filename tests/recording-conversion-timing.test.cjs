@@ -88,7 +88,10 @@ test('record and session mismatches or different conversion IDs never write time
   {...completed,recordFile:{id:1001,eventSession:{id:7002}}},
   {...completed,convertedAt:'2026-11-30T11:23:45+03:00'},
   {...completed,convertedAt:'invalid'},
-  {...completed,fileSystem:{createAt:'bad-date'}}
+  {...completed,fileSystem:{createAt:'bad-date'}},
+  {...completed,recordFile:{}},
+  {...completed,recordFile:{id:1001}},
+  {...completed,recordFile:{id:1001,eventSession:{}}}
  ]){
   const f=fixture({status:'completed'});
   assert.equal(f.ctx.mtsRecTimingFromRemote_(f.c,bad),false);
@@ -181,4 +184,14 @@ test('read-only history recovery fills only verified existing completed row',()=
  assert.ok(f.getOps[0][1].startsWith('converted-records?from='));
  assert.equal(f.c.get('Время конвертации'),'01:23:45');
  assert.equal(f.lockHeld,0);
+});
+
+
+test('MTS compact timezone offsets are accepted as valid server times',()=>{
+ const f=fixture({status:'completed'});
+ const info={...completed,
+   fileSystem:{createAt:'2026-12-01T10:00:00+0300'},
+   convertedAt:'2026-12-01T11:23:45+0300'};
+ assert.equal(f.ctx.mtsRecTimingFromRemote_(f.c,info),true);
+ assert.equal(f.c.get('Время конвертации'),'01:23:45');
 });

@@ -30,9 +30,11 @@ function mtsRecTimingCols_(c){
 }
 function mtsRecTimingIso_(value){
   const text=String(value==null?'':value).trim();
+  // UserAPI may serialize offsets as +03:00 or +0300.
+  const normalized=text.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
-     .test(text))return '';
-  const millis=Date.parse(text);
+     .test(normalized))return '';
+  const millis=Date.parse(normalized);
   return Number.isFinite(millis)?new Date(millis).toISOString():'';
 }
 function mtsRecTimingText_(ms){
@@ -76,9 +78,12 @@ function mtsRecTimingStart_(c,conversionId,requestedAt){
 function mtsRecTimingFromRemote_(c,item){
   if(!item||String(item.id||'')!==String(c.get('ID конвертации'))||
      !/^\d+$/.test(String(item.id||'')))return false;
+  // Exact server-derived duration requires ALL three identities, not only
+  // a conversion ID copied from an editable cell.
   const record=item.recordFile||{};
-  if(record.id!=null&&String(record.id)!==String(c.get('ID записи')))return false;
-  if(record.eventSession&&record.eventSession.id!=null&&
+  if(!/^[0-9]+$/.test(String(record.id||''))||
+     String(record.id)!==String(c.get('ID записи'))||
+     !record.eventSession||!/^[0-9]+$/.test(String(record.eventSession.id||''))||
      String(record.eventSession.id)!==String(c.get('ID сессии')))return false;
   const start=mtsRecTimingIso_(item.fileSystem&&item.fileSystem.createAt||
     item.createAt||item.createdAt);

@@ -32,6 +32,11 @@ function fixture(){
   mtsRecHistoricalFromMenu:()=>{calls.push(['history-recordings']);return {complete:true};},
   mtsRecTeacherBackfillFromMenu:()=>{calls.push(['teacher-backfill']);return {complete:true};},
   mtsRecTimingBackfillFromMenu:()=>{calls.push(['timing-backfill']);return {restored:2};},
+  mtsRecAccessPrepareFromMenu:()=>{calls.push(['access-preview']);return {total:5};},
+  mtsRecAccessApproveFromMenu:()=>{calls.push(['access-approve']);return {applied:5};},
+  mtsRecAccessStatusFromMenu:()=>{calls.push(['access-status']);return {total:5};},
+  mtsRecAccessResumeFromMenu:()=>{calls.push(['access-resume']);return {applied:2};},
+  mtsRecAccessStopFromMenu:()=>{calls.push(['access-stop']);return {stopped:2};},
   mtsRecViewerAuditFromMenu:()=>{calls.push(['links-audit']);return {complete:true};},
   mtsRecViewerApplyFromMenu:()=>{calls.push(['links-apply']);return {complete:true};},
   mtsRecDiagFromMenu:()=>{calls.push(['conversion-diagnose']);return {complete:true};},
@@ -62,10 +67,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 90 commands are routed through declared static journal wrappers',()=>{
+test('all 95 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,90);
+ assert.equal(f.items.length,95);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -354,4 +359,25 @@ test('conversion timing history recovery is a separate explicit audited menu com
  assert.deepEqual(f.calls,[['timing-backfill']]);
  assert.equal(f.audits.length,2);
  assert.ok(f.audits.every(x=>x[5]==='Время конвертации'));
+});
+
+
+test('organization-only recording rights have staged menu and audited change operations',()=>{
+ const f=fixture();f.ctx.onOpen();
+ for(const handler of [
+  'mtsLogged_mtsRecAccessPrepareFromMenu',
+  'mtsLogged_mtsRecAccessApproveFromMenu',
+  'mtsLogged_mtsRecAccessStatusFromMenu',
+  'mtsLogged_mtsRecAccessResumeFromMenu',
+  'mtsLogged_mtsRecAccessStopFromMenu'
+ ])assert.ok(f.items.some(item=>item.handler===handler),handler);
+ assert.equal(f.ctx.mtsLogged_mtsRecAccessPrepareFromMenu().total,5);
+ assert.equal(f.ctx.mtsLogged_mtsRecAccessApproveFromMenu().applied,5);
+ assert.equal(f.ctx.mtsLogged_mtsRecAccessStatusFromMenu().total,5);
+ assert.equal(f.ctx.mtsLogged_mtsRecAccessResumeFromMenu().applied,2);
+ assert.equal(f.ctx.mtsLogged_mtsRecAccessStopFromMenu().stopped,2);
+ assert.deepEqual(f.calls,[
+  ['access-preview'],['access-approve'],['access-status'],['access-resume'],['access-stop']]);
+ assert.equal(f.audits.length,8,'status inspection is quiet');
+ assert.ok(f.audits.every(x=>x[5]==='Доступ к онлайн-записям'));
 });
