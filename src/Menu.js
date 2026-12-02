@@ -60,8 +60,8 @@ function onOpen(){
       .addItem('Сменить владельца — выделенные', 'mtsLogged_mtsTransferOwnerManualSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsLogged_mtsTransferOwnerSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
-      .addItem('Восстановить владельцев — выделенные', 'mtsLogged_mtsTransferRecoverSelected')
-      .addItem('Восстановить владельцев — весь лист', 'mtsLogged_mtsTransferRecoverAll')
+      .addItem('Восстановить фактических владельцев — выделенные', 'mtsLogged_mtsTransferRecoverSelected')
+      .addItem('Восстановить фактических владельцев — весь лист', 'mtsLogged_mtsTransferRecoverAll')
       .addItem('Повторить обновление ссылок партнёров — выделенные', 'mtsLogged_mtsTransferRetryLinkHistorySelected')
       .addItem('Повторить обновление ссылок партнёров — весь лист', 'mtsLogged_mtsTransferRetryLinkHistoryAll'))
     .addSubMenu(ui.createMenu('Удаление встреч — необратимо')
@@ -315,10 +315,10 @@ function mtsLogged_mtsTransferOwnerAll(){
   return mtsMenuAuditRun_("Перенос владельца","Перенести встречи аккаунтов «Нет» — весь лист",()=>mtsTransferOwnerAll());
 }
 function mtsLogged_mtsTransferRecoverSelected(){
-  return mtsMenuAuditRun_("Перенос владельца","Восстановить владельцев — выделенные",()=>mtsTransferRecoverSelected());
+  return mtsMenuAuditRun_("Перенос владельца","Восстановить фактических владельцев — выделенные",()=>mtsTransferRecoverSelected());
 }
 function mtsLogged_mtsTransferRecoverAll(){
-  return mtsMenuAuditRun_("Перенос владельца","Восстановить владельцев — весь лист",()=>mtsTransferRecoverAll());
+  return mtsMenuAuditRun_("Перенос владельца","Восстановить фактических владельцев — весь лист",()=>mtsTransferRecoverAll());
 }
 function mtsLogged_mtsTransferRetryLinkHistorySelected(){
   return mtsMenuAuditRun_("Перенос владельца",

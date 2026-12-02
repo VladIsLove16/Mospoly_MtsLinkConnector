@@ -439,7 +439,9 @@ test('recovery refuses mismatched meeting IDs and never issues an API move',()=>
   const f=fixture({count:1,staleBinding:true});
   f.ctx.mtsRoomsApi_('put','organization/events/200/move',{userId:'270'});
   const before=f.calls.filter(x=>x.type==='api').length;
-  assert.throws(()=>f.ctx.mtsTransferRecoverPlan_('selected'),/ID сохранённой встречи/);
+  const plan=f.ctx.mtsTransferRecoverPlan_('selected');
+  assert.equal(plan.candidates.length,0);
+  assert.match(plan.issues[0],/ID сохранённой встречи/);
   assert.equal(f.rows[0].account,personal);
   assert.equal(f.calls.filter(x=>x.type==='api').length,before);
 });
@@ -577,4 +579,70 @@ test('manual confirmation is canceled when actual owner changes after preview',(
   f.data[0].createdByUser={id:270};
   assert.throws(()=>f.ctx.mtsTransferOwnerApply_(p),/Список встреч изменился/);
   assert.equal(f.calls.filter(x=>x.type==='api').length,0);
+});
+
+test('recovery fixes stale owner regardless of account flags without a move or partner write',()=>{
+  const f=fixture({count:1,sourceFlag:'Да'});
+  f.data[0].createdByUser={id:2};
+  const p=f.ctx.mtsTransferRecoverPlan_('selected');
+  assert.equal(p.candidates.length,1);
+  assert.equal(p.candidates[0].target.email,legacy);
+  assert.equal(f.rows[0].state.ownerId,'1');
+  const result=f.ctx.mtsTransferRecoverApply_(p);
+  assert.equal(result.recovered,1);
+  assert.equal(f.rows[0].state.ownerId,'2');
+  assert.equal(f.rows[0].state.ownerEmail,legacy);
+  assert.equal(f.rows[0].account,legacy);
+  assert.equal(f.rows[0].link,link(200,100));
+  assert.equal(f.rows[0].state.teacherEmails[0],'teacher@example.org');
+  assert.equal(f.calls.filter(x=>x.type==='api'||x.type==='partner').length,0);
+  assert.equal(f.historyRows[1][11],'Нет');
+  assert.match(f.audit[0][4],/запрос переноса не отправлялся/);
+  assert.equal(f.ctx.mtsTransferRecoverPlan_('selected').candidates.length,0);
+});
+test('recovery repairs only selected rows even when other rows also have stale metadata',()=>{
+  const f=fixture({count:2,sourceFlag:'Да',selectedRows:[2]});
+  f.data.forEach(x=>x.createdByUser={id:271});
+  assert.equal(f.ctx.mtsTransferRecoverApply_(f.ctx.mtsTransferRecoverPlan_('selected')).recovered,1);
+  assert.equal(f.rows[1].account,personal);
+  assert.equal(f.ctx.mtsTransferRecoverApply_(f.ctx.mtsTransferRecoverPlan_('all')).recovered,1);
+  assert.equal(f.rows[1].state.ownerId,'271');
+  assert.equal(f.calls.filter(x=>x.type==='api'||x.type==='partner').length,0);
+});
+test('recovery isolates malformed notes and unverified actual owners',()=>{
+  const f=fixture({count:3,sourceFlag:'Да',badStateRow:3});
+  f.data[0].createdByUser={id:270};
+  f.data[2].createdByUser={id:987};
+  const p=f.ctx.mtsTransferRecoverPlan_('all');
+  assert.equal(p.candidates.length,1);
+  assert.equal(p.issues.length,2);
+  assert.equal(f.ctx.mtsTransferRecoverApply_(p).recovered,1);
+  assert.equal(f.rows[2].account,personal);
+});
+test('general recovery never changes a URL outside the existing interrupted transfer case',()=>{
+  const f=fixture({count:1,sourceFlag:'Да'});
+  f.data[0].createdByUser={id:270};
+  f.data[0].link=link(9000,100);
+  const p=f.ctx.mtsTransferRecoverPlan_('selected');
+  assert.equal(p.candidates.length,0);
+  assert.match(p.issues[0],/другую ссылку/);
+  assert.equal(f.calls.filter(x=>x.type==='api'||x.type==='partner').length,0);
+});
+test('recovery aborts if the verified owner changes after confirmation',()=>{
+  const f=fixture({count:1,sourceFlag:'Да'});
+  f.data[0].createdByUser={id:270};
+  const p=f.ctx.mtsTransferRecoverPlan_('selected');
+  f.data[0].createdByUser={id:271};
+  assert.throws(()=>f.ctx.mtsTransferRecoverApply_(p),/Владельцы изменились/);
+  assert.equal(f.rows[0].account,personal);
+});
+test('recovery processes the whole sheet in repeatable ten-row packages',()=>{
+  const f=fixture({count:12,sourceFlag:'Да'});
+  f.data.forEach(x=>x.createdByUser={id:270});
+  const p=f.ctx.mtsTransferRecoverPlan_('all');
+  assert.equal(p.candidates.length,10);
+  assert.equal(p.remaining,2);
+  assert.equal(f.ctx.mtsTransferRecoverApply_(p).recovered,10);
+  assert.equal(f.ctx.mtsTransferRecoverApply_(f.ctx.mtsTransferRecoverPlan_('all')).recovered,2);
+  assert.equal(f.ctx.mtsTransferRecoverPlan_('all').candidates.length,0);
 });

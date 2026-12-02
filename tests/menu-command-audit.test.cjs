@@ -286,7 +286,7 @@ test('every row-based Meetings command offers Selected and All in the same subme
    /^Добавить одного администратора —/,
    /^Изменить название\/описание —/,
    /^Перенести встречи аккаунтов «Нет» —/,
-   /^Восстановить владельцев —/,
+   /^Восстановить фактических владельцев —/,
    /^Повторить обновление ссылок партнёров —/,/^Удалить —/
  ].some(re=>re.test(x.label)));
  assert.equal(entries.length,20,'ten actions must expose both scopes');

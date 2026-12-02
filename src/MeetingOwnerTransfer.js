@@ -188,7 +188,8 @@ function mtsTransferCommit_(sh,map,item,newLink){
         partner.backup?'Резервная копия Excel: '+partner.backup:'Ссылка партнёра обновлена или уже совпадает.');
     }else mtsTransferLinkHistoryFinish_(history,'Готово','Владелец обновлён, ссылка не изменилась.');
     mtsTransferJournal_(item,'готово',
-      'Смена владельца подтверждена; ссылка изменилась: '+(changed?'Да':'Нет')+
+      (item.recovery?'Фактический владелец восстановлен в таблице; запрос переноса не отправлялся; ссылка изменилась: ':
+        'Смена владельца подтверждена; ссылка изменилась: ')+(changed?'Да':'Нет')+
       '; строка истории '+history.row);
     return {linkChanged:changed};
   }catch(e){
@@ -397,9 +398,9 @@ function mtsTransferOwnerApply_(previous){
   }finally{lock.releaseLock();}
 }
 
-/** Reconcile a move already confirmed by the API, without another PUT /move.
- * Uses the saved session/event IDs because the public URL may have changed.
- * Only a formerly disabled owner and an explicitly allowed current owner qualify.
+/** Reconcile the table with the actual organisation owner; never call PUT /move.
+ * Ordinary recovery only changes local owner metadata. Keep the existing,
+ * narrower recovery of a previously transferred meeting with a changed URL.
  */
 function mtsTransferRecoverPlan_(scope){
   if(scope!=='selected'&&scope!=='all')throw Error('Неизвестный режим восстановления переноса.');
@@ -413,103 +414,156 @@ function mtsTransferRecoverPlan_(scope){
     ?Array.from({length:Math.max(0,sh.getLastRow()-1)},(_,i)=>i+2)
     :mtsBulkRows_(sh,'selected');
   const members=mtsRoomsListAll_('organization/members');
-  const sources=mtsTransferDisabledSources_(members);
-  const targets=new Map(mtsAccountsSelected_(members,false)
-    .filter(m=>m.number!=null&&m.number>=MTS_ROOMS.firstRoom&&
-      m.number<=MTS_ROOMS.lastRoom).map(m=>[String(m.id),m]));
+  const {byId}=mtsAccountsMembers_(members);
+  const numbers=new Map((typeof mtsRoomsFindMembers_==='function'?
+    mtsRoomsFindMembers_(members):[]).map(x=>[String(x.id),x.number]));
   const meetings=mtsRoomsListAll_('eventsessions/endless');
   const index=mtsBulkMeetingIndex_(meetings);
-  const seen=new Set(),candidates=[],issues=[];
-  for(const row of rows){
-    const sourceEmail=mtsTransferEmail_(mtsRoomsCell_(sh,row,map['аккаунт'][0]));
-    const source=sources.get(sourceEmail);
-    if(!source)continue;
-    const cell=sh.getRange(row,map['ссылка'][0]);
-    const link=cell.getDisplayValue().trim();
-    const state=mtsRoomsReadState_(cell);
-    if(!state||!/^\d+$/.test(String(state.eventId||''))||
-       !/^\d+$/.test(String(state.sessionId||''))||
-       mtsBulkCanonicalLink_(state.link)!==mtsBulkCanonicalLink_(link)||
-       !mtsBulkCanonicalLink_(link)){
-      issues.push('Строка '+row+': нет проверенной привязки к ссылке и ID.');continue;
+  const seen=new Map(),duplicates=new Set(),candidates=[],issues=[];
+  let legacy=null;
+  function legacySources(){
+    if(!legacy){
+      try{
+        legacy={sources:mtsTransferDisabledSources_(members),
+          targets:new Map(mtsAccountsSelected_(members,true)
+            .filter(m=>m.number!=null&&m.number>=MTS_ROOMS.firstRoom&&
+              m.number<=MTS_ROOMS.lastRoom).map(m=>[String(m.id),m]))};
+      }catch(_){legacy={sources:new Map(),targets:new Map()};}
     }
-    const sessionId=String(state.sessionId),eventId=String(state.eventId);
-    if(seen.has(sessionId)){
-      issues.push('Строка '+row+': одна сессия указана в нескольких строках.');continue;
-    }
-    seen.add(sessionId);
-    const now=index.byId.get(sessionId);
-    if(!now||String(now.eventId)!==eventId){
-      issues.push('Строка '+row+': ID сохранённой встречи не подтверждены API.');continue;
-    }
-    if((index.byEvent.get(eventId)||[]).length!==1){
-      issues.push('Строка '+row+': у мероприятия несколько сессий.');continue;
-    }
-    const ownerId=String(now.createdByUser&&now.createdByUser.id||'');
-    if(ownerId===source.id)continue; // Not yet transferred; this command never moves it.
-    const target=targets.get(ownerId);
-    if(!target){
-      issues.push('Строка '+row+': текущий владелец API не является разрешённой комнатой.');continue;
-    }
-    if(String(state.ownerId)!==source.id&&String(state.ownerId)!==ownerId){
-      issues.push('Строка '+row+': владелец в примечании противоречит реестру и API.');continue;
-    }
-    candidates.push({row,sourceId:source.id,sourceEmail,target,eventId,sessionId,link,
-      apiLink:String(now.link||'')});
+    return legacy;
   }
-  if(issues.length)throw Error('Восстановление отменено: есть сомнительные строки.\n'+
-    issues.slice(0,12).join('\n')+(issues.length>12?'\nИ ещё '+(issues.length-12)+' ошибок.':''));
-  return {scope,sh,map,candidates:candidates.slice(0,MTS_OWNER_TRANSFER.maxBatch),
-    remaining:Math.max(0,candidates.length-MTS_OWNER_TRANSFER.maxBatch)};
+  for(const row of rows){
+    try{
+      const recorded=mtsTransferEmail_(mtsRoomsCell_(sh,row,map['аккаунт'][0]));
+      const cell=sh.getRange(row,map['ссылка'][0]);
+      const link=cell.getDisplayValue().trim();
+      if(!link)continue;
+      const state=mtsRoomsReadState_(cell);
+      if(!state||!/^\d+$/.test(String(state.eventId||''))||
+         !/^\d+$/.test(String(state.sessionId||''))||
+         mtsBulkCanonicalLink_(state.link)!==mtsBulkCanonicalLink_(link)||
+         !mtsBulkCanonicalLink_(link)){
+        issues.push('Строка '+row+': нет проверенной привязки к ссылке и ID.');continue;
+      }
+      const sessionId=String(state.sessionId),eventId=String(state.eventId);
+      if(seen.has(sessionId)){
+        duplicates.add(sessionId);
+        issues.push('Строки '+seen.get(sessionId)+' и '+row+': одна сессия указана несколько раз; обе пропущены.');
+        continue;
+      }
+      seen.set(sessionId,row);
+      const now=index.byId.get(sessionId);
+      if(!now||String(now.eventId)!==eventId){
+        issues.push('Строка '+row+': ID сохранённой встречи не подтверждены API.');continue;
+      }
+      if((index.byEvent.get(eventId)||[]).length!==1){
+        issues.push('Строка '+row+': у мероприятия несколько сессий.');continue;
+      }
+      const matched=mtsBulkMatchMeeting_(link,index);
+      if(!matched.meeting||String(matched.meeting.id)!==sessionId){
+        issues.push('Строка '+row+': ссылка не подтверждает сохранённую сессию.');continue;
+      }
+      const ownerId=String(now.createdByUser&&now.createdByUser.id||'');
+      const member=byId.get(ownerId),email=mtsTransferEmail_(member&&member.email);
+      if(!/^\d+$/.test(ownerId)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){
+        issues.push('Строка '+row+': фактический владелец не подтверждён в организации.');continue;
+      }
+      const sourceId=String(state.ownerId||''),
+        sourceEmail=recorded||mtsTransferEmail_(state.ownerEmail),
+        noteEmail=mtsTransferEmail_(state.ownerEmail),
+        apiLink=String(now.link||'').trim();
+      if(!/^https:\/\//i.test(apiLink)||!mtsBulkCanonicalLink_(apiLink)){
+        issues.push('Строка '+row+': API не вернул проверяемую HTTPS-ссылку.');continue;
+      }
+      const linkChanged=mtsTransferUrlChanged_(link,apiLink);
+      if(sourceId===ownerId&&recorded===email&&noteEmail===email&&!linkChanged)continue;
+      let target={id:ownerId,email,number:numbers.get(ownerId)||null};
+      if(linkChanged){
+        // Preserve the old interrupted-transfer recovery, not a general URL sync.
+        const old=legacySources(),source=old.sources.get(recorded),room=old.targets.get(ownerId);
+        if(!source||!room||source.id===ownerId||
+           (sourceId!==source.id&&sourceId!==ownerId)){
+          issues.push('Строка '+row+': API вернул другую ссылку; обычное восстановление владельца её не меняет. Требуется отдельная проверка.');
+          continue;
+        }
+        target=room;
+      }
+      candidates.push({row,sourceId,sourceEmail,recorded,noteEmail,target,
+        eventId,sessionId,link,apiLink,recovery:true,linkChanged});
+    }catch(e){
+      issues.push('Строка '+row+': ошибка проверки — '+String(e.message||e));
+    }
+  }
+  const eligible=candidates.filter(x=>!duplicates.has(x.sessionId));
+  return {scope,sh,map,candidates:eligible.slice(0,MTS_OWNER_TRANSFER.maxBatch),
+    issues,remaining:Math.max(0,eligible.length-MTS_OWNER_TRANSFER.maxBatch)};
 }
-
 function mtsTransferRecoverApply_(previous){
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Восстановление переноса: другая операция выполняется.');
+  if(!lock.tryLock(30000))throw Error('Восстановление владельцев: другая операция выполняется.');
   try{
     const plan=mtsTransferRecoverPlan_(previous.scope);
-    const fingerprint=p=>p.candidates.map(x=>
-      x.row+':'+x.sourceId+':'+x.eventId+':'+x.sessionId+':'+x.target.id).join(',');
+    const fingerprint=p=>JSON.stringify(p.candidates.map(x=>
+      [x.row,x.sourceId,x.sourceEmail,x.recorded,x.noteEmail,x.eventId,x.sessionId,
+        x.target.id,x.target.email,x.target.number,x.link,x.apiLink]));
     if(fingerprint(plan)!==fingerprint(previous))
       throw Error('Владельцы изменились после подтверждения; повторите проверку.');
-    const result={recovered:0,warnings:[],remaining:plan.remaining};
+    const result={recovered:0,warnings:[],errors:[],issues:plan.issues,remaining:plan.remaining};
     for(const item of plan.candidates){
-      const cell=plan.sh.getRange(item.row,plan.map['ссылка'][0]);
-      const state=mtsRoomsReadState_(cell);
-      if(!state||String(state.sessionId)!==item.sessionId||
-         String(state.eventId)!==item.eventId||
-         (String(state.ownerId)!==item.sourceId&&
-          String(state.ownerId)!==String(item.target.id))||
-         mtsBulkCanonicalLink_(cell.getDisplayValue())!==mtsBulkCanonicalLink_(item.link))
-        throw Error('Строка '+item.row+': данные таблицы изменились; остановлено.');
-      const saved=mtsTransferCommit_(plan.sh,plan.map,item,item.apiLink);
-      if(saved.linkChanged)result.warnings.push('Строка '+item.row+
-        ': новая ссылка записана у нас и у партнёра, история сохранена.');
-      result.recovered++;
+      try{
+        const cell=plan.sh.getRange(item.row,plan.map['ссылка'][0]);
+        const state=mtsRoomsReadState_(cell);
+        if(!state||String(state.sessionId)!==item.sessionId||
+           String(state.eventId)!==item.eventId||
+           String(state.ownerId||'')!==item.sourceId||
+           mtsTransferEmail_(state.ownerEmail)!==item.noteEmail||
+           mtsTransferEmail_(mtsRoomsCell_(plan.sh,item.row,plan.map['аккаунт'][0]))!==item.recorded||
+           String(cell.getDisplayValue()).trim()!==item.link||
+           mtsBulkCanonicalLink_(state.link)!==mtsBulkCanonicalLink_(item.link))
+          throw Error('Данные таблицы изменились после подтверждения.');
+        const saved=mtsTransferCommit_(plan.sh,plan.map,item,item.apiLink);
+        if(saved.linkChanged)result.warnings.push('Строка '+item.row+
+          ': новая ссылка записана у нас и у партнёра, история сохранена.');
+        result.recovered++;
+      }catch(e){
+        const detail=String(e.message||e);
+        if(!e.mtsTransferJournalWritten)mtsTransferJournal_(item,'ошибка',
+          'Восстановление локальных данных не завершено: '+detail);
+        result.errors.push('Строка '+item.row+': '+detail);
+      }
     }
     return result;
   }finally{lock.releaseLock();}
 }
-
 function mtsTransferRecover_(scope){
   const ui=SpreadsheetApp.getUi();
   try{
     const plan=mtsTransferRecoverPlan_(scope);
+    const issueText=plan.issues.length?'\nПропущено при проверке: '+plan.issues.length+
+      '\n'+plan.issues.slice(0,12).join('\n'):'';
     if(!plan.candidates.length){
-      ui.alert('Нет уже перенесённых встреч с устаревшим владельцем в таблице.');return;
+      ui.alert('Нет подтверждённых расхождений владельцев для исправления.'+issueText);return;
     }
-    const list=plan.candidates.map(x=>'Строка '+x.row+': '+x.sourceEmail+
-      ' → Комната '+x.target.number).join('\n');
-    if(ui.alert('Восстановить владельцев в таблице',
-      'API уже показывает нового владельца для '+plan.candidates.length+
-      ' встреч. Повторного переноса в МТС Линк НЕ будет.\n'+list+
-      '\n\nЕсли API показывает новую ссылку, она будет обновлена у нас и у партнёра, '+
-      'а прежняя сохранится в истории. Продолжить?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+    const list=plan.candidates.map(x=>'Строка '+x.row+': '+(x.sourceEmail||'не указан')+
+      ' (ID '+x.sourceId+') → '+x.target.email+' (ID '+x.target.id+')'+
+      (x.linkChanged?' — изменён URL, восстановление прежнего переноса':'' )).join('\n');
+    const changed=plan.candidates.filter(x=>x.linkChanged).length;
+    if(ui.alert('Восстановить фактических владельцев в таблице',
+      'Исправить локальные данные '+plan.candidates.length+' встреч по API. '+
+      'Встречи и владельцы в МТС Линк НЕ изменяются.\n'+list+
+      (changed?'\n\nДля '+changed+' ранее перенесённых встреч API подтвердил новую ссылку. '+
+        'Будет восстановлена прежняя синхронизация ссылки у нас и у партнёра.':
+        '\n\nСсылки и таблицы партнёров не изменяются.')+
+      issueText+(plan.remaining?'\nОсталось за пределом пакета: '+plan.remaining:'')+
+      '\nПродолжить?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
     const result=mtsTransferRecoverApply_(plan);
+    const notes=[...result.errors,...result.warnings];
     ui.alert('Согласовано владельцев: '+result.recovered+
+      '\nОшибок записи: '+result.errors.length+
       (result.remaining?'\nОсталось: '+result.remaining+'. Повторите команду.':'')+
-      (result.warnings.length?'\n'+result.warnings.join('\n'):'')+
+      (notes.length?'\n'+notes.slice(0,18).join('\n'):'')+issueText+
       '\nЗапросы переноса в МТС Линк не отправлялись.');
+    return result;
   }catch(e){ui.alert('Восстановление отменено: '+String(e.message||e));throw e;}
 }
 function mtsTransferRecoverSelected(){return mtsTransferRecover_('selected');}
