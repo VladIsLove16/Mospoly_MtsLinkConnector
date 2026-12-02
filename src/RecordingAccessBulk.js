@@ -108,8 +108,29 @@ function mtsRecAccessReadRecords_(book,managed){
   }
   return [...ids.values()].filter(r=>managed.has(r.session));
 }
+/** A link-state note is authoritative only when it still matches its cell.
+ * mtsAutoIndex_ includes some legacy mismatches for read-only indexing, so
+ * dangerous permission PUTs MUST use this stricter source verification.
+ */
+function mtsRecAccessVerifiedIndex_(){
+  const index=mtsAutoIndex_(),sh=mtsAutoMaster_(),
+    h=mtsRoomsHeaderMap_(sh),col=(h['ссылка']||[])[0];
+  if(!col)throw Error('Основной лист: нет столбца «ссылка».');
+  for(const meeting of index.values()){
+    const cell=sh.getRange(meeting.row,col);
+    const state=mtsRoomsReadState_(cell);
+    const live=String(cell.getDisplayValue()||'').trim();
+    if(!state||String(state.sessionId||'')!==meeting.sessionId||
+       String(state.ownerId||'')!==meeting.ownerId||
+       String(state.eventId||'')!==meeting.eventId||
+       String(state.link||'').trim()!==live||live!==String(meeting.link||'').trim())
+      throw Error('Основной лист, строка '+meeting.row+
+        ': ссылка не совпадает с проверенным ID сессии. Права не изменены.');
+  }
+  return index;
+}
 function mtsRecAccessPlan_(book){
-  const index=mtsAutoIndex_();
+  const index=mtsRecAccessVerifiedIndex_();
   if(!index.size)throw Error('Нет проверенных встреч в MTS_MASTER_SHEET.');
   const remote=mtsRoomsListAll_('eventsessions/endless');
   const bySession=new Map();
@@ -289,7 +310,7 @@ function mtsRecAccessRunBatch_(){
     const plan=mtsRecAccessEnsure_(book);
     if(!plan.state.approved)return {skipped:true,reason:'Нет разрешения оператора'};
     const report={checked:0,applied:0,failed:0,remaining:0,stopped:false};
-    const master=mtsAutoIndex_();
+    const master=mtsRecAccessVerifiedIndex_();
     const endless=mtsRoomsListAll_('eventsessions/endless'),remote=new Map();
     for(const obj of endless)if(obj&&obj.id!=null){
       const key=String(obj.id);
@@ -340,7 +361,7 @@ function mtsRecAccessRunBatch_(){
           {isViewable:'true',viewAccess:MTS_RECORD_ACCESS.policy});
         plan.sh.getRange(i+2,6,1,3)
           .setValues([[MTS_RECORD_ACCESS.applied,mtsRecAccessTime_(),
-            'МТС подтвердил изменение доступа: memberships']]);
+            'МТС принял PUT: memberships (ответ без чтения прав)']]);
         mtsRecAccessAudit_(plan.state,id,'применено','memberships');
         report.applied++;
       }catch(e){
