@@ -74,6 +74,10 @@ function onOpen(){
       .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
       .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
       .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu'))
+    .addSubMenu(ui.createMenu('Архивная конвертация')
+      .addItem('Найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
+      .addItem('Открыть архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
+      .addItem('Проверить отдельный Яндекс Диск', 'mtsLogged_mtsArchiveYdCheckFromMenu'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -558,4 +562,14 @@ function mtsLogged_mtsMeetingAdminsAll(){
   return mtsMenuAuditRun_("Добавление администратора",
     "Добавить одного администратора — весь лист",
     ()=>mtsMeetingAdminsAll());
+}
+
+function mtsLogged_mtsArchiveDiscoverFromMenu(){
+  return mtsMenuAuditRun_("Архивная конвертация","Найти записи аккаунта за период",()=>mtsArchiveDiscoverFromMenu());
+}
+function mtsLogged_mtsArchiveOpenFromMenu(){
+  return mtsMenuAuditRun_("Архивная конвертация","Открыть архив записей",()=>mtsArchiveOpenFromMenu(),true);
+}
+function mtsLogged_mtsArchiveYdCheckFromMenu(){
+  return mtsMenuAuditRun_("Архивная конвертация","Проверить отдельный Яндекс Диск",()=>mtsArchiveYdCheckFromMenu(),true);
 }
