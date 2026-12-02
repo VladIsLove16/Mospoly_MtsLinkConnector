@@ -83,3 +83,38 @@ test('archive disk never falls back to primary and checks separate user identity
  const sameUser=fixture({props:p,disks:{other:{user:{uid:'1'}},main:{user:{uid:'1'}}}});
  assert.throws(()=>sameUser.ctx.mtsArchiveYdCheck_(),/одному Яндекс Диску/);
 });
+
+test('disk identity is not verified by comparing a login with a uid',()=>{
+ const f=fixture({props:{MTS_YANDEX_TOKEN:'main',MTS_ARCHIVE_YANDEX_TOKEN:'other',
+ MTS_ARCHIVE_YANDEX_FOLDER:'disk:/Archive'},disks:{other:{user:{login:'archive'}},main:{user:{uid:'1'}}}});
+ assert.equal(f.ctx.mtsArchiveYdCheck_().verified,false);
+});
+test('archive import preserves the main sheet and deduplicates repeat searches',()=>{
+ const {ctx}=fixture();
+ ctx.MTS_REC.headers.push('Название записи','Длительность записи, с','Длительность записи','Дата записи','МТС: просмотр записи');
+ const sheets=new Map();
+ function sheet(name,rows=[]){
+   const values=rows.map(r=>r.slice());
+   const sh={name,values,getMaxColumns:()=>100,getMaxRows:()=>1000,
+     getLastRow:()=>values.length,getLastColumn:()=>values[0]?.length||0,
+     setFrozenRows:()=>{},getRange:(row,col,n,w)=>{
+       const r={setFontWeight:()=>r,setNumberFormat:()=>r,
+         getDisplayValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>String(values[row+i-1]?.[col+j-1]??''))),
+         setValues:data=>{for(let i=0;i<n;i++){const a=values[row+i-1]||(values[row+i-1]=[]);
+           for(let j=0;j<w;j++)a[col+j-1]=data[i][j];}return r;}};
+       return r;
+     }};
+   return sh;
+ }
+ const main=sheet('МТС Записи',[['ID записи'],['1']]);sheets.set(main.name,main);
+ const book={getSheetByName:n=>sheets.get(n)||null,insertSheet:n=>{const sh=sheet(n);sheets.set(n,sh);return sh;}};
+ ctx.mtsRecExistingIds_=sh=>{const col=sh.values[0].indexOf('ID записи');return new Set(sh.values.slice(1).map(r=>String(r[col])));};
+ ctx.Utilities={formatDate:()=> '2026-12-02 19:00:00'};
+ const records=[{id:1,name:'One',duration:60,createAt:'2026-11-01'},{id:2,name:'Two',duration:120,createAt:'2026-11-01'}];
+ const a=ctx.mtsArchiveImport_(book,records,owner,new Map());
+ assert.equal(a.added,2);assert.equal(a.overlap,1);assert.equal(a.duration,180);
+ assert.equal(a.sh.values[1][a.sh.values[0].indexOf('Есть в МТС Записи')],'Да');
+ const b=ctx.mtsArchiveImport_(book,records,owner,new Map());
+ assert.equal(b.added,0);assert.equal(b.existing,2);
+ assert.deepEqual(main.values,[['ID записи'],['1']]);assert.equal(a.sh.values.length,3);
+});

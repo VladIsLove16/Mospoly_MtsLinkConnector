@@ -5,7 +5,7 @@
 const MTS_ARCHIVE_REC=Object.freeze({
   sheet:'МТС Архив записей',limit:500,maxPages:20,
   extra:['ID мероприятия','Тип встречи','Исходный владелец','ID исходного аккаунта',
-    'Владелец по API','ID владельца по API','Есть в МТС Записи','Дата поиска'],
+    'Владелец по API','ID владельца по API','Источник сведений о владельце','Есть в МТС Записи','Дата поиска'],
   token:'MTS_ARCHIVE_YANDEX_TOKEN',folder:'MTS_ARCHIVE_YANDEX_FOLDER'
 });
 function mtsArchiveHeaders_(){
@@ -78,7 +78,9 @@ function mtsArchiveMeetingIndex_(){
 function mtsArchiveRow_(r,owner,permanent,mainIds,stamp){
   const session=r.eventSession||{},sid=String(session.id||'');
   const meeting=permanent.get(sid);
-  const apiOwner=meeting?.createdByUser||session.createUser||session.createdByUser||{};
+  const apiOwner=meeting?.createdByUser||session.createdByUser||session.createUser||{};
+  const ownerSource=meeting?.createdByUser?'Постоянная встреча: createdByUser':
+    session.createdByUser?'Сессия: createdByUser':session.createUser?'Сессия: createUser (создатель)':'Не подтверждён';
   // Do not infer the event ID from a URL or invent an owner from the search filter.
   const event=meeting?.eventId??session.eventId??session.event?.id??'';
   const id=String(r.id),name=mtsArchiveText_(r.name||meeting?.name||session.name||'');
@@ -95,6 +97,7 @@ function mtsArchiveRow_(r,owner,permanent,mainIds,stamp){
     'Исходный владелец':owner.email,'ID исходного аккаунта':owner.id,
     'Владелец по API':mtsArchiveText_(apiOwner.email||''),
     'ID владельца по API':/^\d+$/.test(String(apiOwner.id))?String(apiOwner.id):'',
+    'Источник сведений о владельце':ownerSource,
     'Есть в МТС Записи':mainIds.has(id)?'Да':'Нет',
     'Дата поиска':stamp};
 }
@@ -207,13 +210,14 @@ function mtsArchiveYdConfig_(){
 function mtsArchiveYdCheck_(){
   const c=mtsArchiveYdConfig_();
   const disk=mtsYdRequest_('get','/',{},[200],c.token);
-  const identity=d=>String(d?.user?.uid||d?.user?.login||'').trim();
+  const field=(d,k)=>String(d?.user?.[k]||'').trim().toLowerCase();
   let verified=false;
   if(c.primary){
     const primary=mtsYdRequest_('get','/',{},[200],c.primary);
-    const a=identity(disk),b=identity(primary);
-    if(a&&b&&a===b)throw Error('Оба токена ведут к одному Яндекс Диску.');
-    verified=Boolean(a&&b&&a!==b);
+    const au=field(disk,'uid'),bu=field(primary,'uid'),al=field(disk,'login'),bl=field(primary,'login');
+    if((au&&bu&&au===bu)||(al&&bl&&al===bl))
+      throw Error('Оба токена ведут к одному Яндекс Диску.');
+    verified=Boolean((au&&bu&&au!==bu)||(al&&bl&&al!==bl));
   }
   return {folder:c.folder,login:String(disk?.user?.login||''),verified,
     free:Math.max(0,Number(disk.total_space||0)-Number(disk.used_space||0))};
