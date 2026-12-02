@@ -73,6 +73,15 @@ function onOpen(){
       .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
       .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
       .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu'))
+    .addSubMenu(ui.createMenu('Права онлайн-записей')
+      .addItem('Подготовить план: сотрудники Московского Политеха',
+        'mtsLogged_mtsRecAccessPrepareFromMenu')
+      .addItem('Подтвердить и начать выдачу прав',
+        'mtsLogged_mtsRecAccessApproveFromMenu')
+      .addItem('Открыть план и статус выдачи прав',
+        'mtsLogged_mtsRecAccessStatusFromMenu')
+      .addItem('Остановить оставшиеся изменения прав',
+        'mtsLogged_mtsRecAccessStopFromMenu'))
     .addSubMenu(ui.createMenu('Конвертация')
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
       .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
@@ -338,6 +347,26 @@ function mtsLogged_mtsRecHistoricalFromMenu(){
   return mtsMenuAuditRun_("Поиск архивных записей",
     "Найти архивные записи прежних владельцев — разово",
     ()=>mtsRecHistoricalFromMenu());
+}
+function mtsLogged_mtsRecAccessPrepareFromMenu(){
+  return mtsMenuAuditRun_('Доступ к онлайн-записям',
+    'Подготовить план: сотрудники организации',
+    ()=>mtsRecAccessPrepareFromMenu());
+}
+function mtsLogged_mtsRecAccessApproveFromMenu(){
+  return mtsMenuAuditRun_('Доступ к онлайн-записям',
+    'Подтвердить и начать выдачу прав',
+    ()=>mtsRecAccessApproveFromMenu());
+}
+function mtsLogged_mtsRecAccessStatusFromMenu(){
+  return mtsMenuAuditRun_('Доступ к онлайн-записям',
+    'Открыть план и статус выдачи прав',
+    ()=>mtsRecAccessStatusFromMenu(),true);
+}
+function mtsLogged_mtsRecAccessStopFromMenu(){
+  return mtsMenuAuditRun_('Доступ к онлайн-записям',
+    'Остановить оставшиеся изменения прав',
+    ()=>mtsRecAccessStopFromMenu());
 }
 function mtsLogged_mtsRecTimingBackfillFromMenu(){
   return mtsMenuAuditRun_('Время конвертации',
