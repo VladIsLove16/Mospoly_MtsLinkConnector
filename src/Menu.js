@@ -95,6 +95,8 @@ function onOpen(){
       .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
     .addSubMenu(ui.createMenu('Данные и ссылки записей')
       .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
+      .addItem('Восстановить время MP4 из истории МТС (до 90 дней)',
+        'mtsLogged_mtsRecTimingBackfillFromMenu')
       .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
       .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
       .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
@@ -336,6 +338,11 @@ function mtsLogged_mtsRecHistoricalFromMenu(){
   return mtsMenuAuditRun_("Поиск архивных записей",
     "Найти архивные записи прежних владельцев — разово",
     ()=>mtsRecHistoricalFromMenu());
+}
+function mtsLogged_mtsRecTimingBackfillFromMenu(){
+  return mtsMenuAuditRun_('Время конвертации',
+    'Восстановить время MP4 из истории МТС',
+    ()=>mtsRecTimingBackfillFromMenu());
 }
 function mtsLogged_mtsRecTeacherBackfillFromMenu(){
   return mtsMenuAuditRun_("Преподаватели записей",
