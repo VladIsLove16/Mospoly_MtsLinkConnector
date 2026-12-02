@@ -77,7 +77,10 @@ test('reorders actual columns and preserves every cell, hyperlink, formula and n
   const result=f.ctx.mtsRecLayoutArrange_(f.sh);
   assert.ok(result.moved>0);
   const final=f.sh.columns;
-  assert.deepEqual(final.map(x=>x.heading),f.visible.concat(f.technical,f.extra));
+  // Preserve user-added columns in their ORIGINAL relative order, even
+  // if the mock starts with a reversed/shuffled sheet.
+  const extras=initial.map(x=>x.heading).filter(x=>f.extra.includes(x));
+  assert.deepEqual(final.map(x=>x.heading),f.visible.concat(f.technical,extras));
   assert.equal(final.length,initial.length);
   for(const original of initial){
     const after=final.find(x=>x.heading===original.heading && x.recordA===original.recordA);
