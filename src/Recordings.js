@@ -103,6 +103,7 @@ function mtsRecStartConversion() {
     );
     if (answer !== SpreadsheetApp.getUi().Button.YES) return;
     // Фиксируем факт отправки ДО запроса, чтобы при обрыве не запускать дубль.
+    const requestedAt=new Date().toISOString();
     c.set('Статус конвертации', 'Запрос отправлен — проверить');
     SpreadsheetApp.flush();
     let result;
@@ -137,6 +138,8 @@ function mtsRecStartConversion() {
     }
     c.set('ID конвертации', String(result.id));
     c.set('Статус конвертации', 'waiting');
+    if(typeof mtsRecTimingStart_==='function')
+      mtsRecTimingStart_(c,String(result.id),requestedAt);
     c.set('Комментарий', 'Конвертация запущена ' + new Date().toLocaleString());
     SpreadsheetApp.getUi().alert('Конвертация запущена. ID: ' + result.id);
   } catch (e) { mtsRoomsError_(e); }
@@ -330,6 +333,8 @@ function mtsRecRefresh_(c, progressIndex) {
   else if (raw != null && raw !== '' && Number.isFinite(number) && number >= 0 && number <= 100)
     c.set('Прогресс конвертации, %', number);
   if (status === 'completed') {
+    if(typeof mtsRecTimingCompleted_==='function')
+      mtsRecTimingCompleted_(c,snapshot);
     if(!wasCompleted&&typeof mtsRecordingAuditEvent_==='function')
       mtsRecordingAuditEvent_('Конвертация MP4',c,'готово',
         'МТС подтвердил готовность MP4');
@@ -469,6 +474,14 @@ function mtsRecSheet_() {
   }
   mtsRecPrepareSizeDisplay_(sh,newColumns);
   mtsRecPrepareDurationDisplay_(sh,newColumns);
+  // Persist ISO timestamps as TEXT; Google Sheets must never convert them
+  // into locale-dependent dates or time-zone-shifted display values.
+  for(const name of ['Конвертация: начало UTC','Конвертация: завершение UTC']){
+    if(newColumns.has(mtsRoomsNormalize_(name))&&sh.getMaxRows()>1){
+      const col=mtsRecColumns_(sh)[mtsRoomsNormalize_(name)];
+      sh.getRange(2,col,sh.getMaxRows()-1,1).setNumberFormat('@');
+    }
+  }
   if (newColumns.has(mtsRoomsNormalize_('МТС: просмотр записи')))
     mtsRecBackfillViewerLinks_(sh);
   return sh;
