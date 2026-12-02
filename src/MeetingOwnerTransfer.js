@@ -182,7 +182,9 @@ function mtsTransferCommit_(sh,map,item,newLink){
     state.link=changed?targetLink:oldLink;
     mtsRoomsSaveState_(cell,state);
     sh.getRange(item.row,map['аккаунт'][0]).setValue(item.target.email);
-    if(changed){
+    if(changed&&item.localOnly){
+      mtsTransferLinkHistoryFinish_(history,'Готово','Восстановлены локальные данные по API. Ссылка партнёра не изменялась.');
+    }else if(changed){
       const partner=mtsPartnerReplaceLinkForRow_(sh,item.row,oldLink,targetLink);
       mtsTransferLinkHistoryFinish_(history,'Готово',
         partner.backup?'Резервная копия Excel: '+partner.backup:'Ссылка партнёра обновлена или уже совпадает.');
@@ -194,10 +196,11 @@ function mtsTransferCommit_(sh,map,item,newLink){
     return {linkChanged:changed};
   }catch(e){
     if(history){try{mtsTransferLinkHistoryFinish_(history,
-      changed?'Требуется исправление':'Ошибка сохранения',String(e.message||e));}
+      changed&&!item.localOnly?'Требуется исправление':'Ошибка сохранения',String(e.message||e));}
       catch(logError){console.warn('Ошибка истории ссылок: '+String(logError));}}
     mtsTransferJournal_(item,'ошибка',
-      'Владелец мог измениться в МТС Линк; локальная синхронизация не завершена: '+
+      (item.recovery?'Восстановление локальных данных не завершено: ':
+        'Владелец мог измениться в МТС Линк; локальная синхронизация не завершена: ')+
       String(e.message||e).slice(0,240)+
       (history?'; строка истории '+history.row:''));
     if(e&&typeof e==='object')e.mtsTransferJournalWritten=true;
@@ -478,18 +481,25 @@ function mtsTransferRecoverPlan_(scope){
       const linkChanged=mtsTransferUrlChanged_(link,apiLink);
       if(sourceId===ownerId&&recorded===email&&noteEmail===email&&!linkChanged)continue;
       let target={id:ownerId,email,number:numbers.get(ownerId)||null};
+      let localOnly=true;
       if(linkChanged){
-        // Preserve the old interrupted-transfer recovery, not a general URL sync.
-        const old=legacySources(),source=old.sources.get(recorded),room=old.targets.get(ownerId);
-        if(!source||!room||source.id===ownerId||
-           (sourceId!==source.id&&sourceId!==ownerId)){
-          issues.push('Строка '+row+': API вернул другую ссылку; обычное восстановление владельца её не меняет. Требуется отдельная проверка.');
-          continue;
+        // Verify the new URL independently, too. Never infer identity from its owner alias.
+        const remoteMatch=mtsBulkMatchMeeting_(apiLink,index);
+        if(!remoteMatch.meeting||String(remoteMatch.meeting.id)!==sessionId||
+           String(remoteMatch.meeting.eventId)!==eventId){
+          issues.push('Строка '+row+': новая ссылка API не подтверждает сохранённую встречу.');continue;
         }
-        target=room;
+        // Keep the existing interrupted-transfer recovery when it qualifies.
+        // For all other discrepancies, update only the master sheet.
+        const old=legacySources(),source=old.sources.get(recorded),room=old.targets.get(ownerId);
+        if(source&&room&&source.id!==ownerId&&
+           (sourceId===source.id||sourceId===ownerId)){
+          target=room;
+          localOnly=false;
+        }
       }
       candidates.push({row,sourceId,sourceEmail,recorded,noteEmail,target,
-        eventId,sessionId,link,apiLink,recovery:true,linkChanged});
+        eventId,sessionId,link,apiLink,recovery:true,linkChanged,localOnly});
     }catch(e){
       issues.push('Строка '+row+': ошибка проверки — '+String(e.message||e));
     }
@@ -505,7 +515,7 @@ function mtsTransferRecoverApply_(previous){
     const plan=mtsTransferRecoverPlan_(previous.scope);
     const fingerprint=p=>JSON.stringify(p.candidates.map(x=>
       [x.row,x.sourceId,x.sourceEmail,x.recorded,x.noteEmail,x.eventId,x.sessionId,
-        x.target.id,x.target.email,x.target.number,x.link,x.apiLink]));
+        x.target.id,x.target.email,x.target.number,x.link,x.apiLink,x.localOnly]));
     if(fingerprint(plan)!==fingerprint(previous))
       throw Error('Владельцы изменились после подтверждения; повторите проверку.');
     const result={recovered:0,warnings:[],errors:[],issues:plan.issues,remaining:plan.remaining};
@@ -523,7 +533,8 @@ function mtsTransferRecoverApply_(previous){
           throw Error('Данные таблицы изменились после подтверждения.');
         const saved=mtsTransferCommit_(plan.sh,plan.map,item,item.apiLink);
         if(saved.linkChanged)result.warnings.push('Строка '+item.row+
-          ': новая ссылка записана у нас и у партнёра, история сохранена.');
+          (item.localOnly?': актуальная ссылка записана только в основной лист; партнёры не изменялись.':
+            ': новая ссылка записана у нас и у партнёра, история сохранена.'));
         result.recovered++;
       }catch(e){
         const detail=String(e.message||e);
@@ -546,14 +557,16 @@ function mtsTransferRecover_(scope){
     }
     const list=plan.candidates.map(x=>'Строка '+x.row+': '+(x.sourceEmail||'не указан')+
       ' (ID '+x.sourceId+') → '+x.target.email+' (ID '+x.target.id+')'+
-      (x.linkChanged?' — изменён URL, восстановление прежнего переноса':'' )).join('\n');
-    const changed=plan.candidates.filter(x=>x.linkChanged).length;
+      (x.linkChanged?'\nСтарая ссылка: '+x.link+'\nAPI: '+x.apiLink+
+        (x.localOnly?'\nТолько основной лист.':'\nВосстановление прежнего переноса, включая партнёра.'):'')).join('\n');
+    const changed=plan.candidates.filter(x=>x.linkChanged&&!x.localOnly).length;
+    const localChanged=plan.candidates.filter(x=>x.linkChanged&&x.localOnly).length;
     if(ui.alert('Восстановить фактических владельцев в таблице',
       'Исправить локальные данные '+plan.candidates.length+' встреч по API. '+
       'Встречи и владельцы в МТС Линк НЕ изменяются.\n'+list+
-      (changed?'\n\nДля '+changed+' ранее перенесённых встреч API подтвердил новую ссылку. '+
-        'Будет восстановлена прежняя синхронизация ссылки у нас и у партнёра.':
-        '\n\nСсылки и таблицы партнёров не изменяются.')+
+      (localChanged?'\n\nДля '+localChanged+' встреч актуальный URL будет записан только в основной лист.':'')+
+      (changed?'\n\nДля '+changed+' ранее перенесённых встреч будет восстановлена синхронизация ссылки у нас и у партнёра.':
+        '\n\nТаблицы партнёров не изменяются.')+
       issueText+(plan.remaining?'\nОсталось за пределом пакета: '+plan.remaining:'')+
       '\nПродолжить?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
     const result=mtsTransferRecoverApply_(plan);

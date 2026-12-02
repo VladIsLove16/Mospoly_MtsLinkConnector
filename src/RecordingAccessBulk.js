@@ -264,7 +264,7 @@ function mtsRecAccessApproveFromMenu(){
       '\nПароли записей не будут сняты. Изменения записываются в журнал.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const lock=LockService.getScriptLock();
-    if(!lock.tryLock(1000))throw Error('МТС занят. Подтверждение не применено.');
+    if(!lock.tryLock(30000))throw Error('Другая операция Apps Script удерживает общую блокировку. Подтверждение не применено, права не изменены. Повторите подтверждение позже.');
     try{
       const now=mtsRecAccessEnsure_(book);
       if(now.state.runId!==plan.state.runId||

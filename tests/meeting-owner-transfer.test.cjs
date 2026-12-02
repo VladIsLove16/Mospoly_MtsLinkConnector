@@ -619,13 +619,32 @@ test('recovery isolates malformed notes and unverified actual owners',()=>{
   assert.equal(f.ctx.mtsTransferRecoverApply_(p).recovered,1);
   assert.equal(f.rows[2].account,personal);
 });
-test('general recovery never changes a URL outside the existing interrupted transfer case',()=>{
+test('general recovery copies verified owner and API URL locally without move or partner write',()=>{
   const f=fixture({count:1,sourceFlag:'Да'});
   f.data[0].createdByUser={id:270};
   f.data[0].link=link(9000,100);
   const p=f.ctx.mtsTransferRecoverPlan_('selected');
+  assert.equal(p.candidates.length,1);
+  assert.equal(p.candidates[0].localOnly,true);
+  assert.equal(f.rows[0].link,link(200,100));
+  const result=f.ctx.mtsTransferRecoverApply_(p);
+  assert.equal(result.recovered,1);
+  assert.equal(f.rows[0].account,'room270@example.org');
+  assert.equal(f.rows[0].state.ownerId,'270');
+  assert.equal(f.rows[0].link,link(9000,100));
+  assert.equal(f.rows[0].state.link,link(9000,100));
+  assert.equal(f.historyRows[1][11],'Да');
+  assert.equal(f.historyRows[1][9],'Готово');
+  assert.equal(f.calls.filter(x=>x.type==='api'||x.type==='partner').length,0);
+  assert.equal(f.ctx.mtsTransferRecoverPlan_('selected').candidates.length,0);
+});
+test('recovery refuses a new API link that points to a different session',()=>{
+  const f=fixture({count:2,sourceFlag:'Да'});
+  f.data[0].createdByUser={id:270};
+  f.data[0].link=link(200,101);
+  const p=f.ctx.mtsTransferRecoverPlan_('selected');
   assert.equal(p.candidates.length,0);
-  assert.match(p.issues[0],/другую ссылку/);
+  assert.match(p.issues[0],/новая ссылка API не подтверждает/);
   assert.equal(f.calls.filter(x=>x.type==='api'||x.type==='partner').length,0);
 });
 test('recovery aborts if the verified owner changes after confirmation',()=>{

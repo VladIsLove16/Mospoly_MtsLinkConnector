@@ -55,6 +55,7 @@ function fixture(options={}){
  };
  const props=new Map(),api=[],audit=[],alerts=[],triggers=[],log=[];
  let lock=0,owner='101',selected=null,remoteRecordSession='7001';
+ const lockWaits=[];
  const link='https://my.mts-link.ru/organization/room7001';
  const masterState={sessionId:'7001',ownerId:'101',eventId:'999',link};
  const master=new Map([['7001',{sessionId:'7001',ownerId:'101',
@@ -125,7 +126,9 @@ function fixture(options={}){
    mtsAuditWrite_:(...args)=>audit.push(args),
    mtsRoomsError_:err=>{throw err;},
    LockService:{getScriptLock:()=>({
-     tryLock:()=>{assert.equal(lock,0,'no nested lock');lock++;return true;},
+     tryLock:ms=>{assert.equal(lock,0,'no nested lock');lockWaits.push(ms);
+       if(options.busyApproval&&ms===30000)return false;
+       lock++;return true;},
      releaseLock:()=>{assert.equal(lock,1);lock--;}
    })},
    Utilities:{
@@ -167,7 +170,7 @@ function fixture(options={}){
  vm.runInContext(fs.readFileSync(path.resolve(
    __dirname,'../src/RecordingAccessBulk.js'),'utf8'),ctx);
  return {ctx,book,props,api,audit,alerts,log,master,remoteMeetings,
-   recordings,recordRows,triggers,masterState,addMeeting,get active(){return selected;},
+   recordings,recordRows,triggers,masterState,addMeeting,lockWaits,get active(){return selected;},
    get locked(){return lock;},
    setRecordSession:id=>{remoteRecordSession=id;}
  };
@@ -429,4 +432,15 @@ test('monitor shows failed PUT but not completed session',()=>{
  const rows=f.ctx.mtsRecAccessMonitorRows_(f.book);
  assert.equal(rows.length,1);assert.equal(rows[0].ref,'ID сессии 7002');
  assert.match(rows[0].detail,/Forbidden/);
+});
+
+test('approval waits for the shared script lock and a timeout cannot approve or send PUT',()=>{
+ const f=fixture({busyApproval:true});
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ assert.throws(()=>f.ctx.mtsRecAccessApproveFromMenu(),/Подтверждение не применено, права не изменены/);
+ assert.ok(f.lockWaits.includes(30000));
+ assert.equal(f.ctx.mtsRecAccessPlanState_().approved,false);
+ assert.equal(f.api.filter(x=>x.method==='put').length,0);
+ assert.equal(f.triggers.length,0);
+ assert.equal(f.locked,0);
 });
