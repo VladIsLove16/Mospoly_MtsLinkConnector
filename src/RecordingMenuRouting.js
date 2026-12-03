@@ -7,6 +7,8 @@ function mtsRecCommissionOpen_(){
 }
 function mtsRecMenuDispatch_(action,scope){
   const sh=SpreadsheetApp.getActiveSheet(),name=sh.getName();
+  if(name==='МТС Очередь конвертаций')
+    throw Error('Это диагностический лист. Для конвертации, проверки или загрузки откройте нужный реестр записей.');
   if(name==='Комиссионные записи'){
     throw Error('Комиссионные записи: сначала нужен подтверждённый поиск ID записи, сессии и владельца по исходной ссылке. Автоматический обработчик и загрузка в Облако Mail ещё не подключены. Другой лист не изменён.');
   }

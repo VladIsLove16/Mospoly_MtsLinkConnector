@@ -95,6 +95,9 @@ function onOpen(){
       .addItem('Проверить конвертации — выделенные', 'mtsLogged_mtsBulkCheckSelected')
       .addItem('Проверить конвертации — весь лист', 'mtsLogged_mtsBulkCheckAll')
       .addSeparator()
+      .addItem('Очередь организации — открыть / обновить', 'mtsLogged_mtsOrgQueueOpen')
+      .addItem('Остановить мониторинг очереди организации', 'mtsLogged_mtsOrgQueueStop')
+      .addSeparator()
       .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
@@ -633,3 +636,6 @@ function mtsLogged_mtsArchiveQueueProbeSelected(){
 function mtsLogged_mtsCommissionOpen(){
   return mtsMenuAuditRun_('Записи','Комиссионные записи',()=>mtsRecCommissionOpen_(),true);
 }
+
+function mtsLogged_mtsOrgQueueOpen(){return mtsMenuAuditRun_('Конвертация','Очередь организации — открыть / обновить',()=>mtsOrgQueueOpen(),true);}
+function mtsLogged_mtsOrgQueueStop(){return mtsMenuAuditRun_('Конвертация','Остановить мониторинг очереди организации',()=>mtsOrgQueueStop());}
