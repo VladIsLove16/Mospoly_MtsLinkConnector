@@ -13,8 +13,8 @@ function mtsArchiveHeaders_(){
 }
 function mtsArchiveDate_(value){
   let s=String(value||'').trim();
-  const ru=/^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s);
-  if(ru)s=ru[3]+'-'+ru[2]+'-'+ru[1];
+  const ru=/^(\d{2})\.(\d{2})\.(\d{2}|\d{4})$/.exec(s);
+  if(ru)s=(ru[3].length===2?'20'+ru[3]:ru[3])+'-'+ru[2]+'-'+ru[1];
   if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||Number(s.slice(0,4))<1900)
     throw Error('Введите дату в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД.');
   const d=new Date(s+'T00:00:00Z');
@@ -113,13 +113,13 @@ function mtsArchiveSheet_(book,create){
     sh.setFrozenRows(1);
   }else{
     const found=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
-    if(found.length!==headers.length||headers.some((h,i)=>h!==found[i]))
+    if(found.length!==headers.length||headers.some(h=>found.filter(x=>x===h).length!==1))
       throw Error('Лист «'+MTS_ARCHIVE_REC.sheet+'» имеет другую структуру. Не перезаписываем данные.');
   }
   return sh;
 }
 function mtsArchiveImport_(book,records,owner,permanent){
-  const sh=mtsArchiveSheet_(book,true),headers=mtsArchiveHeaders_();
+  const sh=mtsArchiveSheet_(book,true),headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
   const main=book.getSheetByName(MTS_REC.sheetName);
   const mainIds=main?mtsRecExistingIds_(main):new Set();
   const existing=mtsRecExistingIds_(sh);
@@ -179,12 +179,12 @@ function mtsArchiveDiscoverFromMenu(){
     const lock=LockService.getScriptLock();
     if(!lock.tryLock(30000))throw Error('Другая операция Apps Script выполняется; повторите поиск.');
     let result;
-    try{result=mtsArchiveImport_(book,records,owner,permanent);}
+    try{result=mtsArchiveImport_(book,records,owner,permanent);mtsArchiveLayout_(result.sh);}
     finally{lock.releaseLock();}
     book.setActiveSheet(result.sh);
     ui.alert('Найдено: '+result.found+'\nДобавлено: '+result.added+
       '\nУже в архиве: '+result.existing+'\nЕсть в основном журнале: '+result.overlap+
-      '\nИзвестная длительность: '+(mtsRecDurationDisplay_(result.duration)||'нет данных')+
+      '\nИзвестная длительность: '+mtsArchiveTotalDuration_(result.duration)+
       '\nБез длительности: '+result.unknownDuration+
       '\nКонвертации пока не проверялись.'+classificationWarning);
     return {found:result.found,added:result.added,existing:result.existing};

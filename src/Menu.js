@@ -77,7 +77,9 @@ function onOpen(){
     .addSubMenu(ui.createMenu('Архивная конвертация')
       .addItem('Найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
       .addItem('Открыть архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
-      .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu'))
+      .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
+      .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
+      .addItem('Дозаполнить длительность и размер — весь лист (пакетами)', 'mtsLogged_mtsArchiveMetadataFromMenu'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -573,3 +575,7 @@ function mtsLogged_mtsArchiveOpenFromMenu(){
 function mtsLogged_mtsArchiveYdCheckFromMenu(){
   return mtsMenuAuditRun_("Архивная конвертация","Проверить архивную папку Яндекс Диска",()=>mtsArchiveYdCheckFromMenu(),true);
 }
+
+function mtsLogged_mtsArchiveLayoutFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Настроить вид архивного листа',()=>mtsArchiveLayoutFromMenu());}
+
+function mtsLogged_mtsArchiveMetadataFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Дозаполнить длительность и размер — весь лист (пакетами)',()=>mtsArchiveMetadataFromMenu());}
