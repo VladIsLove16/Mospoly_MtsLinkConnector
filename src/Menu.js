@@ -157,6 +157,7 @@ function onOpen(){
     .addSubMenu(ui.createMenu('Аккаунты и комнаты')
       .addItem('Обновить аккаунты из МТС Линк', 'mtsLogged_mtsAccountsRefreshFromMenu')
       .addItem('Добавить первую свободную комнату', 'mtsLogged_mtsAccountsAddFirstFreeFromMenu')
+      .addItem('Добавить комнаты массово', 'mtsLogged_mtsAccountsAddBulkFromMenu')
       .addItem('Настроить ссылки на редакторы встреч', 'mtsLogged_mtsEditorSetupFromMenu'))
     .addItem('Настроить список партнёров', 'mtsLogged_mtsPartnerSetupFromMenu');
 
@@ -603,3 +604,7 @@ function mtsLogged_mtsArchiveMetadataStatusFromMenu(){return mtsMenuAuditRun_('�
 function mtsLogged_mtsArchiveMetadataStopFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Остановить дозаполнение архива',()=>mtsArchiveMetadataStopFromMenu());}
 
 function mtsLogged_mtsRecordingDiscoveryTimesFromMenu(){return mtsMenuAuditRun_('Настройки','Время поиска новых записей',()=>mtsRecordingDiscoveryTimesFromMenu());}
+
+function mtsLogged_mtsAccountsAddBulkFromMenu(){
+  return mtsMenuAuditRun_("Настройки","Добавить комнаты массово",()=>mtsAccountsAddBulkFromMenu());
+}

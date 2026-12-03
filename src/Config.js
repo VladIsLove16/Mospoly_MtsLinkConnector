@@ -6,8 +6,6 @@
 
 const MTS_ROOMS = Object.freeze({
   api: 'https://userapi.mts-link.ru/v3/',
-  firstRoom: 270,
-  lastRoom: 350,
   standardLimit: 10,       // предполагаемый лимит на сотрудника; может быть расширен
   batchSize: 10,
   perPage: 500,

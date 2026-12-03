@@ -37,7 +37,7 @@ function mtsAccountsResolve_(name,members){
       first+' '+last,last+' '+first,member.email].map(mtsRoomsNormalize_).filter(Boolean);
     if(variants.includes(wanted))matches.set(String(member.id),member);
   }
-  const numbered=/^комната\s*№?\s*(\d{3})$/.exec(wanted);
+  const numbered=/^комната\s*№?\s*(\d+)$/.exec(wanted);
   if(numbered)for(const room of mtsRoomsFindMembers_(members))
     if(room.number===Number(numbered[1])){
       const candidate=members.find(m=>String(m.id)===String(room.id));
@@ -205,7 +205,7 @@ function mtsAccountsRefreshFromMenu(){
       '\nПропущено неоднозначных/ненайденных: '+r.warnings.length+
       (r.warnings.length?'\n'+r.warnings.slice(0,10).join('\n'):'')+
       '\nДля пропущенных укажите email в столбце B. '+
-      'Чтобы дополнить реестр, выполните «Добавить первую свободную комнату».');
+      'Чтобы дополнить реестр, выполните «Добавить первую свободную комнату» или «Добавить комнаты массово».');
   }catch(e){ui.alert('Аккаунты: '+String(e.message||e));throw e;}
 }
 /** Source of truth for all meeting creation; fails closed on incomplete IDs. */
@@ -232,47 +232,112 @@ function mtsAccountsSelected_(members,allowEmpty){
   });
 }
 
-/** Adds only the FIRST genuinely free, unlisted room. Never re-enables 'Нет'. */
-function mtsAccountsAppendFirstFree_(members,counts){
+/** Select only numbered, existing organization members with free capacity.
+ * Existing rows (including disabled and unrefreshed ones) are reserved. */
+function mtsAccountsFreeCandidates_(members,counts){
+  const {byId}=mtsAccountsMembers_(members);
   mtsAccountsEnsureSheet_();
   const {sh,rows}=mtsAccountsRead_();
   const occupied=new Set(rows.map(r=>r.id).filter(Boolean));
+  const emails=new Set(rows.map(r=>r.email).filter(Boolean));
   for(const row of rows){
-    // A manually entered but not yet refreshed name also reserves its account.
     if(row.id)continue;
     const member=mtsAccountsResolveRow_(row,members);
     occupied.add(String(member.id));
+    emails.add(mtsAccountsEmail_(member.email));
   }
-  const candidates=mtsRoomsFindMembers_(members);
-  const first=candidates.find(r=>!occupied.has(String(r.id))&&
-    (counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
-  if(!first)return null;
-  const member=members.find(m=>String(m.id)===String(first.id));
-  const newRow=sh.getLastRow()+1;
-  sh.getRange(newRow,3,1,1).setNumberFormat('@');
-  sh.getRange(newRow,1,1,MTS_ACCOUNTS.headers.length).setValues([[
-    mtsAccountsName_(member),first.email,String(first.id),'Да',
-    counts.get(String(first.id))||0
-  ]]);
-  return {email:first.email,id:String(first.id),number:first.number,
-    labels:[member.nickname,member.name,member.secondName]
-      .map(mtsRoomsNormalize_).filter(Boolean)};
+  const candidates=[];
+  for(const room of mtsRoomsFindMembers_(members)){
+    const id=String(room.id),email=mtsAccountsEmail_(room.email);
+    if(occupied.has(id)||emails.has(email)||(counts.get(id)||0)>=MTS_ROOMS.standardLimit)continue;
+    const member=byId.get(id);
+    if(!member||!/^[1-9]\d*$/.test(id)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      throw Error('Комната '+room.number+': некорректный ID или email в API.');
+    occupied.add(id);emails.add(email);
+    candidates.push({email,id,number:room.number,name:mtsAccountsName_(member),
+      count:counts.get(id)||0,
+      labels:[member.nickname,member.name,member.secondName].map(mtsRoomsNormalize_).filter(Boolean)});
+  }
+  return {sh,candidates};
+}
+/** A single Sheets batch; caller owns the shared ScriptLock. */
+function mtsAccountsAppendCandidates_(sh,candidates){
+  if(!candidates.length)return [];
+  const first=sh.getLastRow()+1,last=first+candidates.length-1;
+  if(last>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),last-sh.getMaxRows());
+  sh.getRange(first,3,candidates.length,1).setNumberFormat('@');
+  sh.getRange(first,1,candidates.length,MTS_ACCOUNTS.headers.length).setValues(
+    candidates.map(x=>[x.name,x.email,x.id,'Да',x.count]));
+  return candidates.map(x=>({email:x.email,id:x.id,number:x.number,labels:x.labels}));
+}
+function mtsAccountsAppendFirstFree_(members,counts){
+  const {sh,candidates}=mtsAccountsFreeCandidates_(members,counts);
+  return mtsAccountsAppendCandidates_(sh,candidates.slice(0,1))[0]||null;
+}
+function mtsAccountsReadFree_(){
+  const members=mtsRoomsListAll_('organization/members');
+  const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
+  return mtsAccountsFreeCandidates_(members,counts);
+}
+function mtsAccountsLocked_(fn){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
+  try{return fn();}finally{lock.releaseLock();}
 }
 function mtsAccountsAddFirstFreeFromMenu(){
   const ui=SpreadsheetApp.getUi();
   if(ui.alert('Добавить аккаунт',
-    'Найти первую свободную комнату с номером 270–350 и добавить её на лист '+
-    '«МТС Аккаунты» с «Использовать» = Да? Встречи при этом НЕ создаются.',
+    'Найти первую свободную комнату с номером от 1 и добавить её на лист '+
+    '«МТС Аккаунты» с «Использовать» = Да? Встречи не создаются. '+
+    'Настройки профиля МТС этим действием не меняются.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
+  const added=mtsAccountsLocked_(()=>{
+    const {sh,candidates}=mtsAccountsReadFree_();
+    return mtsAccountsAppendCandidates_(sh,candidates.slice(0,1))[0]||null;
+  });
+  ui.alert(added?'Добавлена Комната '+added.number+' — '+added.email+
+    '. Аккаунт разрешён для создания встреч. Проверьте доступ к записям по умолчанию в профиле МТС.':
+    'Нет свободной комнаты с номером от 1, отсутствующей в реестре.');
+  return added;
+}
+/** Explicit operator preview; the selection is recalculated under lock. */
+function mtsAccountsBulkCount_(input){
+  const value=String(input||'').trim().toLowerCase();
+  if(value==='все')return Infinity;
+  const n=Number(value);
+  if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(n))
+    throw Error('Введите положительное целое количество комнат или слово «все».');
+  return n;
+}
+function mtsAccountsBulkSignature_(items){
+  return JSON.stringify(items.map(x=>[x.id,x.email,x.number,x.count,x.name]));
+}
+function mtsAccountsAddBulkFromMenu(){
+  const ui=SpreadsheetApp.getUi();
   try{
-    const members=mtsRoomsListAll_('organization/members');
-    const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
-    const added=mtsAccountsAppendFirstFree_(members,counts);
-    ui.alert(added?'Добавлена Комната '+added.number+' — '+added.email+
-      '. Аккаунт разрешён для создания встреч.':
-      'Нет свободной комнаты 270–350, отсутствующей в реестре.');
-    return added;
-  }finally{lock.releaseLock();}
+    const answer=ui.prompt('Добавить комнаты массово',
+      'Сколько свободных комнат добавить, начиная с наименьшего номера от 1? '+
+      'Введите количество или «все». Уже внесённые и заполненные комнаты пропускаются.',
+      ui.ButtonSet.OK_CANCEL);
+    if(answer.getSelectedButton()!==ui.Button.OK)return {canceled:true};
+    const limit=mtsAccountsBulkCount_(answer.getResponseText());
+    const preview=mtsAccountsLocked_(()=>mtsAccountsReadFree_().candidates.slice(0,limit));
+    if(!preview.length){ui.alert('Нет новых свободных комнат.');return {added:0};}
+    const summary=preview.slice(0,15).map(x=>'Комната '+x.number+' — '+x.email+' ('+x.count+'/'+MTS_ROOMS.standardLimit+')').join('\n');
+    if(ui.alert('Подтвердить добавление '+preview.length+' аккаунтов',
+      summary+(preview.length>15?'\n… и ещё '+(preview.length-15):'')+
+      '\n\nВсе новые строки получат «Использовать» = Да. Существующие строки не меняются. '+
+      'Встречи, аккаунты в МТС и группы не создаются. Настройки профиля МТС не изменяются.',
+      ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+    const added=mtsAccountsLocked_(()=>{
+      const {sh,candidates}=mtsAccountsReadFree_(),actual=candidates.slice(0,limit);
+      if(mtsAccountsBulkSignature_(actual)!==mtsAccountsBulkSignature_(preview))
+        throw Error('Список свободных комнат изменился после подтверждения. Запустите команду снова.');
+      return mtsAccountsAppendCandidates_(sh,actual);
+    });
+    ui.alert('Добавлено аккаунтов: '+added.length+
+      '\nКомнаты: '+added[0].number+' — '+added[added.length-1].number+
+      '\nПроверьте доступ к записям по умолчанию в профилях добавленных аккаунтов.');
+    return {added:added.length,accounts:added};
+  }catch(e){mtsRoomsError_(e);throw e;}
 }

@@ -20,7 +20,7 @@ function fixture({rows=[['Тестовый организатор','','','Да',
   ];
   const sessions=meetings||[{createdByUser:{id:3}},{createdByUser:{id:2}}];
   const sheet={
-    getLastRow:()=>currentRows.length+1,getLastColumn:()=>5,getMaxColumns:()=>26,
+    getLastRow:()=>currentRows.length+1,getLastColumn:()=>5,getMaxColumns:()=>26,getMaxRows:()=>1000,
     getRange:(row,col,n=1,m=1)=>({
       getDisplayValue:()=>String((row===1?headings:currentRows[row-2]||[])[col-1]??''),
       setValue:value=>{currentRows[row-2][col-1]=String(value);},
@@ -50,7 +50,7 @@ function fixture({rows=[['Тестовый организатор','','','Да',
     PropertiesService:{getScriptProperties:()=>({
       getProperty:key=>props.get(key)||null
     })},
-    MTS_ROOMS:{firstRoom:270,lastRoom:350,standardLimit:10},
+    MTS_ROOMS:{standardLimit:10},
     mtsRoomsNormalize_:v=>String(v||'').toLowerCase().replace(/ё/g,'е')
       .replace(/\s+/g,' ').trim(),
     mtsRoomsListAll_:route=>{
@@ -205,4 +205,35 @@ test('count refresh never assigns an unverified account or lowers existing newer
   assert.equal(f.rows()[0][4],'5');
   f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'});
   assert.equal(f.rows()[0][4],'5','eventual API lag must not reduce displayed count');
+});
+
+test('numbered room search begins at 1, includes short and long numbers, excludes zero and unsafe numbers',()=>{
+  const f=fixture({rows:[],members:[],meetings:[]});
+  const members=[351,1,1000,0,9,270].map(n=>({id:n+100,email:'r'+n+'@example.org',nickname:'Комната '+n}));
+  members.push({id:999,email:'unsafe@example.org',nickname:'Комната 99999999999999999999'});
+  assert.deepEqual(Array.from(f.ctx.mtsRoomsFindMembers_(members),x=>x.number),[1,9,270,351,1000]);
+});
+test('bulk candidates skip existing disabled and full rooms; append once in numeric order without changing flags',()=>{
+  const members=[351,2,1001,1,270].map(n=>({id:n,email:'r'+n+'@example.org',nickname:'Комната '+n}));
+  const f=fixture({rows:[['Комната 2','r2@example.org','2','Нет','0']],members,meetings:[]});
+  const counts=new Map([['270',10]]);
+  const p=f.ctx.mtsAccountsFreeCandidates_(members,counts);
+  assert.deepEqual(Array.from(p.candidates,x=>x.number),[1,351,1001]);
+  const a=f.ctx.mtsAccountsAppendCandidates_(p.sh,p.candidates);
+  assert.equal(a.length,3);assert.equal(f.updates.length,1);
+  assert.deepEqual(f.rows().map(r=>r[3]),['Нет','Да','Да','Да']);
+  assert.deepEqual(f.rows().map(r=>r[2]),['2','1','351','1001']);
+  assert.equal(f.ctx.mtsAccountsFreeCandidates_(members,counts).candidates.length,0);
+});
+test('bulk add limits and explicit all validate input',()=>{
+  const f=fixture();
+  assert.equal(f.ctx.mtsAccountsBulkCount_('3'),3);
+  assert.equal(f.ctx.mtsAccountsBulkCount_(' все '),Infinity);
+  for(const n of ['0','-1','1.5','2e2','999999999999999999999',''])
+    assert.throws(()=>f.ctx.mtsAccountsBulkCount_(n),/положительное/);
+});
+test('unrefreshed small room name reserves its account',()=>{
+  const members=[{id:1,email:'r1@example.org',nickname:'Комната 001'},{id:2,email:'r2@example.org',nickname:'Комната 2'}];
+  const f=fixture({rows:[['Комната 1','','','Нет','']],members,meetings:[]});
+  assert.equal(f.ctx.mtsAccountsAppendFirstFree_(members,new Map()).number,2);
 });

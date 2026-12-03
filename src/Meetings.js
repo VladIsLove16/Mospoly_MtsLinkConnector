@@ -1,6 +1,6 @@
 
 // МТС Линк | Модуль: Meetings.gs
-// Проверка комнат 270–350, создание одной/десяти встреч, роли ADMIN
+// Проверка комнат с номерами от 1, создание одной/десяти встреч, роли ADMIN
 // Версия: 2026-10-23 | Перенесено из рабочего исходника БЕЗ изменения логики.
 
 // ===== Команды =====
@@ -41,7 +41,7 @@ function mtsRoomsTestApi() {
       'Проверка МТС Линк',
       'API работает.\n' +
       'Сотрудников в доступном списке: ' + employees.length + '\n' +
-      'Найдено комнат 270–350: ' + indexed.length + '\n' +
+      'Найдено комнат с номерами от 1: ' + indexed.length + '\n' +
       'Постоянных встреч во всём доступном списке: ' + endless.length + '\n\n' +
       'Это ещё НЕ подтверждает разрешение создавать встречи с ownerId. ' +
       'Проверьте командой создания одной встречи.',
@@ -380,7 +380,7 @@ function mtsRoomsChooseOwner_(snapshot,d,state){
       (requested==='комната '+r.number||requested==='комната №'+r.number))):snapshot.rooms;
   if(requested&&matches.length!==1)
     throw Error('Строка '+d.row+': аккаунт «'+d.account+
-      '» не найден однозначно среди разрешённых. Укажите точный email, название из API или «Комната 270».');
+      '» не найден однозначно среди разрешённых. Укажите точный email, название из API или «Комната 1».');
   let room=state&&state.ownerId
     ?matches.find(r=>String(r.id)===String(state.ownerId))
     :matches.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
@@ -404,11 +404,11 @@ function mtsRoomsFindMembers_(members) {
     const roomNumbers = new Set();
     for (const label of variants) {
       const text = mtsRoomsNormalize_(label).replace(/\s+/g, ' ');
-      const match = /^комната\s*№?\s*(\d{3})$/i.exec(text);
+      const match = /^комната\s*№?\s*(\d+)$/i.exec(text);
       if (match) roomNumbers.add(Number(match[1]));
     }
     for (const number of roomNumbers) {
-      if (number < MTS_ROOMS.firstRoom || number > MTS_ROOMS.lastRoom) continue;
+      if (!Number.isSafeInteger(number) || number < 1) continue;
       if (p.id == null || !p.email) {
         throw new Error('У Комнаты ' + number + ' нет ID или email в ответе API.');
       }
