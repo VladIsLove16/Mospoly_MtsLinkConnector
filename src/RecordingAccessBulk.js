@@ -26,6 +26,7 @@ const MTS_RECORD_ACCESS=Object.freeze({
   sent:'Отправлено — проверить',
   applied:'Применено',
   blocked:'Ошибка — проверить вручную',
+  empty:'Нет записей',
   excluded:'Пропущено — проверить данные',
   canceled:'Отменено'
 });
@@ -87,7 +88,8 @@ function mtsRecAccessSummary_(rows){
     applied:statuses[MTS_RECORD_ACCESS.applied]||0,
     blocked:statuses[MTS_RECORD_ACCESS.blocked]||0,
     sent:statuses[MTS_RECORD_ACCESS.sent]||0,
-    excluded:statuses[MTS_RECORD_ACCESS.excluded]||0};
+    excluded:statuses[MTS_RECORD_ACCESS.excluded]||0,
+    empty:statuses[MTS_RECORD_ACCESS.empty]||0};
 }
 /** Old plans remain inspectable/cancelable, but cannot send individual PUTs. */
 function mtsRecAccessRequireSessions_(plan){
@@ -302,6 +304,61 @@ function mtsRecAccessMonitorRows_(book){
       at:r[6]}];
   });
 }
+/** Session files plus an owner-scoped, complete dated inventory are used
+ * as independent evidence. Missing/malformed results never mean no records. */
+function mtsRecAccessPresence_(meeting,cache){
+  const session=meeting.sessionId,owner=meeting.ownerId;
+  const detail=mtsRoomsApi_('get','eventsessions/'+session);
+  if(String(detail?.id||'')!==session)throw Error('API не подтвердил ID сессии.');
+  const owners=[detail.createUserId,detail.createUser?.id,detail.createdByUser?.id]
+    .filter(x=>x!=null).map(String);
+  if(owners.some(x=>x!==owner))throw Error('API данных сессии вернул другого владельца.');
+  if(!Array.isArray(detail.files)||detail.files.some(f=>!f||typeof f.fileType!=='string'))
+    throw Error('API не вернул однозначный список файлов сессии.');
+  const notDeleted=f=>![true,1,'true','1'].includes(f.isDeleted);
+  if(detail.files.some(f=>f.fileType==='record'&&notDeleted(f)&&/^[1-9]\d*$/.test(String(f.id||''))))
+    return {present:true};
+  if(detail.files.some(f=>f.fileType==='record'&&notDeleted(f)))
+    throw Error('API вернул онлайн-запись без корректного ID.');
+  const today=new Date(),end=today.toISOString().slice(0,10);
+  // A dated GET cannot prove absence outside its range. Use explicit
+  // dates, and report them in the result rather than infer global absence.
+  const fallback=new Date(today.getTime()-365*86400000).toISOString().slice(0,10);
+  const started=String(detail.startsAt||'').slice(0,10);
+  const configured=mtsRecAccessProps_().getProperty('MTS_RECORDS_FROM');
+  const from=configured||(/^\d{4}-\d{2}-\d{2}$/.test(started)&&started<end?started:fallback);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||from>end||
+     !Number.isFinite(Date.parse(from+'T00:00:00Z'))||
+     new Date(from+'T00:00:00Z').toISOString().slice(0,10)!==from)
+    throw Error('Некорректная дата проверки наличия онлайн-записей.');
+  const key=owner+'|'+from+'|'+end;
+  if(!cache.has(key)){
+    const ids=new Set(),sessions=new Set();
+    let complete=false,unbound=false;
+    for(let page=0;page<20;page++){
+      const route='records?from='+encodeURIComponent(from+' 00:00:00')+
+        '&to='+encodeURIComponent(end+' 23:59:59')+
+        '&userId='+encodeURIComponent(owner)+'&limit=500&offset='+(page*500);
+      const batch=mtsRoomsItems_(mtsRoomsApi_('get',route));
+      if(batch.length>500)throw Error('API нарушил лимит страницы записей.');
+      for(const r of batch){
+        const id=String(r?.id||''),sid=String(r?.eventSession?.id||'');
+        if(!/^[1-9]\d*$/.test(id)||ids.has(id))throw Error('Некорректный или повторный ID в списке записей.');
+        ids.add(id);
+        if(!notDeleted(r))continue;
+        if(!/^[1-9]\d*$/.test(sid)){unbound=true;continue;}
+        sessions.add(sid);
+      }
+      if(batch.length<500){complete=true;break;}
+    }
+    if(!complete)throw Error('Список записей не дочитан: наличие записей не установлено.');
+    cache.set(key,{sessions,unbound});
+  }
+  const inventory=cache.get(key);
+  if(inventory.sessions.has(session))return {present:true};
+  if(inventory.unbound)throw Error('В списке есть записи без ID сессии; отсутствие записей не подтверждено.');
+  return {present:false,reason:'В API сессии нет файлов record; GET /records не вернул записей этой сессии за '+from+' — '+end+'.'};
+}
 function mtsRecAccessRunBatch_(){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Глобальная блокировка занята'};
@@ -310,7 +367,8 @@ function mtsRecAccessRunBatch_(){
     const plan=mtsRecAccessEnsure_(book);
     if(!plan.state.approved)return {skipped:true,reason:'Нет разрешения оператора'};
     mtsRecAccessRequireSessions_(plan);
-    const report={checked:0,applied:0,failed:0,remaining:0,stopped:false};
+    const report={checked:0,applied:0,failed:0,empty:0,remaining:0,stopped:false};
+    const presenceCache=new Map();
     const {index:master,issues}=mtsRecAccessVerifiedIndex_();
     const remote=mtsRecAccessRemote_();
     const started=Date.now();
@@ -332,6 +390,24 @@ function mtsRecAccessRunBatch_(){
           .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),detail]]);
         mtsRecAccessAudit_(plan.state,session,'пропущено',detail);
         report.failed++;report.checked++;continue;
+      }
+      try{
+        const presence=mtsRecAccessPresence_(m,presenceCache);
+        if(!presence.present){
+          plan.sh.getRange(i+2,6,1,3)
+            .setValues([[MTS_RECORD_ACCESS.empty,mtsRecAccessTime_(),presence.reason]]);
+          mtsRecAccessAudit_(plan.state,session,'нет записей',presence.reason);
+          report.empty++;report.checked++;continue;
+        }
+      }catch(e){
+        const message='Проверка наличия записей: '+String(e.message||e)
+          .replace(/https?:\/\/\S+/gi,'[URL]').slice(0,220);
+        plan.sh.getRange(i+2,6,1,3)
+          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),mtsRecAccessDetail_(m,message)]]);
+        mtsRecAccessAudit_(plan.state,session,'ошибка проверки',message);
+        report.failed++;report.checked++;
+        if([401,403,429].includes(Number(e.httpCode))){report.stopped=true;break;}
+        continue;
       }
       // Write-ahead marker before PUT. Never blindly resubmit after an error.
       plan.sh.getRange(i+2,6,1,3)
@@ -393,19 +469,19 @@ function mtsRecAccessResumeFromMenu(){
     if(plan.state.approved)throw Error('План уже выполняется.');
     if(!plan.state.approvedAt)
       throw Error('План ещё не был одобрен. Сначала подтвердите его.');
-    const retry=summary.pending===0&&summary.blocked>0;
+    const retry=summary.pending===0&&(summary.blocked+summary.empty)>0;
     if(!summary.pending&&!retry){
       ui.alert('Нет запросов для продолжения.'+
         (summary.sent?' Не подтверждено после отправки: '+summary.sent+'. Проверьте права в МТС вручную.':'')+
         (summary.excluded?' Пропущено при проверке данных: '+summary.excluded+'. Исправьте данные и подготовьте новый план.':''));
       return {skipped:true,pending:0,blocked:summary.blocked,sent:summary.sent};
     }
-    const selectedStatus=retry?MTS_RECORD_ACCESS.blocked:MTS_RECORD_ACCESS.pending;
-    const selection=plan.rows.map((r,i)=>r[5]===selectedStatus?i:-1).filter(i=>i>=0);
+    const statuses=retry?[MTS_RECORD_ACCESS.blocked,MTS_RECORD_ACCESS.empty]:[MTS_RECORD_ACCESS.pending];
+    const selection=plan.rows.map((r,i)=>statuses.includes(r[5])?i:-1).filter(i=>i>=0);
     if(ui.alert(retry?'Повторить ошибки выдачи прав':'Продолжить оставшиеся права',
       retry?
       'Повторно применить доступ всем сотрудникам организации для '+selection.length+
-        ' встреч со статусом «Ошибка — проверить вручную»? Перед каждым PUT снова проверяются привязка и владелец. '+
+        ' встреч со статусами «Ошибка — проверить вручную» или «Нет записей»? Перед PUT проверяются привязка, владелец и наличие записи. '+
         'Запросы с неизвестным результатом («Отправлено — проверить»), применённые и отменённые операции не повторяются.'+
         '\nЭто повтор установки прав, а не конвертация MP4.':
       'Продолжить только '+summary.pending+' ранее НЕ отправленных запросов? '+
@@ -449,7 +525,7 @@ function mtsRecAccessStatusFromMenu(){
     SpreadsheetApp.getUi().alert('План доступа к записям',
       'Встреч: '+stats.sessions+'\nОтдельных записей (старый план): '+stats.recordings+
       '\nПропущено (данные): '+stats.excluded+
-      '\nПрименено: '+stats.applied+'\nОжидает: '+stats.pending+
+      '\nПрименено: '+stats.applied+'\nНет записей: '+stats.empty+'\nОжидает: '+stats.pending+
       '\nНе подтверждено: '+(stats.blocked+stats.sent)+
       '\nАвтоматическое выполнение: '+(state.approved?'включено':'выключено')+
       '\nВызовы МТС здесь не выполняются.',

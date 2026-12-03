@@ -263,7 +263,7 @@ function mtsRecordingScheduleRun_(mode){
   try{
     doDiscover=mtsRecordingDiscoveryDue_(scanAt);
     if(mode==='discover'&&!doDiscover)return {skipped:true,reason:'Окно поиска уже обработано'};
-    const ctx={index:(allowed.convert||mode==='discover'||doDiscover)?
+    const ctx={scheduled:true,index:(allowed.convert||mode==='discover'||doDiscover)?
       mtsAutoIndex_():new Map(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
     const report={mode,at:new Date().toISOString()};
     // No partner sync, no meeting creation/updates, no public link publishing.

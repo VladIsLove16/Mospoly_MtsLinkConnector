@@ -106,6 +106,13 @@ function fixture(options={}){
      assert.equal(lock,1,'each MTS action must hold ScriptLock');
      api.push({method,route,payload});
      if(method==='get'){
+       const session=/^eventsessions\/(\d+)$/.exec(route);
+       if(session){
+         if(options.presenceError){const e=Error('read failed');e.httpCode=options.presenceError;throw e;}
+         return {id:Number(session[1]),createUserId:101,startsAt:'2026-01-01',
+           files:options.missingFiles?undefined:options.emptyFiles?[]:[{id:10001,fileType:'record'}]};
+       }
+       if(options.emptyFiles&&/^records\?from=/.test(route)&&!route.includes('&id='))return options.ownerRecords||[];
        assert.match(route,/^records\?from=/);
        const match=/&id=(\d+)&/.exec(route);
        const id=match?.[1];
@@ -197,8 +204,8 @@ test('approval sends only session PUT using memberships, not public all',()=>{
  assert.equal(outcome.remaining,0);
  assert.equal(f.triggers.length,0);
  assert.equal(f.locked,0);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records']);
- const put=f.api[0];
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7001/records']);
+ const put=f.api.find(x=>x.method==='put');
  assert.equal(put.method,'put');
  assert.equal(put.payload.isViewable,'true');
  assert.equal(put.payload.viewAccess,'memberships');
@@ -227,7 +234,7 @@ test('owner mismatch excludes just the affected session',()=>{
  assert.equal(f.api.length,0);
  const report=f.ctx.mtsRecAccessApproveFromMenu();
  assert.equal(report.applied,1);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7002/records']);
 });
 test('recording rows are irrelevant and missing teacher does not prevent access update',()=>{
  const f=fixture({recordRows:[['bad','bad','bad']]});
@@ -237,7 +244,7 @@ test('recording rows are irrelevant and missing teacher does not prevent access 
  assert.equal(preview.pending,2);
  const report=f.ctx.mtsRecAccessApproveFromMenu();
  assert.equal(report.applied,2);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records']);
 });
 test('a failed MTS PUT never automatically retries, is written ahead and stops on 403',()=>{
  const f=fixture({putFails:1});
@@ -336,7 +343,7 @@ test('mismatched meeting link-state note excludes only affected meeting',()=>{
  assert.equal(f.api.length,0);
  const report=f.ctx.mtsRecAccessApproveFromMenu();
  assert.equal(report.applied,1);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7002/records']);
 });
 
 
@@ -376,7 +383,7 @@ test('ambiguous remote ID excludes just that session',()=>{
  const p=f.ctx.mtsRecAccessPrepareFromMenu();
  assert.equal(p.excluded,1);
  assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7002/records']);
 });
 test('legacy plan cannot send recording PUT even from an already approved trigger',()=>{
  const f=fixture();
@@ -424,7 +431,7 @@ test('a throwing state reader excludes only that meeting',()=>{
  assert.equal(p.excluded,1);assert.equal(p.pending,1);
  assert.match(f.ctx.mtsRecAccessMonitorRows_(f.book)[0].detail,/Повреждено примечание/);
  assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7002/records']);
 });
 test('monitor shows failed PUT but not completed session',()=>{
  const f=fixture({putFails:2});f.addMeeting(7002);
@@ -455,7 +462,7 @@ test('after pending rows are exhausted, the same menu explicitly retries only bl
  assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,1);
  const result=f.ctx.mtsRecAccessResumeFromMenu();
  assert.equal(result.applied,1);assert.equal(result.remaining,0);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7003/records','eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7003/records','eventsessions/7002/records']);
  assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,0);
  assert.equal(f.triggers.length,0);
  assert.ok(f.audit.some(x=>x[3]==='повтор подтверждён'));
@@ -468,7 +475,7 @@ test('retry does not reset unknown write-ahead results or applied rows',()=>{
  sh.getRange(4,6).setValue('Отправлено — проверить');
  opts.putFails=0;
  const r=f.ctx.mtsRecAccessResumeFromMenu();assert.equal(r.applied,1);
- assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7002/records']);
+ assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7002/records']);
  assert.equal(f.ctx.mtsRecAccessStatusFromMenu().sent,1);
  assert.equal(f.ctx.mtsRecAccessResumeFromMenu().skipped,true);
 });
@@ -477,8 +484,33 @@ test('declining retry sends no request; changed owner still blocks the reattempt
  f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
  opts.putFails=0;opts.declineAlert=true;
  assert.equal(f.ctx.mtsRecAccessResumeFromMenu().canceled,true);
- assert.equal(f.api.length,1);opts.declineAlert=false;
+ assert.equal(f.api.filter(x=>x.method==='put').length,1);opts.declineAlert=false;
  f.remoteMeetings[0].createdByUser.id=4321;
  const r=f.ctx.mtsRecAccessResumeFromMenu();assert.equal(r.failed,1);
- assert.equal(f.api.length,1);
+ assert.equal(f.api.filter(x=>x.method==='put').length,1);
+});
+
+test('confirmed no files and complete owner inventory skip PUT without reporting error',()=>{
+ const f=fixture({emptyFiles:true});f.ctx.mtsRecAccessPrepareFromMenu();
+ const r=f.ctx.mtsRecAccessApproveFromMenu();
+ assert.equal(r.empty,1);assert.equal(r.failed,0);assert.equal(r.remaining,0);
+ assert.equal(f.api.filter(x=>x.method==='put').length,0);
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().empty,1);
+});
+test('owner records are positive evidence even if permanent session files are empty',()=>{
+ const f=fixture({emptyFiles:true,ownerRecords:[{id:1001,eventSession:{id:7001}}]});
+ f.ctx.mtsRecAccessPrepareFromMenu();assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
+ assert.equal(f.api.filter(x=>x.method==='put').length,1);
+});
+test('missing files, unbound records or GET errors never become no-record status',()=>{
+ for(const opts of [{missingFiles:true},{emptyFiles:true,ownerRecords:[{id:1001}]},{presenceError:404}]){
+   const f=fixture(opts);f.ctx.mtsRecAccessPrepareFromMenu();const r=f.ctx.mtsRecAccessApproveFromMenu();
+   assert.equal(r.failed,1);assert.equal(r.empty,0);assert.equal(f.api.filter(x=>x.method==='put').length,0);
+ }
+});
+test('no-record row can be checked again after recording appears',()=>{
+ const opts={emptyFiles:true};const f=fixture(opts);
+ f.ctx.mtsRecAccessPrepareFromMenu();assert.equal(f.ctx.mtsRecAccessApproveFromMenu().empty,1);
+ opts.emptyFiles=false;
+ assert.equal(f.ctx.mtsRecAccessResumeFromMenu().applied,1);
 });
