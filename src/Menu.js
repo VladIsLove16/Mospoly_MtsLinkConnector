@@ -79,7 +79,13 @@ function onOpen(){
       .addItem('Открыть архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
       .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
       .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
-      .addItem('Дозаполнить длительность и размер — весь лист (пакетами)', 'mtsLogged_mtsArchiveMetadataFromMenu'))
+      .addItem('Дозаполнить длительность и размер — весь лист (пакетами)', 'mtsLogged_mtsArchiveMetadataFromMenu')
+      .addSeparator()
+      .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
+      .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
+      .addItem('Конвертировать — одна запись', 'mtsLogged_mtsArchiveExperimentConvert')
+      .addItem('Проверить конвертацию — одна запись', 'mtsLogged_mtsArchiveExperimentCheck')
+      .addItem('Вернуть исходного владельца — одна запись', 'mtsLogged_mtsArchiveExperimentRestore'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -579,3 +585,13 @@ function mtsLogged_mtsArchiveYdCheckFromMenu(){
 function mtsLogged_mtsArchiveLayoutFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Настроить вид архивного листа',()=>mtsArchiveLayoutFromMenu());}
 
 function mtsLogged_mtsArchiveMetadataFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Дозаполнить длительность и размер — весь лист (пакетами)',()=>mtsArchiveMetadataFromMenu());}
+
+function mtsLogged_mtsArchiveExperimentInspect(){return mtsMenuAuditRun_('Архивная конвертация','Получить данные мероприятия — одна запись',()=>mtsArchiveExperimentInspect());}
+
+function mtsLogged_mtsArchiveExperimentMove(){return mtsMenuAuditRun_('Архивная конвертация','Временно сменить владельца — одна запись',()=>mtsArchiveExperimentMove());}
+
+function mtsLogged_mtsArchiveExperimentConvert(){return mtsMenuAuditRun_('Архивная конвертация','Конвертировать — одна запись',()=>mtsArchiveExperimentConvert());}
+
+function mtsLogged_mtsArchiveExperimentCheck(){return mtsMenuAuditRun_('Архивная конвертация','Проверить конвертацию — одна запись',()=>mtsArchiveExperimentCheck());}
+
+function mtsLogged_mtsArchiveExperimentRestore(){return mtsMenuAuditRun_('Архивная конвертация','Вернуть исходного владельца — одна запись',()=>mtsArchiveExperimentRestore());}

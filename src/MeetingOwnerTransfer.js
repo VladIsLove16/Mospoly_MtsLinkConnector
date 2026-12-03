@@ -362,8 +362,7 @@ function mtsTransferOwnerApply_(previous){
           mtsRoomsSaveState_(currentCell,currentState);
           plan.sh.getRange(item.row,plan.map['аккаунт'][0]).setValue(item.sourceEmail);
         }
-        mtsRoomsApi_('put','organization/events/'+encodeURIComponent(item.eventId)+'/move',
-          {userId:item.target.id});
+        mtsTransferMoveEvent_(item.eventId,item.target.id);
         let verified=false,reason='',verifiedMeeting=null;
         for(let attempt=0;attempt<MTS_OWNER_TRANSFER.verifyAttempts;attempt++){
           const now=mtsRoomsListAll_('eventsessions/endless')
@@ -623,3 +622,11 @@ function mtsTransferOwnerAll(){return mtsTransferOwnerPrompt_('all');}
 
 /** Explicit operator action only; never use this mode for all rows or automation. */
 function mtsTransferOwnerManualSelected(){return mtsTransferOwnerPrompt_('selected','manual');}
+
+/** Shared move operation. Callers verify event identity, scope, lock and confirmation. */
+function mtsTransferMoveEvent_(eventId,ownerId){
+  if(!/^[1-9]\d*$/.test(String(eventId))||!/^[1-9]\d*$/.test(String(ownerId)))
+    throw Error('Для переноса нужны числовые ID мероприятия и владельца.');
+  return mtsRoomsApi_('put','organization/events/'+encodeURIComponent(eventId)+'/move',
+    {userId:String(ownerId)});
+}
