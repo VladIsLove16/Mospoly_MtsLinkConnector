@@ -170,6 +170,7 @@ function mtsArchiveExperimentMove(){return mtsArchiveExpMenu_(()=>{
   if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
   const sel=mtsArchiveExpSelected_(),ui=SpreadsheetApp.getUi();
   const pre=mtsArchiveExpLock_(()=>{
+    if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
     if(mtsArchiveExpState_())throw Error('Уже есть незавершённый эксперимент. Сначала восстановите исходного владельца.');
     const p=mtsArchiveExpDetails_(sel);
     mtsArchiveExpNoActiveSession_(mtsArchiveExpRemote_(),sel);
@@ -183,6 +184,7 @@ function mtsArchiveExperimentMove(){return mtsArchiveExpMenu_(()=>{
     '\nНовый владелец: '+target.email+'\nПеренос затронет ВСЕ записи этого мероприятия. Возможность обратного переноса и смены лимита конвертации не гарантируется. Продолжить?',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
   const result=mtsArchiveExpLock_(()=>{
+    if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
     if(mtsArchiveExpState_())throw Error('Уже есть незавершённый эксперимент.');
     const p=mtsArchiveExpDetails_(sel,pre.eventId);
     if(p.owner.id!==pre.owner.id)throw Error('Владелец изменился после подтверждения.');
@@ -207,6 +209,7 @@ function mtsArchiveExperimentRestore(){return mtsArchiveExpMenu_(()=>{
   if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
   const sel=mtsArchiveExpSelected_(),ui=SpreadsheetApp.getUi();
   const pre=mtsArchiveExpLock_(()=>{
+    if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
     const state=mtsArchiveExpState_();
     if(!state||!mtsArchiveExpSame_(state,sel,state.eventId))throw Error('Для этой записи нет сохранённого эксперимента.');
     const p=mtsArchiveExpDetails_(sel,state.eventId,false);
@@ -221,6 +224,7 @@ function mtsArchiveExperimentRestore(){return mtsArchiveExpMenu_(()=>{
   if(ui.alert('Вернуть владельца мероприятия',mtsArchiveExpDescribe_(sel,pre.p)+
     '\nИсходный владелец: '+pre.original.email+'\nПродолжить?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
   const result=mtsArchiveExpLock_(()=>{
+    if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
     const s=mtsArchiveExpState_();
     if(JSON.stringify(s)!==JSON.stringify(pre.state))throw Error('Журнал эксперимента изменился.');
     let p=mtsArchiveExpDetails_(sel,s.eventId,false);

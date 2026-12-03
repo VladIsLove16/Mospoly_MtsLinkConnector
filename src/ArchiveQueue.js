@@ -1,0 +1,264 @@
+/** Explicitly approved, single-stream archive MP4 worker.
+ * It never changes ownership or permissions and never uploads to Yandex.
+ * All POSTs share the existing ScriptLock and write-ahead protection. */
+const MTS_ARCHIVE_QUEUE=Object.freeze({
+  key:'MTS_ARCHIVE_QUEUE_V1',cancel:'MTS_ARCHIVE_QUEUE_CANCEL_V1',
+  handler:'mtsArchiveQueueTick',runMs:100000,maxCandidates:6
+});
+function mtsArchiveQueueProps_(){return PropertiesService.getScriptProperties();}
+function mtsArchiveQueueState_(){
+  const raw=mtsArchiveQueueProps_().getProperty(MTS_ARCHIVE_QUEUE.key);
+  return raw?JSON.parse(raw):null;
+}
+function mtsArchiveQueueSave_(s){
+  s.updatedAt=new Date().toISOString();
+  mtsArchiveQueueProps_().setProperty(MTS_ARCHIVE_QUEUE.key,JSON.stringify(s));
+  return s;
+}
+function mtsArchiveQueueAssertIdle_(){
+  const s=mtsArchiveQueueState_();
+  if(s&&s.status==='running')throw Error('Работает архивная очередь. Сначала остановите её.');
+}
+function mtsArchiveQueueCancelled_(s){
+  return mtsArchiveQueueProps_().getProperty(MTS_ARCHIVE_QUEUE.cancel)===s.id;
+}
+function mtsArchiveQueueClean_(uid){
+  for(const t of ScriptApp.getProjectTriggers())
+    if(t.getHandlerFunction()===MTS_ARCHIVE_QUEUE.handler&&String(t.getUniqueId())===String(uid))
+      ScriptApp.deleteTrigger(t);
+}
+function mtsArchiveQueueFinish_(s,status,reason){
+  s.status=status;s.reason=reason||'';mtsArchiveQueueSave_(s);
+  try{mtsArchiveQueueClean_(s.triggerUid);}catch(e){Logger.log(mtsArchiveMetaError_(e));}
+  return s;
+}
+function mtsArchiveQueueStatusName_(status){return String(status||'').trim().toLowerCase();}
+function mtsArchiveQueuePending_(status){
+  return ['','не проверена','новая','найдена','new'].includes(mtsArchiveQueueStatusName_(status));
+}
+function mtsArchiveQueueTerminal_(status){
+  return ['completed','failed','error','canceled','cancelled'].includes(mtsArchiveQueueStatusName_(status));
+}
+function mtsArchiveQueueRows_(sh){
+  const cols=mtsRecColumns_(sh),n=sh.getLastRow()-1;
+  const at=name=>{const col=cols[mtsRoomsNormalize_(name)];if(!col)throw Error('Нет столбца «'+name+'».');return col-1;};
+  const id=at('ID записи'),sid=at('ID сессии'),cv=at('ID конвертации'),status=at('Статус конвертации');
+  const rows=n>0?sh.getRange(2,1,n,sh.getLastColumn()).getDisplayValues():[];
+  const seen=new Set();
+  return rows.map((r,i)=>{
+    const rid=String(r[id]||'').trim();
+    if(!mtsArchiveExpId_(rid)||seen.has(rid))throw Error('Пустой/повторяющийся ID записи в архиве.');
+    seen.add(rid);
+    return {row:i+2,rid,sid:String(r[sid]||'').trim(),id:String(r[cv]||'').trim(),status:String(r[status]||'').trim()};
+  });
+}
+function mtsArchiveQueueSelection_(book,sh,row){
+  const sel={book,sh,bookId:book.getId(),row:row.row,c:mtsRecContext_(sh,row.row),rid:row.rid,sid:row.sid};
+  mtsArchiveExpFresh_(sel);return sel;
+}
+function mtsArchiveQueueSummary_(rows,last){
+  const r={total:0,pending:0,active:0,completed:0,other:0};
+  for(const x of rows.filter(x=>x.row<=last)){
+    r.total++;
+    if(x.status.toLowerCase()==='completed')r.completed++;
+    else if(mtsArchiveQueuePending_(x.status)&&!x.id)r.pending++;
+    else if(!mtsArchiveQueueTerminal_(x.status)&&
+      (x.id||/waiting|processing|запрос отправлен|ошибка запуска|конвертац/i.test(x.status)))r.active++;
+    else r.other++;
+  }
+  return r;
+}
+function mtsArchiveQueueReport_(s){
+  if(!s)return 'Архивная очередь ещё не запущена.';
+  return 'Состояние: '+({running:'Работает',completed:'Проход завершён',stopped:'Остановлена',error:'Требуется проверка'}[s.status]||s.status)+
+    '\nНовых запусков: '+s.started+'\nЗавершённых при проверке: '+s.completed+
+    '\nПропущено: '+s.skipped+'\nСледующая строка: '+s.next+' из '+s.last+
+    (s.active?'\nТекущая запись: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
+    (s.lastError?'\nПоследняя проблема: '+s.lastError:'');
+}
+/** Identify all possible active archive conversions before any new POST.
+ * A manually started conversion must be verified in exact remote history.
+ * A job submitted by this queue also has its confirmed ID in durable state. */
+function mtsArchiveQueueActive_(rows,history,s){
+  const local=new Map(rows.map(r=>[r.rid,r]));
+  const candidates=new Map();
+  for(const x of history.filter(mtsArchiveExpActive_)){
+    const row=local.get(String(x.recordFile?.id||''));
+    if(!row)continue;
+    if(String(x.recordFile?.eventSession?.id||'')!==row.sid||!mtsArchiveExpId_(x.id))
+      throw Error('Неоднозначная принадлежность активной конвертации архивной записи '+row.rid);
+    candidates.set(row.rid,row);
+  }
+  for(const row of rows)
+    if(!mtsArchiveQueueTerminal_(row.status)&&(row.id||
+      /waiting|processing|запрос отправлен|ошибка запуска|конвертац/i.test(row.status)))
+      candidates.set(row.rid,row);
+  if(s.active){
+    const row=local.get(s.active.rid);
+    if(!row||row.sid!==s.active.sid||row.id!==s.active.id)
+      throw Error('ID активной конвертации изменился в таблице; новые запросы запрещены.');
+    candidates.set(row.rid,row);
+  }
+  return [...candidates.values()].sort((a,b)=>a.row-b.row);
+}
+function mtsArchiveQueuePoll_(sel,row,history,s){
+  const exact=mtsArchiveExpExact_(history,sel),active=exact.filter(mtsArchiveExpActive_);
+  if(active.length>1)throw Error('Найдено несколько активных MP4 одной записи; требуется проверка.');
+  const saved=mtsArchiveExpId_(row.id),own=s.active&&s.active.rid===row.rid&&s.active.id===saved;
+  const match=saved?exact.find(x=>String(x.id)===saved):
+    active[0]||exact.find(x=>String(x.state).toLowerCase()==='completed');
+  if(saved&&active.length&&String(active[0].id)!==saved)
+    throw Error('Активный ID на сервере отличается от сохранённого.');
+  if(!match&&!own)throw Error('Нет подтверждённой конвертации записи '+row.rid+' в истории МТС. Не повторяем запрос.');
+  let status;
+  if(match){
+    // Retain original timing when polling the same ID; adoption checks exact binding.
+    if(!saved)status=mtsArchiveExpAdopt_(sel,match);
+    else status=mtsRecRefresh_(sel.c,new Map([[saved,match]]));
+  }else status=mtsRecRefresh_(sel.c);
+  const id=sel.c.get('ID конвертации');
+  if(mtsArchiveQueueTerminal_(status)){
+    if(status==='completed')s.completed++;
+    else{s.skipped++;s.lastError='Запись '+row.rid+': '+status;}
+    if(s.active&&s.active.rid===row.rid)s.active=null;
+    s.reason='Проверена запись '+row.rid+': '+status;
+    mtsArchiveQueueSave_(s);
+    return true;
+  }
+  s.active={rid:row.rid,sid:row.sid,id};
+  s.reason='Ожидается завершение записи '+row.rid+' ('+status+').';
+  mtsArchiveQueueSave_(s);
+  return false;
+}
+function mtsArchiveQueueTick(e){
+  const uid=String(e&&e.triggerUid||''),lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return {busy:true};
+  let s;
+  try{
+    s=mtsArchiveQueueState_();
+    if(!s||s.status!=='running'||(uid&&s.triggerUid!==uid)){
+      if(uid)mtsArchiveQueueClean_(uid);
+      return s||{status:'idle'};
+    }
+    if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены; активные не отменены.');
+    const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
+    if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
+    const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
+    if(snapshot.hash!==s.hash||snapshot.last!==s.last)throw Error('Порядок исходных записей изменился. Запустите очередь заново.');
+    if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
+    const rows=mtsArchiveQueueRows_(sh),history=mtsArchiveExpRemote_();
+    const active=mtsArchiveQueueActive_(rows,history,s);
+    for(const row of active){
+      const sel=mtsArchiveQueueSelection_(book,sh,row);
+      if(!mtsArchiveQueuePoll_(sel,row,history,s))return s;
+      if(Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)return s;
+    }
+    // A previous active snapshot is stale after completing a conversion;
+    // refresh it before selecting a new job and checking account capacity.
+    const remote=active.length?mtsArchiveExpRemote_():history;
+    if(active.length){
+      const fresh=mtsArchiveQueueRows_(sh);
+      if(mtsArchiveQueueActive_(fresh,remote,s).length){
+        s.reason='Ожидание обновления истории МТС.';return mtsArchiveQueueSave_(s);
+      }
+    }
+    const current=mtsArchiveQueueRows_(sh);
+    let tried=0;
+    while(s.next<=s.last&&tried<MTS_ARCHIVE_QUEUE.maxCandidates&&Date.now()-began<MTS_ARCHIVE_QUEUE.runMs){
+      if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
+      const row=current[s.next-2];
+      if(!row||row.rid!==snapshot.ids[s.next-2]||row.sid!==snapshot.sessions[s.next-2])
+        throw Error('Строка изменилась во время выполнения.');
+      if(!mtsArchiveQueuePending_(row.status)||row.id){
+        s.next++;mtsArchiveQueueSave_(s);continue;
+      }
+      tried++;
+      const sel=mtsArchiveQueueSelection_(book,sh,row);
+      let plan;
+      try{
+        if(!mtsArchiveExpId_(row.sid))throw Error('Отсутствует ID сессии.');
+        plan=mtsArchiveExpConvertPlan_(sel,remote);
+      }catch(err){
+        const code=Number(err.httpCode)||0;
+        if(err.mtsArchiveBusy){s.reason='Ожидание свободного лимита владельца записи '+row.rid;return mtsArchiveQueueSave_(s);}
+        if([401,403].includes(code))throw err;
+        if(code===429||code>=500){s.reason='Временная ошибка проверки МТС; повтор GET на следующем запуске.';return mtsArchiveQueueSave_(s);}
+        s.skipped++;s.lastError='Строка '+row.row+': '+mtsArchiveMetaError_(err);
+        // Keep a visible row-specific reason. Never mark a record converted.
+        sel.c.set('Комментарий','Архивная очередь: '+s.lastError);
+        sel.c.set('Статус конвертации','Архив: требуется проверка');
+        s.next++;mtsArchiveQueueSave_(s);continue;
+      }
+      if(plan.existing){
+        const status=mtsArchiveExpAdopt_(sel,plan.existing);
+        if(mtsArchiveQueueTerminal_(status)){
+          if(status==='completed')s.completed++;else s.skipped++;
+          s.next++;mtsArchiveQueueSave_(s);continue;
+        }
+        s.active={rid:row.rid,sid:row.sid,id:String(plan.existing.id)};
+        s.reason='Найдена существующая конвертация записи '+row.rid;
+        return mtsArchiveQueueSave_(s);
+      }
+      if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
+      // The shared submit writes a durable unknown-POST marker before the request.
+      // An interrupted execution cannot silently submit the same ID again.
+      const result=mtsArchiveExpSubmit_(sel,plan);
+      SpreadsheetApp.flush();
+      s.started++;s.active={rid:row.rid,sid:row.sid,id:result.id};
+      s.reason='Запущена конвертация записи '+row.rid;
+      return mtsArchiveQueueSave_(s);
+    }
+    if(s.next>s.last)return mtsArchiveQueueFinish_(s,'completed','Все разрешённые записи текущего прохода проверены. Пропущенные требуют отдельной проверки.');
+    s.reason='Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
+  }catch(err){
+    if(s&&s.status==='running'&&(!uid||uid===s.triggerUid))
+      return mtsArchiveQueueFinish_(s,'error',mtsArchiveMetaError_(err));
+    throw err;
+  }finally{lock.releaseLock();}
+}
+function mtsArchiveQueueStart(){
+  return mtsArchiveExpMenu_(()=>{
+    const {book,sh}=mtsArchiveExistingSheet_(),ui=SpreadsheetApp.getUi();
+    const pre=mtsArchiveExpLock_(()=>{
+      mtsArchiveQueueAssertIdle_();
+      if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
+      const snapshot=mtsArchiveMetaSnapshot_(sh),summary=mtsArchiveQueueSummary_(mtsArchiveQueueRows_(sh),snapshot.last);
+      return {snapshot,summary};
+    });
+    if(!pre.summary.pending&&!pre.summary.active){ui.alert('Нет новых или активных архивных конвертаций.');return {started:false};}
+    if(ui.alert('Поток архивной конвертации',
+      'Новых записей: '+pre.summary.pending+'\nАктивных/неопределённых: '+pre.summary.active+
+      '\nОдна конвертация архива одновременно (720p, чат). Проверка каждую минуту, следующая после завершения. '+
+      'Владельцы, права и загрузки не меняются. Запустить весь архив?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+    const s=mtsArchiveExpLock_(()=>{
+      mtsArchiveQueueAssertIdle_();
+      if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
+      const snapshot=mtsArchiveMetaSnapshot_(sh);
+      if(snapshot.hash!==pre.snapshot.hash||snapshot.last!==pre.snapshot.last)
+        throw Error('Список записей изменился после подтверждения.');
+      mtsArchiveEnsureMoscow_(sh);
+      mtsRecTimingMoscowBackfill_(sh);
+      const t=ScriptApp.newTrigger(MTS_ARCHIVE_QUEUE.handler).timeBased().everyMinutes(1).create();
+      try{
+        return mtsArchiveQueueSave_({version:1,id:Utilities.getUuid(),bookId:book.getId(),
+          sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,
+          triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,reason:''});
+      }catch(err){ScriptApp.deleteTrigger(t);throw err;}
+    });
+    const first=mtsArchiveQueueTick();
+    ui.alert(mtsArchiveQueueReport_(first.busy?s:first));return first;
+  });
+}
+function mtsArchiveQueueStatus(){
+  const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
+  ui.alert(mtsArchiveQueueReport_(s));return s;
+}
+function mtsArchiveQueueStop(){
+  const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
+  if(!s||s.status!=='running'){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
+  if(ui.alert('Остановить очередь архива','Новые запуски прекратятся. Уже запущенная конвертация продолжится в МТС.',ui.ButtonSet.YES_NO)!==ui.Button.YES)
+    return {canceled:true};
+  mtsArchiveQueueProps_().setProperty(MTS_ARCHIVE_QUEUE.cancel,s.id);
+  const result=mtsArchiveQueueTick();
+  ui.alert(result.busy?'Остановка запрошена.':'Архивная очередь остановлена.');return result;
+}
