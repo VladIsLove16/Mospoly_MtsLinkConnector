@@ -1,0 +1,26 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+test('archive Yandex transfer uses only archive directory and rejects main path before any write',()=>{
+ const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/StorageYandex.js'),'utf8'),ctx);
+ const calls=[],v={'ID записи':'123','Дисциплина':'История','ID конвертации':'456','Статус конвертации':'completed','Размер MP4, байт':'100'};
+ const c={sh:{getName:()=> 'МТС Архив записей'},get:k=>v[k]||'',set:(k,x)=>v[k]=String(x)};
+ ctx.mtsYdFolder_=()=> 'disk:/Main';
+ ctx.mtsArchiveYdConfig_=()=>({folder:'disk:/Archive'});
+ ctx.mtsArchiveYdCheck_=()=>({folder:'disk:/Archive'});
+ ctx.mtsYdEnsureFolder_=()=>{throw Error('must not create folder');};
+ ctx.mtsYdGetResource_=p=>{calls.push(['get',p]);return null;};
+ ctx.mtsYdSource_=()=> 'https://example.test/temporary.mp4';
+ ctx.SpreadsheetApp={flush:()=>{}};
+ ctx.mtsYdRequest_=(m,p,args)=>{calls.push([m,p,args.path]);return {href:'https://cloud-api.yandex.net/v1/disk/operations/op-1'};};
+ assert.equal(ctx.mtsYdDestination_(c),'disk:/Archive/История_123.mp4');
+ v['Яндекс: путь']='disk:/Main/bad.mp4';
+ assert.throws(()=>ctx.mtsYdSubmit_(c,true),/не совпадает/);
+ assert.equal(calls.length,0);
+ v['Яндекс: путь']='';ctx.mtsYdSubmit_(c,true);
+ assert.deepEqual(calls,[['get','disk:/Archive/История_123.mp4'],['post','/resources/upload','disk:/Archive/История_123.mp4']]);
+ assert.equal(v['Яндекс: статус'],'В процессе');
+ v['Яндекс: путь']='disk:/Main/bad.mp4';
+ assert.throws(()=>ctx.mtsYdCheck_(c),/не совпадает/);
+});

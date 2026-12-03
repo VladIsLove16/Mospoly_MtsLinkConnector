@@ -100,11 +100,13 @@ function mtsArchiveQueueRanges_(rows,last){
 function mtsArchiveQueueInScope_(s,row){
   return row.row<=s.last&&(!s.ranges||s.ranges.some(r=>row.row>=r[0]&&row.row<=r[1]));
 }
-/** Count distinct server-reported active IDs plus local active IDs not yet
+/** Count distinct archive active IDs plus local active IDs not yet
  * visible in the history. Unknown IDs consume a slot conservatively. */
 function mtsArchiveQueueCapacity_(rows,history){
   const ids=new Set(),unknown=new Set();
+  const archiveIds=new Set(rows.map(row=>row.rid));
   for(const item of history.filter(mtsArchiveExpActive_)){
+    if(!archiveIds.has(String(item.recordFile?.id||'')))continue;
     const id=mtsArchiveExpId_(item.id);
     if(!id)throw Error('МТС вернул активную конвертацию без ID; проверка лимита невозможна.');
     ids.add(id);
@@ -254,7 +256,7 @@ function mtsArchiveQueueTick(e){
     if(s.probe&&(s.probe.ids.length>=MTS_ARCHIVE_QUEUE.maxActive||!pending.length))
       return mtsArchiveQueueProbeFinish_(s,'Тест запуска завершён.');
     if(occupied>=MTS_ARCHIVE_QUEUE.maxActive){
-      s.reason='Достигнут локальный предел: '+occupied+' активных/неопределённых заданий (максимум 25).';
+      s.reason='Достигнут локальный предел: '+occupied+' активных/неопределённых архивных заданий (максимум 25).';
       return s.probe?mtsArchiveQueueProbeFinish_(s,s.reason):mtsArchiveQueueSave_(s);
     }
     if(!pending.length){

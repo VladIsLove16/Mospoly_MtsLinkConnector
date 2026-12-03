@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const file=(name)=>fs.readFileSync(path.join(__dirname,'../src/'+name),'utf8');
 
-test('conversion scheduler probes busy owner then scans past its first ten recordings',()=>{
+test('conversion scheduler skips busy owner then scans past its first ten recordings',()=>{
   const props=new Map(),calls=[],rows=[],index=new Map(),busyOwner='501';
   for(let i=0;i<20;i++){
     const owner=i<10?busyOwner:String(600+i-10);
@@ -48,18 +48,17 @@ test('conversion scheduler probes busy owner then scans past its first ten recor
   vm.runInContext(file('RecordingAutomation.js'),ctx);
   const report=ctx.mtsAutoConvert_({index,deadline:Date.now()+60000});
   assert.equal(report.started,10,'ten independent owners start despite blocked first ten rows');
-  assert.equal(calls.length,11);
+  assert.equal(calls.length,10);
   assert.deepEqual(calls.map(uri=>Number(/records\/(\d+)\/conversions/.exec(uri)[1])),
-    [1000,...Array.from({length:10},(_,i)=>1010+i)]);
-  assert.equal(rows[0]['Статус конвертации'],'Ожидает лимита МТС');
+    Array.from({length:10},(_,i)=>1010+i));
+  assert.equal(rows[0]['Статус конвертации'],'Найдена, не конвертирована');
   assert.equal(rows.slice(0,10).every(row=>row['ID конвертации']===''),true);
   assert.ok(Number(props.get('MTS_AUTO_CONVERT_CURSOR'))>0,
     'cursor moves to a new starting row for next invocation');
-  // A later probe for the same owner is accepted despite the remote busy flag.
+  // A permanent-meeting owner stays blocked while MTS reports a busy job.
   const second=ctx.mtsAutoConvert_({index,deadline:Date.now()+60000});
-  assert.equal(second.started,1);
-  assert.equal(calls.at(-1),'records/1001/conversions');
-  assert.equal(rows[1]['Статус конвертации'],'waiting');
+  assert.equal(second.started,0);
+  assert.equal(rows[1]['Статус конвертации'],'Найдена, не конвертирована');
 });
 
 function checksFixture(total=63){

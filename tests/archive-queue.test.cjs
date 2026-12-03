@@ -131,10 +131,10 @@ test('25-job cap allows 25 concurrent submissions, not 26',()=>{
  assert.equal(f.rows.filter(r=>r.status==='waiting').length,25);
  assert.equal(f.rows[25].status,'Не проверена');
 });
-test('existing server conversions consume capacity even outside archive',()=>{
+test('existing server conversions outside archive do not consume its local cap',()=>{
  const history=Array.from({length:24},(_,i)=>({id:2000+i,state:'waiting',recordFile:{id:3000+i,eventSession:{id:4000+i}}}));
  const f=fixture({initial:Array(4).fill('Не проверена'),history});
- f.run();assert.equal(f.state().started,1);
+ f.run();assert.equal(f.state().started,4);
 });
 test('probe stops at first explicit refusal instead of trying additional rows',()=>{
  const f=fixture({initial:Array(25).fill('Не проверена'),busy:true});

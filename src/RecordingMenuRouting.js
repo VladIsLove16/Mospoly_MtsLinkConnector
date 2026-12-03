@@ -13,8 +13,7 @@ function mtsRecMenuDispatch_(action,scope){
   if(name==='МТС Архив записей'){
     if(action==='convert')return scope==='selected'?mtsArchiveQueueStartSelected():mtsArchiveQueueStart();
     if(action==='check')return mtsRecArchiveCheckScope_(sh,scope);
-    if(action==='upload'||action==='storageCheck')
-      throw Error('Отдельная архивная загрузка в Яндекс пока не подключена. Основная папка не будет использована.');
+    if(action==='upload'||action==='storageCheck')return mtsRecArchiveStorageScope_(sh,scope,action);
   }
   const main={
     convert:{selected:mtsBulkConvertSelected,all:mtsBulkConvertAll},
@@ -55,5 +54,51 @@ function mtsRecArchiveCheckScope_(sh,scope){
       (errors.length?'\n'+errors.slice(0,20).join('\n'):'')+
       '\nНовые конвертации не запускались.');
     return {checked,total:rows.length,errors:errors.length};
+  });
+}
+
+/** Bounded archive-only transfer. Uses the same server-side Yandex upload;
+ * never downloads MP4 bytes into GAS, never overwrites or retries unknown POSTs. */
+function mtsRecArchiveStorageScope_(sh,scope,action){
+  const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
+  const selected=new Set(mtsBulkRows_(sh,scope));
+  const folder=mtsArchiveYdCheck_().folder;
+  const snapshot=mtsArchiveQueueRows_(sh).filter(row=>selected.has(row.row));
+  if(action==='upload'&&ui.alert('Архив — Яндекс Диск',
+    'Папка: '+folder+'\nВыбрано записей: '+snapshot.length+'\nДо 5 готовых MP4 за запуск. Файлы не публикуются.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+  return mtsArchiveExpLock_(()=>{
+    if(mtsArchiveYdCheck_().folder!==folder)throw Error('Архивная папка изменилась после подтверждения.');
+    const fresh=mtsArchiveQueueRows_(sh),byRow=new Map(fresh.map(row=>[row.row,row]));
+    if(snapshot.some(row=>{const f=byRow.get(row.row);return !f||f.rid!==row.rid||f.sid!==row.sid;}))
+      throw Error('Выделенные записи изменились после подтверждения.');
+    let processed=0,skipped=0,submitted=0;const issues=[],began=Date.now();
+    for(const row of snapshot){
+      if(Date.now()-began>160000||(action==='upload'?submitted>=5:processed>=25))break;
+      const c=mtsRecContext_(sh,row.row);
+      try{
+        const id=c.get('ID конвертации'),status=c.get('Яндекс: статус'),path=c.get('Яндекс: путь');
+        if(action==='upload'){
+          if(c.get('Статус конвертации').toLowerCase()!=='completed'||!/^\d+$/.test(id)||status||c.get('Яндекс: операция')){
+            skipped++;continue;
+          }
+          // Fresh source URL and exact size are required before an upload.
+          mtsYdSource_(c);
+          if(!(Number(c.get('Размер MP4, байт'))>0))throw Error('МТС не подтвердил размер MP4.');
+          mtsYdSubmit_(c,true);submitted++;
+        }else{
+          if(!path){skipped++;continue;}
+          mtsYdAssertContextPath_(c,path);
+          if(!(Number(c.get('Размер MP4, байт'))>0))mtsYdSource_(c);
+          if(!(Number(c.get('Размер MP4, байт'))>0))throw Error('МТС не подтвердил размер MP4.');
+          mtsYdCheck_(c);
+        }
+        processed++;
+      }catch(e){issues.push('Строка '+row.row+': '+mtsYdSafeFailureText_(e.message||e));}
+    }
+    ui.alert('Архивная папка: '+folder+'\nОбработано: '+processed+'\nПропущено: '+skipped+
+      '\nОшибок: '+issues.length+(issues.length?'\n'+issues.slice(0,15).join('\n'):'')+
+      '\nОстальные записи можно обработать следующим запуском.');
+    return {folder,processed,skipped,submitted,errors:issues.length};
   });
 }

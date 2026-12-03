@@ -310,13 +310,29 @@ function mtsYdEnsureFolder_(folder) {
   }
 }
 
+function mtsYdArchiveContext_(c) {
+  return c&&c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='МТС Архив записей';
+}
+function mtsYdContextFolder_(c) {
+  if(c&&c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='Комиссионные записи')
+    throw Error('Для комиссионных записей требуется Облако Mail.');
+  return mtsYdArchiveContext_(c)?mtsArchiveYdConfig_().folder:mtsYdFolder_();
+}
+function mtsYdAssertContextPath_(c,path) {
+  const folder=mtsYdContextFolder_(c);
+  if(!String(path||'').startsWith(folder+'/')||
+     String(path).slice(folder.length+1).split('/').some(x=>!x||x==='.'||x==='..')||
+     /[?#\x00-\x1f]/.test(String(path)))
+    throw Error('Существующий путь записи не совпадает с настроенной папкой Яндекс Диска.');
+  return folder;
+}
 function mtsYdDestination_(c) {
   const id = c.get('ID записи');
   if (!/^\d+$/.test(id)) throw new Error('Отсутствует ID записи.');
   const title = (c.get('Дисциплина') || 'Запись')
     .replace(/[\\/:*?"<>|\x00-\x1F]/g, '_')
     .replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 90) || 'Запись';
-  return mtsYdFolder_() + '/' + title + '_' + id + '.mp4';
+  return mtsYdContextFolder_(c) + '/' + title + '_' + id + '.mp4';
 }
 
 function mtsYdSource_(c) {
@@ -336,10 +352,14 @@ function mtsYdSource_(c) {
 
 function mtsYdSubmit_(c, quiet) {
   const dest = c.get('Яндекс: путь') || mtsYdDestination_(c);
-  if (!dest.startsWith(mtsYdFolder_() + '/')) {
-    throw new Error('Существующий путь записи не совпадает с настроенной папкой Яндекс Диска.');
-  }
-  mtsYdEnsureFolder_(mtsYdFolder_());
+  const folder=mtsYdAssertContextPath_(c,dest);
+  if(mtsYdArchiveContext_(c)){
+    // Archive directory must already exist and be readable; never create a
+    // new folder or fall back to the main folder. Verify exact source size.
+    mtsArchiveYdCheck_();
+    if(!(Number(c.get('Размер MP4, байт'))>0))mtsYdSource_(c);
+    if(!(Number(c.get('Размер MP4, байт'))>0))throw Error('МТС не подтвердил размер MP4.');
+  }else mtsYdEnsureFolder_(folder);
   c.set('Яндекс: путь', dest);
   const existing = mtsYdGetResource_(dest);
   if (existing) {
@@ -435,6 +455,7 @@ function mtsYdProbeFailedSource_(c){
 function mtsYdCheck_(c) {
   const path = c.get('Яндекс: путь');
   if (!path) throw new Error('Нет пути Яндекс Диска для этой записи.');
+  if(mtsYdArchiveContext_(c))mtsYdAssertContextPath_(c,path);
   const status = c.get('Яндекс: статус');
   if (status === 'Загружено') return status;
   const operation = c.get('Яндекс: операция');
@@ -472,7 +493,7 @@ function mtsYdCheck_(c) {
       c.set('Яндекс: ошибка', note.slice(0,400));
       // Persist a bounded future retry only for a server-confirmed failure.
       // Broken retry metadata must never erase the observed Yandex failure.
-      if(typeof mtsYdRetryFailed_==='function'){
+      if(!mtsYdArchiveContext_(c)&&typeof mtsYdRetryFailed_==='function'){
         try{mtsYdRetryFailed_(c);}
         catch(e){Logger.log('Не удалось запланировать безопасный повтор Яндекса: '+
           mtsYdSafeFailureText_(e.message||e));}
@@ -511,7 +532,7 @@ function mtsYdConfirmFile_(c, resource) {
   c.set('Яндекс: статус', 'Загружено');
   c.set('Яндекс: открыть файл', mtsYdPrivateLink_(c.get('Яндекс: путь')));
   c.set('Яндекс: ошибка', '');
-  if(typeof mtsYdRetryClear_==='function'){
+  if(!mtsYdArchiveContext_(c)&&typeof mtsYdRetryClear_==='function'){
     try{mtsYdRetryClear_(c);}
     catch(e){Logger.log('Не удалось очистить состояние повторов Яндекса: '+String(e.message||e));}
   }

@@ -136,8 +136,8 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
 function mtsAutoConvert_(ctx){
   const sh=mtsRecSheet_();
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
-  // One candidate per owner per pass preserves fairness and limits request
-  // rate. It does NOT limit the number of active MP4 jobs on that owner.
+  // Permanent-meeting accounts have the usual one-active-job limit.
+  // Keep fairness across owners, independently of the archive queue.
   const seenOwners=new Set();
   const candidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
@@ -216,7 +216,7 @@ function mtsAutoConvert_(ctx){
           'Ранее выполненная конвертация обнаружена в МТС Линк');
       existing++;continue;
     }
-    if(!owner)continue;
+    if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
     mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
