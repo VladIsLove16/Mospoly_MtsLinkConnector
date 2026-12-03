@@ -240,12 +240,11 @@ function mtsAutoConvert_(ctx){
         c.set('Комментарий','МТС сообщил существующую конвертацию '+refusal.id+' этой записи.');
         existing++;continue;
       }
-      if(refusal.kind==='busy'||refusal.kind==='rate'){
-        c.set('Комментарий',refusal.kind==='busy'?'МТС отклонил запуск: другая запись '+refusal.recordId+
-          ', активная конвертация '+refusal.id+'. Повтор при следующем проходе.':'HTTP 429: ограничение частоты запросов к МТС.');
-        c.set('Статус конвертации',refusal.kind==='busy'?'Ожидает лимита МТС':'Ожидает API МТС');
+      if(['busy','organization','rate'].includes(refusal.kind)){
+        c.set('Комментарий',mtsRecRejectionNote_(refusal));
+        c.set('Статус конвертации',refusal.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
         SpreadsheetApp.flush();
-        if(refusal.kind==='rate')break;
+        if(refusal.kind==='rate'||refusal.kind==='organization')break;
         continue;
       }
       c.set('Статус конвертации','Ошибка запуска — проверить вручную');
@@ -253,6 +252,7 @@ function mtsAutoConvert_(ctx){
       if(typeof mtsRecDiagObserve_==='function')
         try{mtsRecDiagObserve_(c,null,String(e.message||e));}
         catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
+      if([401,403].includes(Number(e&&e.httpCode)))break;
     }
   }return {started,existing};
 }

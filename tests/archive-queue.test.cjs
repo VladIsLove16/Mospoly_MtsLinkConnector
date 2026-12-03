@@ -36,7 +36,7 @@ function fixture({initial=['Не проверена','Не проверена'],
    mtsArchiveExpSubmit_:(sel,plan)=>{assert.ok(held);calls.push('post:'+sel.rid);
      sel.c.set('Статус конвертации','Запрос отправлен — проверить');
      if(fail)throw Error('ambiguous POST');
-     if(blocked){sel.c.set('Статус конвертации','Ожидает лимита МТС');return {deferred:true,kind:'busy',reason:'busy'};}
+     if(blocked){sel.c.set('Статус конвертации','Ожидает лимита МТС');return {deferred:true,kind:blocked===true?'busy':blocked,reason:'busy'};}
      const id=String(++seq+1000);sel.c.set('ID конвертации',id);sel.c.set('Статус конвертации','waiting');
      accepted.set(id,sel.rid);return {id,status:'waiting'};},
    mtsRoomsApi_:(method,route)=>{const id=route.split('/').pop();return {id,recordFileId:accepted.get(id)};},
@@ -111,4 +111,14 @@ test('multiple accepted IDs remain trustworthy after disappearing from active hi
  assert.equal(f.state().completed,2);
  assert.equal(f.rows.every(r=>r.status==='completed'),true);
  assert.equal([...f.props.keys()].filter(k=>k.startsWith('MTS_ARCHIVE_CONVERSION_V1:')).length,0);
+});
+
+test('organization quota and API rate limit stop further POSTs in this tick, then retry',()=>{
+ for(const kind of ['organization','rate']){
+   const f=fixture({busy:kind});f.run();
+   assert.deepEqual(f.calls,['plan:100','post:100']);
+   assert.equal(f.state().status,'running');
+   f.setBusy(false);f.run();
+   assert.equal(f.state().started,1);
+ }
 });

@@ -245,7 +245,7 @@ function mtsArchiveQueueTick(e){
       SpreadsheetApp.flush();
       if(result.deferred){
         s.reason=result.reason;s.lastError=result.reason;mtsArchiveQueueSave_(s);
-        if(result.kind==='rate')return s;
+        if(result.kind==='rate'||result.kind==='organization')return s;
         if(owner)blockedOwners.add(owner);
         continue;
       }

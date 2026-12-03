@@ -248,7 +248,10 @@ function mtsArchiveExpAdopt_(sel,item){
   sel.c.set('ID конвертации',String(item.id));
   sel.c.set('Статус конвертации',String(item.state||'waiting').toLowerCase());
   if(typeof mtsRecTimingFromRemote_==='function')mtsRecTimingFromRemote_(sel.c,item);
-  return mtsRecRefresh_(sel.c);
+  const status=mtsRecRefresh_(sel.c);
+  if(/^(completed|failed|error|canceled|cancelled)$/i.test(status)&&typeof mtsArchiveQueueForget_==='function')
+    mtsArchiveQueueForget_(sel,String(item.id));
+  return status;
 }
 /** Conversion does not move an Event. Validate record identity and the
  * current session owner, independently of series rule or meeting type. */
@@ -314,12 +317,10 @@ function mtsArchiveExpSubmit_(sel,plan){
       c.set('Комментарий','МТС сообщил существующую конвертацию '+rejected.id+' этой записи; требуется сверка статуса.');
       return {status:'Конвертация уже выполняется',id:rejected.id,adopted:true};
     }
-    if(rejected.kind==='busy'||rejected.kind==='rate'){
-      const note=rejected.kind==='busy'?'МТС отклонил запуск: другая запись '+rejected.recordId+
-        ', активная конвертация '+rejected.id+'. Повтор при следующем проходе.':
-        'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
+    if(['busy','organization','rate'].includes(rejected.kind)){
+      const note=mtsRecRejectionNote_(rejected);
       c.set('Комментарий',note);
-      c.set('Статус конвертации',rejected.kind==='busy'?'Ожидает лимита МТС':'Ожидает API МТС');
+      c.set('Статус конвертации',rejected.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
       SpreadsheetApp.flush();
       return {status:c.get('Статус конвертации'),deferred:true,reason:note,kind:rejected.kind};
     }
