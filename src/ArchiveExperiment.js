@@ -112,11 +112,11 @@ function mtsArchiveExpDetails_(sel,forced,requireRecord=true){
 function mtsArchiveExpWrite_(sel,p,note){
   mtsArchiveExpFresh_(sel);
   const c=sel.c;
-  c.set('ID мероприятия',p.eventId);
-  c.set('Тип встречи','Разовая');
+  if(p.eventId)c.set('ID мероприятия',p.eventId);
+  if(!p.conversionOnly)c.set('Тип встречи','Разовая');
   c.set('Владелец по API',p.owner.email);
   c.set('ID владельца по API',p.owner.id);
-  c.set('Источник сведений о владельце','GET event и session: текущий владелец мероприятия');
+  c.set('Источник сведений о владельце',p.conversionOnly?'GET session: текущий владелец сессии':'GET event и session: текущий владелец мероприятия');
   if(note)c.set('Комментарий',note);
   if(p.record){
     const f=mtsRecSourceFields_(p.record);
@@ -243,9 +243,37 @@ function mtsArchiveExpAdopt_(sel,item){
   if(typeof mtsRecTimingFromRemote_==='function')mtsRecTimingFromRemote_(sel.c,item);
   return mtsRecRefresh_(sel.c);
 }
+/** Conversion does not move an Event. Validate record identity and the
+ * current session owner, independently of series rule or meeting type. */
+function mtsArchiveExpConversionDetails_(sel,state){
+  mtsArchiveExpFresh_(sel);
+  const record=mtsArchiveExpRecord_(sel);
+  const session=mtsRoomsApi_('get','eventsessions/'+sel.sid);
+  if(String(session?.id||'')!==sel.sid)
+    throw Error('API не подтвердил ID сессии выбранной записи.');
+  const ownerId=mtsArchiveExpOwner_(session);
+  // Never run an archive conversion over a row managed by the main queue.
+  const main=sel.book.getSheetByName(MTS_REC.sheetName);
+  if(main&&mtsRecExistingIds_(main).has(sel.rid))
+    throw Error('Запись уже в основном журнале. Используйте основную очередь конвертации.');
+  const saved=mtsArchiveExpId_(sel.c.get('ID мероприятия'));
+  const direct=mtsArchiveExpId_(session.eventId||session.event?.id);
+  if(saved&&direct&&saved!==direct)throw Error('eventId сессии расходится с сохранённым.');
+  const eventId=direct||saved||'';
+  const members=mtsRoomsListAll_('organization/members'),owner=mtsArchiveOwner_(members,ownerId);
+  if(state&&(state.sid===sel.sid||state.rid===sel.rid||(eventId&&state.eventId===eventId))){
+    // A transfer in progress is still guarded by the original strict preflight.
+    if(!mtsArchiveExpSame_(state,sel,state.eventId)||state.phase!=='moved')
+      throw Error('Для мероприятия существует незавершённый или другой эксперимент переноса.');
+    return mtsArchiveExpDetails_(sel,state.eventId);
+  }
+  const observed=record.eventSession?.createUser||record.eventSession?.createdByUser||{};
+  return {eventId,owner,members,record,recordOwner:String(observed.id||''),
+    recordEmail:String(observed.email||''),conversionOnly:true};
+}
 function mtsArchiveExpConvertPlan_(sel){
   const s=mtsArchiveExpState_();
-  const p=mtsArchiveExpDetails_(sel,s&&s.sid===sel.sid?s.eventId:'');
+  const p=mtsArchiveExpConversionDetails_(sel,s);
   if(s&&s.sid===sel.sid&&(s.phase!=='moved'||p.owner.id!==s.target))
     throw Error('Перенос этой встречи не подтверждён.');
   const history=mtsArchiveExpRemote_(),exact=mtsArchiveExpExact_(history,sel);
@@ -254,10 +282,11 @@ function mtsArchiveExpConvertPlan_(sel){
   const status=sel.c.get('Статус конвертации');
   if(sel.c.get('ID конвертации')||exact.length||/запрос отправлен|ошибка запуска|waiting|processing|completed/i.test(status))
     throw Error('Есть предыдущая попытка конвертации. Сначала выполните проверку; повтор не отправляется.');
-  // Session endpoint supplies download URLs rather than guaranteed record IDs.
-  // If it returns an existing MP4, do not guess which record it belongs to.
-  const converted=mtsRoomsApi_('get','eventsessions/'+sel.sid+'/converted-records');
-  if(mtsRoomsItems_(converted).length)throw Error('Для сессии уже есть MP4. Проверьте принадлежность в кабинете МТС.');
+  // Existing MP4s may belong to another recording of this session.
+  // Only ignore them when the API identifies every source record explicitly.
+  const converted=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+sel.sid+'/converted-records'));
+  if(converted.some(x=>!mtsArchiveExpId_(x.recordFile?.id)||String(x.recordFile.id)===sel.rid))
+    throw Error('Для сессии есть MP4 без подтверждённой принадлежности другой записи. Проверьте в кабинете МТС.');
   for(const x of history.filter(mtsArchiveExpActive_)){
     const id=mtsArchiveExpId_(x.fileSystem?.user?.id||x.user?.id);
     if(!id)throw Error('Не подтверждён владелец активной конвертации организации.');

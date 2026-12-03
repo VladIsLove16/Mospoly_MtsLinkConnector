@@ -38,3 +38,45 @@ test('conversion identity and unresolved active session fail closed',()=>{
  assert.throws(()=>ctx.mtsArchiveExpNoActiveSession_([{state:'waiting',recordFile:{eventSession:{id:2}}}],sel),/незавершённая/);
  assert.equal(ctx.mtsArchiveExpExact_([{id:9,state:'completed',recordFile:{id:3,eventSession:{id:2}}}],sel).length,1);
 });
+
+test('archive conversion supports recurring and permanent meetings without invoking transfer preflight',()=>{
+ const values={'ID записи':'3','ID сессии':'2','ID мероприятия':'1','Дата записи':'2025-10-27','Тип встречи':'Постоянная'};
+ const calls=[],writes=[];
+ const sel={sid:'2',rid:'3',bookId:'book',c:{get:n=>values[n]||'',set:(n,v)=>{writes.push(n);values[n]=v;}},book:{getSheetByName:()=>null}};
+ const ctx=vm.createContext({
+   MTS_REC:{sheetName:'main'},
+   mtsRoomsApi_:(method,route)=>{
+     calls.push([method,route]);assert.equal(method,'get');
+     if(route==='eventsessions/2')return {id:2,status:'ACTIVE',eventId:1,createUserId:42};
+     if(route.startsWith('records?'))return [{id:3,eventSession:{id:2,createUser:{id:42}}}];
+     if(route==='eventsessions/2/converted-records')return [{recordFile:{id:5}}];
+     throw Error('Unexpected '+route);
+   },mtsRoomsItems_:x=>x,
+   mtsRoomsListAll_:route=>{if(route==='organization/members')return [{id:42,email:'a@b.c'}];if(route.startsWith('converted-records?'))return [];throw Error('Unexpected '+route);},
+   mtsArchiveOwner_:(members,id)=>({id,email:'a@b.c'}),
+   mtsRecSourceFields_:()=>({}),PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})}
+ });
+ vm.runInContext(src,ctx);
+ const p=ctx.mtsArchiveExpConvertPlan_(sel);
+ assert.equal(p.p.owner.id,'42');assert.equal(p.existing,null);assert.equal(p.p.conversionOnly,true);
+ ctx.mtsArchiveExpWrite_(sel,p.p);
+ assert.equal(values['Тип встречи'],'Постоянная');assert.ok(!writes.includes('Тип встречи'));
+ assert.ok(!calls.some(x=>x[1].startsWith('organization/events/')));
+ assert.throws(()=>ctx.mtsArchiveExpDetails_(sel),/STOP/);
+});
+test('archive conversion identity, main queue overlap and unresolved transfer remain protected',()=>{
+ let actualId=3,main=false,recordDeleted=false,mp4=[];
+ const sel={sid:'2',rid:'3',bookId:'book',c:{get:n=>({'ID записи':'3','ID сессии':'2','ID мероприятия':'1','Дата записи':'2025-10-27'})[n]||''},book:{getSheetByName:()=>main?{}:null}};
+ const ctx=vm.createContext({MTS_REC:{sheetName:'main'},mtsRoomsItems_:x=>x,
+   mtsRoomsApi_:(m,r)=>r.startsWith('records?')?[{id:actualId,isDeleted:recordDeleted,eventSession:{id:2}}]:r==='eventsessions/2'?{id:2,createUserId:42,eventId:1}:mp4,
+   mtsRoomsListAll_:r=>r==='organization/members'?[{id:42,email:'a@b.c'}]:[],
+   mtsArchiveOwner_:(m,id)=>({id,email:'a@b.c'}),mtsRecExistingIds_:()=>new Set(['3']),
+   PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})}});
+ vm.runInContext(src,ctx);
+ actualId=4;assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/онлайн-записи/);actualId=3;
+ recordDeleted=true;assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/онлайн-записи/);recordDeleted=false;
+ main=true;assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/основном журнале/);main=false;
+ assert.throws(()=>ctx.mtsArchiveExpConversionDetails_(sel,{bookId:'book',eventId:'1',sid:'2',rid:'3',phase:'move-sent'}),/незавершённый/);
+ mp4=[{downloadUrl:'https://example.test/record.mp4'}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
+ mp4=[{recordFile:{id:3}}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
+});
