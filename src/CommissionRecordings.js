@@ -127,9 +127,93 @@ function mtsCommissionArchiveResolve_(link,members,event,opts,reason){
     throw Error('Состав файлов сессии неоднозначен.');
   return mtsCommissionResolved_(eventId||String(event?.id||''),{rid,sid,record,session,owner},event||session);
 }
+/** FileReference.id identifies the attachment, NOT the online recording.
+ * Docs 19640, 19641, 19612: reference.file.id and typeFile=record.
+ * Verify every candidate with the exact ID in GET /records before using it.
+ */
+function mtsCommissionAttachedRecords_(response){
+  if(!Array.isArray(response))throw Error('МТС вернул неподтверждённый формат списка прикреплённых файлов.');
+  const result=new Map();
+  for(const ref of response){
+    const file=ref?.file;
+    if(!file||[true,1,'true','1'].includes(ref.isDeleted)||[true,1,'true','1'].includes(file.isDeleted))continue;
+    if(String(file.typeFile||'').toLowerCase()!=='record')continue;
+    const rid=mtsCommissionId_(file.id);
+    if(!rid)throw Error('Прикреплённая онлайн-запись не содержит ID файла.');
+    const old=result.get(rid);
+    if(old&&old.eventSession?.id!=null&&file.eventSession?.id!=null&&String(old.eventSession.id)!==String(file.eventSession.id))
+      throw Error('Противоречивые данные прикреплённой записи.');
+    if(!old)result.set(rid,file);
+  }
+  return [...result.values()];
+}
+function mtsCommissionAttachmentGet_(route){
+  try{return mtsCommissionAttachedRecords_(mtsRoomsApi_('get',route));}
+  catch(e){if(mtsCommissionLookupMiss_(e))return [];throw e;}
+}
+function mtsCommissionAttachmentResolve_(link,members,number,pair){
+  const paths=pair?[{route:'eventsessions/'+pair.sessionId+'/files',sid:pair.sessionId}]:
+    [{route:'events/'+number+'/files',sid:''},{route:'eventsessions/'+number+'/files',sid:number}];
+  for(const path of paths){
+    const files=mtsCommissionAttachmentGet_(path.route);
+    if(!files.length)continue;
+    if(files.length>1)throw Error('Прикреплено несколько онлайн-записей; нужна ссылка на конкретную запись.');
+    let file=files[0];
+    const rid=mtsCommissionId_(file.id);
+    // Creation date limits the exact ID lookup to three days. If absent,
+    // ask for the file metadata, never enumerate the entire archive here.
+    if(!file.createAt&&!file.createdAt){
+      const detail=mtsRoomsApi_('get','fileSystem/file/'+rid);
+      if(String(detail?.id||'')!==rid||String(detail.typeFile||'').toLowerCase()!=='record')
+        throw Error('МТС не подтвердил тип и ID прикреплённой онлайн-записи.');
+      if([true,1,'true','1'].includes(detail.isDeleted))throw Error('Прикреплённая запись удалена.');
+      if(file.eventSession?.id!=null&&detail.eventSession?.id!=null&&String(file.eventSession.id)!==String(detail.eventSession.id))
+        throw Error('Сессии прикреплённого файла и его метаданных различаются.');
+      file={...file,...detail};
+    }
+    const date=file.createAt||file.createdAt;
+    const from=mtsArchiveExpDay_(date,-1),to=mtsArchiveExpDay_(date,1);
+    const rows=mtsRoomsItems_(mtsRoomsApi_('get','records?from='+encodeURIComponent(from+' 00:00:00')+
+      '&to='+encodeURIComponent(to+' 23:59:59')+'&id='+rid+'&limit=10&offset=0'));
+    if(!rows.length)continue; // the attachment alone is not proof of a convertible online recording
+    if(rows.length!==1||String(rows[0]?.id||'')!==rid)throw Error('Точный поиск прикреплённой записи вернул неоднозначные ID.');
+    const record=rows[0],sid=mtsCommissionId_(record.eventSession?.id);
+    if(!sid||[true,1,'true','1'].includes(record.isDeleted))throw Error('Не подтверждена исходная запись или её сессия.');
+    if(file.eventSession?.id!=null&&String(file.eventSession.id)!==sid||path.sid&&path.sid!==sid)
+      throw Error('Прикреплённая запись относится к другой сессии.');
+    // Files can be attached from another event; verify the original URL
+    // independently, not merely the fact of attachment.
+    const source=pair?String(link).replace(/\/session\/\d+(?=\/?(?:[?#]|$))/i,''):link;
+    if(!mtsCommissionRecordLinkMatch_(source,record))
+      throw Error('Ссылка исходной онлайн-записи не совпадает с выбранным мероприятием.');
+    let session;
+    try{session=mtsRoomsApi_('get','eventsessions/'+sid);}
+    catch(e){
+      if(!mtsCommissionLookupMiss_(e))throw e;
+      // Historical sessions may not have a detail object. The exact /records
+      // response still confirms the online recording, session ID and owner.
+      session=record.eventSession;
+    }
+    if(String(session?.id||'')!==sid)throw Error('МТС вернул другой ID сессии.');
+    if(session.status!=null&&String(session.status).toUpperCase()!=='STOP')
+      throw Error('Сессия ещё не завершена.');
+    const ownerId=mtsArchiveExpOwner_(session);
+    if(record.eventSession?.createUser?.id!=null&&String(record.eventSession.createUser.id)!==ownerId)
+      throw Error('Владелец записи и сессии различаются.');
+    const owner=mtsArchiveOwner_(members,ownerId);
+    const eid=mtsCommissionId_(session.eventId||session.event?.id);
+    if(pair&&eid&&eid!==pair.eventId)throw Error('Сессия относится к другой серии.');
+    // Preserve the record ID and authoritative viewer URL from GET /records;
+    // duration and size can come from the attachment.
+    return mtsCommissionResolved_(eid||number,{rid,sid,record:{...file,...record},session,owner},session);
+  }
+  return null;
+}
 function mtsCommissionResolve_(link,members,opts){
   const pair=mtsBulkLinkIds_(link),number=pair?.eventId||mtsBulkLegacyEventId_(link);
   if(!mtsCommissionId_(number))throw Error('Не удалось определить ID мероприятия по ссылке.');
+  const attached=mtsCommissionAttachmentResolve_(link,members,number,pair);
+  if(attached)return attached;
   let event=null, direct=null, eid=number;
   // Legacy number is only a candidate, not an asserted session ID.
   // Never fall back on permission/authentication/rate-limit failures.
@@ -211,6 +295,7 @@ function mtsCommissionFill_(c,p){
     if(v==null||v==='')continue;
     if(h==='Аккаунт'||!c.get(h))c.set(h,typeof v==='string'?mtsArchiveText_(v):v);
   }
+  if(c.get('Статус поиска записи')==='Требует проверки')c.set('Комментарий','');
   c.set('Статус поиска записи','Найдена');
   if(!c.get('Статус конвертации')&&!c.get('ID конвертации'))c.set('Статус конвертации','Найдена, не конвертирована');
 }
