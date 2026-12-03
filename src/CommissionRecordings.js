@@ -230,6 +230,7 @@ function mtsCommissionPass_(book,sh,rows,action){
   return {stats,errors,retry};
 }
 function mtsCommissionMenu_(action,scope){
+  if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
   const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
   const plan=mtsCommissionPlan_(sh,scope);
   if(!plan.rows.length){ui.alert('Нет подходящих строк. '+plan.errors.join('\n'));return {found:0};}
@@ -241,6 +242,7 @@ function mtsCommissionMenu_(action,scope){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Выполняется другая операция; повторите команду.');
   try{
+    if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const s=mtsCommissionState_();
     if(action==='convert'&&s)throw Error('Комиссионная очередь уже работает. Сначала остановите новые запуски или дождитесь завершения.');
     result=mtsCommissionPass_(book,sh,plan.rows,action);
@@ -260,6 +262,7 @@ function mtsCommissionMenu_(action,scope){
 function mtsCommissionTick(){
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))return;
   try{
+    if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
     const s=mtsCommissionState_();if(!s)return;
     const book=SpreadsheetApp.openById(s.bookId),sh=book.getSheetByName(MTS_COMMISSION.sheet);
     if(!sh||String(sh.getSheetId())!==s.sheetId){mtsCommissionEnd_();throw Error('Лист комиссионных записей изменён.');}

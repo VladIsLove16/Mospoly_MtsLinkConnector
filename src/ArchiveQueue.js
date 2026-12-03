@@ -223,6 +223,7 @@ function mtsArchiveQueueTick(e){
       return s||{status:'idle'};
     }
     if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены; активные не отменены.');
+    if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
     const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
     const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
@@ -358,6 +359,7 @@ function mtsArchiveQueueStartScope_(scope,probe){
       throw Error('Откройте архив и выделите записи.');
     const ranges=scope==='selected'?mtsArchiveQueueRanges_(mtsBulkRows_(sh,'selected'),sh.getLastRow()):null;
     const pre=mtsArchiveExpLock_(()=>{
+      if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       mtsArchiveQueueAssertIdle_();
       if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
       const snapshot=mtsArchiveMetaSnapshot_(sh),rows=mtsArchiveQueueRows_(sh);

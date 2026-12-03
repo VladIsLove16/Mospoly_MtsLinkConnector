@@ -287,6 +287,7 @@ function mtsRecRetryCanceledSelected(){
  * Caller holds Script Lock, and must have verified the current canceled row.
  */
 function mtsRecRetrySubmit_(c,checked){
+      if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       // Persist an ambiguous-send marker BEFORE POST, same as the normal flow.
       c.set('Комментарий','Повтор canceled: предыдущая конвертация '+checked.oldId+
         '. Новый запрос готовится; при отсутствии ID проверьте МТС вручную.');

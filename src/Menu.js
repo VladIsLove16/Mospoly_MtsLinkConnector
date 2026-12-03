@@ -106,6 +106,9 @@ function onOpen(){
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
       .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
+      .addItem('Приоритет комиссионных — перестроить очередь', 'mtsLogged_mtsPriorityStart')
+      .addItem('Приоритет комиссионных — статус / продолжить', 'mtsLogged_mtsPriorityContinue')
+      .addItem('Приоритет комиссионных — восстановить без приоритета', 'mtsLogged_mtsPriorityRestore')
       .addSeparator()
       .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
       .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected')
@@ -651,3 +654,7 @@ function mtsLogged_mtsOrgCancelProcessing(){return mtsMenuAuditRun_('Конве�
 function mtsLogged_mtsCommissionFindSelected(){return mtsMenuAuditRun_('Поиск записей','Комиссионные: заполнить по ссылкам — выделенные',()=>mtsCommissionMenu_('find','selected'));}
 function mtsLogged_mtsCommissionFindAll(){return mtsMenuAuditRun_('Поиск записей','Комиссионные: заполнить по ссылкам — весь лист',()=>mtsCommissionMenu_('find','all'));}
 function mtsLogged_mtsCommissionStop(){return mtsMenuAuditRun_('Конвертация','Остановить очередь комиссионных записей',()=>mtsCommissionStop());}
+
+function mtsLogged_mtsPriorityStart(){return mtsMenuAuditRun_('Конвертация','Приоритет комиссионных — перестроить очередь',()=>mtsPriorityStart());}
+function mtsLogged_mtsPriorityContinue(){return mtsMenuAuditRun_('Конвертация','Приоритет комиссионных — статус / продолжить',()=>mtsPriorityContinue());}
+function mtsLogged_mtsPriorityRestore(){return mtsMenuAuditRun_('Конвертация','Приоритет комиссионных — восстановить без приоритета',()=>mtsPriorityRestore());}
