@@ -23,3 +23,10 @@ test('archive source metadata verifies ID, preserves known values, never sends m
  assert.equal(v['Размер исходной записи, байт'],1200);
  assert.ok(calls.every(x=>x[0]==='get'&&x[1]==='fileSystem/file/123'));
 });
+
+test('archive layout keeps conversion start visible before elapsed duration',()=>{
+ const ctx=vm.createContext({});vm.runInContext(src,ctx);
+ const visible=vm.runInContext('MTS_ARCHIVE_VISIBLE',ctx);
+ assert.equal(visible.indexOf('Конвертация: начало UTC'),visible.indexOf('Время конвертации')-1);
+ assert.ok(visible.includes('Конвертация: начало UTC'));
+});

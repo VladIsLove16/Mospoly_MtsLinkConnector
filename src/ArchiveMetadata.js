@@ -2,7 +2,7 @@
 const MTS_ARCHIVE_VISIBLE=Object.freeze([
   'Название записи','Дата записи','Длительность записи','Размер исходной записи, МБ',
   'Исходный владелец','Владелец по API','Тип встречи','ID мероприятия','ID сессии','ID записи',
-  'Статус конвертации','Прогресс конвертации, %','Время конвертации','Размер MP4, МБ',
+  'Статус конвертации','Прогресс конвертации, %','Конвертация: начало UTC','Время конвертации','Размер MP4, МБ',
   'МТС: просмотр записи','MP4 ссылка','Яндекс: статус','Яндекс: открыть файл',
   'МТС: диагностика','Комментарий'
 ]);
@@ -38,6 +38,8 @@ function mtsArchiveLayout_(sh){
   sh.setColumnWidth(2,165);
   sh.setColumnWidth(3,125);
   sh.setColumnWidth(4,160);
+  const startCol=c.indexOf('Конвертация: начало UTC')+1;
+  if(startCol>0)sh.setColumnWidth(startCol,190);
 }
 function mtsArchiveMetadataSummary_(sh){
   const cols=mtsRecColumns_(sh),n=sh.getLastRow()-1;
