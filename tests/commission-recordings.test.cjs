@@ -87,3 +87,44 @@ test('unconfirmed alias and HTTP 406 do not select a random session',()=>{
  };
  assert.throws(()=>f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]),/HTTP 406/);
 });
+
+test('empty archived series uses exact record URL, actual session ID and owner',()=>{
+ const f=fixture(),calls=[];
+ f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.mtsRoomsApi_=(method,path)=>{
+  calls.push(path);
+  if(path==='eventsessions/10'){const e=Error('Not Acceptable');e.httpCode=406;throw e;}
+  if(path==='organization/events/10')return {id:10,eventSessions:[],createUserId:5,startsAt:'2024-01-03'};
+  if(path.startsWith('records?'))return [
+    {id:31,link:'https://my.mts-link.ru/other/10/record-new/55',eventSession:{id:99},createAt:'2024-01-03'},
+    {id:30,link:'https://my.mts-link.ru/5/10/record-new/999/record-file/30',eventSession:{id:20},createAt:'2024-01-03'}
+  ];
+  if(path==='eventsessions/20')return {id:20,eventId:10,status:'STOP',createUserId:5,files:[{id:30,fileType:'record'}]};
+  throw Error(path);
+ };
+ const p=f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]);
+ assert.equal(p.sid,'20');assert.equal(p.rid,'30');assert.ok(calls.some(p=>p.includes('&userId=5')));
+ assert.ok(!calls.includes('eventsessions/999'));
+});
+test('HTTP 406 can recover through complete bounded archive inventory without guessing owner',()=>{
+ const f=fixture(),calls=[];
+ f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.mtsRoomsApi_=(method,path)=>{
+  calls.push(path);
+  if(path==='eventsessions/10'||path==='organization/events/10'){const e=Error('Not Acceptable');e.httpCode=406;throw e;}
+  if(path.startsWith('records?'))return path.includes('2024-01-01')?
+    [{id:30,link:'https://events.webinar.ru/5/10/record-new/999',eventSession:{id:20},createAt:'2024-01-03'}]:[];
+  if(path==='eventsessions/20')return {id:20,status:'STOP',createUserId:5};
+  throw Error(path);
+ };
+ const period=f.ctx.mtsCommissionPeriod_('https://cloud.mail.ru/public/example/2023-2024');
+ assert.equal(f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[],{period}).rid,'30');
+ assert.equal(calls.filter(p=>p.startsWith('records?')).length,2);
+ assert.ok(calls.filter(p=>p.startsWith('records?')).every(p=>!p.includes('userId')));
+});
+test('archive matching requires both alias and whole event number, and consistent record-file ID',()=>{
+ const f=fixture(),link='https://my.mts-link.ru/j/5/10';
+ for(const url of ['https://my.mts-link.ru/55/10/record-new/20','https://my.mts-link.ru/5/100/record-new/20','https://my.mts-link.ru/5/10/record-new/20/record-file/31'])
+   assert.equal(f.ctx.mtsCommissionRecordLinkMatch_(link,{id:30,link:url}),false);
+ assert.equal(f.ctx.mtsCommissionRecordLinkMatch_(link,{id:30,link:'https://my.mts-link.ru/5/10/record-new/20/record-file/30'}),true);
+});
