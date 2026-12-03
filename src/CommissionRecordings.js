@@ -16,38 +16,89 @@ function mtsCommissionSource_(c){
     throw Error('Нужна исходная ссылка МТС на мероприятие.');
   return link;
 }
-function mtsCommissionResolve_(link,members){
-  const pair=mtsBulkLinkIds_(link),eid=pair?.eventId||mtsBulkLegacyEventId_(link);
-  if(!mtsCommissionId_(eid))throw Error('Не удалось определить ID мероприятия по ссылке.');
-  const event=mtsRoomsApi_('get','organization/events/'+encodeURIComponent(eid));
-  if(String(event?.id||'')!==eid||!Array.isArray(event.eventSessions))
-    throw Error('МТС не подтвердил мероприятие и состав его сессий.');
-  const ids=event.eventSessions.map(x=>mtsCommissionId_(typeof x==='object'?x?.id:x));
-  if(ids.some(x=>!x)||new Set(ids).size!==ids.length)
-    throw Error('API вернул неоднозначные ID сессий.');
-  if(pair?!ids.includes(pair.sessionId):ids.length!==1)
-    throw Error('По ссылке не определена единственная сессия; нужна конкретная ссылка на сессию.');
-  const sid=pair?pair.sessionId:ids[0];
-  const session=mtsRoomsApi_('get','eventsessions/'+encodeURIComponent(sid));
-  if(String(session?.id||'')!==sid||String(session.status||'').toUpperCase()!=='STOP')
+/** The URL's final legacy number can denote an Event or EventSession.
+ * An alternate interpretation is allowed only with API identity evidence.
+ * Multiple sessions are acceptable when only one actual recording exists.
+ */
+function mtsCommissionLinkKey_(v){
+  const m=/^https:\/\/(?:my\.mts-link\.ru|events\.webinar\.ru)\/(?:j\/)?([^/?#]+)\/(\d+)(?:\/session\/(\d+))?\/?(?:[?#].*)?$/i.exec(String(v||'').trim());
+  return m?m[1].toLowerCase()+'/'+m[2]+(m[3]?'/session/'+m[3]:''):'';
+}
+function mtsCommissionLookupMiss_(e){
+  return [404,406].includes(Number(e?.httpCode));
+}
+function mtsCommissionSessionRecords_(session,event,members){
+  const sid=mtsCommissionId_(session?.id);
+  if(!sid||String(session.status||'').toUpperCase()!=='STOP')
     throw Error('МТС не подтвердил завершённую сессию.');
-  const explicitEvent=session.eventId||session.event?.id;
-  if(explicitEvent!=null&&String(explicitEvent)!==eid)throw Error('Сессия относится к другому мероприятию.');
   const ownerId=mtsArchiveExpOwner_(session);
-  if(mtsArchiveExpOwner_(event)!==ownerId)throw Error('Владелец серии и сессии различаются.');
+  if(event&&mtsArchiveExpOwner_(event)!==ownerId)throw Error('Владелец серии и сессии различаются.');
   const owner=mtsArchiveOwner_(members,ownerId);
-  // A bounded full owner/date inventory gives exact record/session identity.
-  // Session.files is an independent guard against choosing one of several files.
-  const start=mtsArchiveExpDay_(session.startsAt||event.startsAt,-1),
-    end=mtsArchiveExpDay_(session.endsAt||session.startsAt||event.endsAt||event.startsAt,1);
+  const start=mtsArchiveExpDay_(session.startsAt||event?.startsAt,-1),
+    end=mtsArchiveExpDay_(session.endsAt||session.startsAt||event?.endsAt||event?.startsAt,1);
   if(Date.parse(end)-Date.parse(start)>14*86400000)throw Error('Слишком широкий период сессии; требуется ручная сверка.');
   const records=mtsArchiveSearch_(owner,start,end).filter(r=>String(r.eventSession?.id||'')===sid);
   const files=(Array.isArray(session.files)?session.files:[]).filter(f=>
     String(f.fileType||'').toLowerCase()==='record'&&![true,1,'true','1'].includes(f.isDeleted));
-  if(records.length!==1||files.length>1)
-    throw Error(records.length>1||files.length>1?'Найдено несколько записей; выбор автоматически не выполняется.':'Онлайн-запись не найдена.');
+  if(records.length>1||files.length>1)
+    throw Error('Найдено несколько записей; выбор автоматически не выполняется.');
+  if(files.length===1&&(!records.length||String(files[0].id)!==String(records[0].id)))
+    throw Error('ID записи в сессии и списке записей различаются.');
+  if(!records.length)return null;
   const record=records[0],rid=mtsCommissionId_(record.id);
-  if(!rid||files.length===1&&String(files[0].id)!==rid)throw Error('ID записи в сессии и списке записей различаются.');
+  if(!rid)throw Error('Некорректный ID исходной записи.');
+  return {rid,sid,record,session,owner};
+}
+function mtsCommissionResolve_(link,members){
+  const pair=mtsBulkLinkIds_(link),number=pair?.eventId||mtsBulkLegacyEventId_(link);
+  if(!mtsCommissionId_(number))throw Error('Не удалось определить ID мероприятия по ссылке.');
+  let event=null, direct=null, eid=number;
+  // Legacy number is only a candidate, not an asserted session ID.
+  // Never fall back on permission/authentication/rate-limit failures.
+  if(!pair){
+    try{
+      const info=mtsRoomsApi_('get','eventsessions/'+encodeURIComponent(number));
+      if(String(info?.id||'')!==number)throw Error('API вернул другой ID сессии.');
+      const source=mtsCommissionLinkKey_(link),remote=mtsCommissionLinkKey_(info.link);
+      if(source&&remote&&(remote===source||remote===source+'/session/'+number))direct=info;
+    }catch(e){if(!mtsCommissionLookupMiss_(e))throw e;}
+  }
+  if(direct){
+    eid=mtsCommissionId_(direct.eventId||direct.event?.id)||number;
+  }else{
+    try{event=mtsRoomsApi_('get','organization/events/'+encodeURIComponent(number));}
+    catch(e){
+      if(!mtsCommissionLookupMiss_(e))throw e;
+      throw Error('Серия '+number+' не найдена (HTTP '+e.httpCode+'); точная ссылка на сессию также не подтверждена.');
+    }
+    if(String(event?.id||'')!==number||!Array.isArray(event.eventSessions))
+      throw Error('МТС не подтвердил мероприятие и состав его сессий.');
+  }
+  const ids=direct?[number]:event.eventSessions.map(x=>mtsCommissionId_(typeof x==='object'?x?.id:x));
+  if(ids.some(x=>!x)||new Set(ids).size!==ids.length)throw Error('API вернул неоднозначные ID сессий.');
+  if(pair&&!ids.includes(pair.sessionId))throw Error('Сессия не входит в серию.');
+  let candidates=pair?[pair.sessionId]:ids;
+  if(!candidates.length)throw Error('МТС не вернул сессии мероприятия.');
+  if(candidates.length>30)throw Error('В серии '+candidates.length+' сессий; требуется ссылка на конкретную сессию.');
+  const found=[];
+  for(const sid of candidates){
+    const session=direct||mtsRoomsApi_('get','eventsessions/'+encodeURIComponent(sid));
+    if(String(session?.id||'')!==sid)throw Error('API вернул другой ID сессии.');
+    const explicitEvent=session.eventId||session.event?.id;
+    if(event&&explicitEvent!=null&&String(explicitEvent)!==eid)throw Error('Сессия относится к другому мероприятию.');
+    const state=String(session.status||'').toUpperCase();
+    if(state!=='STOP'){
+      // An explicitly not-started session is not an eligible recording.
+      if(!pair&&!direct&&state==='ACTIVE'&&Date.parse(session.startsAt)>Date.now())continue;
+      throw Error('Сессия '+sid+' не подтверждена как завершённая: '+(state||'неизвестно'));
+    }
+    const candidate=mtsCommissionSessionRecords_(session,event,members);
+    if(candidate)found.push(candidate);
+    if(found.length>1)throw Error('В серии несколько сессий с записями: '+found.map(x=>x.sid).join(', ')+'. Нужна конкретная ссылка на сессию.');
+  }
+  if(found.length!==1)throw Error('Онлайн-запись не найдена среди '+candidates.length+' сессий.');
+  const {rid,sid,record,session,owner}=found[0];
+  event=event||session;
   const fields=mtsRecSourceFields_(record);
   // The documented file GET can supply duration and size omitted by /records.
   if(!fields['Длительность записи, с']||!fields['Размер исходной записи, байт']){
