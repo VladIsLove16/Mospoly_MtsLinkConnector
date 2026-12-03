@@ -96,7 +96,8 @@ test('reorders actual columns and preserves every cell, hyperlink, formula and n
   }
   f.visible.forEach((_,i)=>assert.equal(final[i].hidden,false));
   f.technical.forEach((_,i)=>assert.equal(final[i+f.visible.length].hidden,true));
-  assert.equal(final.at(-1).hidden,initial.find(x=>!x.heading).hidden,'user column visibility remains unchanged');
+  for(const heading of f.extra)
+    assert.equal(final.find(x=>x.heading===heading).hidden,initial.find(x=>x.heading===heading).hidden,'user column visibility remains unchanged');
 });
 test('setup is idempotent and only re-applies visibility, without moving data',()=>{
   const f=setup();
