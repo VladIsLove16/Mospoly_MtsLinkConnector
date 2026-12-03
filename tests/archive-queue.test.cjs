@@ -72,7 +72,7 @@ test('existing manually launched MP4 is checked but does not block another POST'
  assert.equal(f.run().status,'running');assert.deepEqual(f.calls,['check:900','plan:101','post:101']);
  assert.equal(f.rows[0].status,'waiting');assert.equal(f.rows[1].status,'waiting');
  f.setRemote([{...existing,state:'completed'}]);f.run();
- assert.deepEqual(f.calls,['check:900','plan:101','post:101','check:900','check:1001']);
+ assert.deepEqual(f.calls,['check:900','plan:101','post:101','check:1001','check:900']);
 });
 test('owner busy defers row, ambiguous POST stops and cancellation never calls POST',()=>{
  const f=fixture({busy:true});

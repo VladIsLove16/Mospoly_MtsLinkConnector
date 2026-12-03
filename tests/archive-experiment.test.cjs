@@ -102,3 +102,38 @@ test('explicit POST rejection distinguishes same record, other record, API throt
  assert.equal(ctx.mtsRecPostRejection_(ambiguous,'3').kind,'busy');
  assert.equal(ctx.mtsRecConflictIds_('{"recordFileId":3,"other":{"recordFileId":4}}').recordId,'');
 });
+
+test('archive submit handles real documented API rejection without marking unrelated ID or repeating POST',()=>{
+ const apiSource=fs.readFileSync(path.join(__dirname,'../src/MtsApi.js'),'utf8');
+ for(const [code,message,expected] of [
+   [409,'{"currentConversionID":"900","recordFileId":"8"}','Ожидает лимита МТС'],
+   [403,'Simultaneous conversions quantity exceeded','Ожидает лимита МТС'],
+   [429,'too many requests','Ожидает API МТС'],
+   [409,'{"currentConversionID":"900","recordFileId":"3"}','Конвертация уже выполняется'],
+   [403,'permission denied','Ошибка запуска — проверить вручную'],
+   [502,'bad gateway','Ошибка запуска — проверить вручную']
+ ]){
+   const values={'ID записи':'3','ID сессии':'2','ID конвертации':''};
+   const sel={rid:'3',sid:'2',c:{get:n=>values[n]||'',set:(n,v)=>{values[n]=v;}}};
+   let posts=0,flushes=0;
+   const ctx=vm.createContext({SpreadsheetApp:{flush:()=>{flushes++;}},mtsArchiveMetaError_:e=>e.message});
+   vm.runInContext(apiSource,ctx);vm.runInContext(src,ctx);
+   ctx.mtsArchiveExpWrite_=()=>{};
+   ctx.mtsRoomsApi_=(method,path,payload,options)=>{
+     assert.equal(method,'post');assert.equal(path,'records/3/conversions');
+     assert.equal(options.retry429,false);
+     assert.equal(values['Статус конвертации'],'Запрос отправлен — проверить');
+     posts++;throw Object.assign(Error(message),{httpCode:code});
+   };
+   if(expected==='Ошибка запуска — проверить вручную')
+     assert.throws(()=>ctx.mtsArchiveExpSubmit_(sel,{p:{}}));
+   else{
+     const r=ctx.mtsArchiveExpSubmit_(sel,{p:{}});
+     assert.equal(!!r.adopted,expected==='Конвертация уже выполняется');
+     assert.equal(!!r.deferred,expected!=='Конвертация уже выполняется');
+   }
+   assert.equal(values['Статус конвертации'],expected);
+   assert.equal(values['ID конвертации'],expected==='Конвертация уже выполняется'?'900':'');
+   assert.equal(posts,1);assert.ok(flushes>=1);
+ }
+});

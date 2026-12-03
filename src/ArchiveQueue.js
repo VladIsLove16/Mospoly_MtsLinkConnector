@@ -89,7 +89,8 @@ function mtsArchiveQueueReport_(s){
   if(!s)return 'Архивная очередь ещё не запущена.';
   return 'Состояние: '+({running:'Работает',completed:'Проход завершён',stopped:'Остановлена',error:'Требуется проверка'}[s.status]||s.status)+
     '\nНовых запусков: '+s.started+'\nЗавершённых при проверке: '+s.completed+
-    '\nПропущено: '+s.skipped+'\nСледующая строка: '+s.next+' из '+s.last+
+    '\nПропущено: '+s.skipped+
+    (s.activeCount!=null?'\nАктивных/неопределённых: '+s.activeCount:'')+'\nСледующая строка: '+s.next+' из '+s.last+
     (s.active?'\nПоследний запуск: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
     (s.lastError?'\nПоследняя проблема: '+s.lastError:'');
 }
@@ -199,6 +200,7 @@ function mtsArchiveQueueTick(e){
     // rotates after an explicit server refusal, so another owner can proceed.
     const current=mtsArchiveQueueRows_(sh).filter(row=>row.row<=s.last);
     const pending=current.filter(row=>mtsArchiveQueuePending_(row.status)&&!row.id);
+    s.activeCount=mtsArchiveQueueSummary_(current,s.last).active;
     if(!pending.length){
       if(mtsArchiveQueueActive_(current,history,s).some(row=>!mtsArchiveQueueTerminal_(row.status))){
         s.reason='Ожидается завершение активных конвертаций.';return mtsArchiveQueueSave_(s);
@@ -234,7 +236,7 @@ function mtsArchiveQueueTick(e){
         if(mtsArchiveQueueTerminal_(status)){
           mtsArchiveQueueForget_(sel,String(plan.existing.id));
           if(status==='completed')s.completed++;else s.skipped++;
-        }else mtsArchiveQueueRemember_(sel,String(plan.existing.id));
+        }else{mtsArchiveQueueRemember_(sel,String(plan.existing.id));s.activeCount++;}
         s.reason='Найдена существующая конвертация записи '+row.rid;
         mtsArchiveQueueSave_(s);continue;
       }
@@ -251,6 +253,7 @@ function mtsArchiveQueueTick(e){
       }
       mtsArchiveQueueRemember_(sel,result.id);
       if(!result.adopted)s.started++;
+      s.activeCount++;
       s.active={rid:row.rid,sid:row.sid,id:result.id};
       s.reason=(result.adopted?'Найдена конвертация записи ':'Запущена конвертация записи ')+row.rid;
       // One successful submission per tick is a request-rate bound,
@@ -290,7 +293,7 @@ function mtsArchiveQueueStart(){
       try{
         return mtsArchiveQueueSave_({version:1,id:Utilities.getUuid(),bookId:book.getId(),
           sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,
-          triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,reason:''});
+          triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,activeCount:pre.summary.active,reason:''});
       }catch(err){ScriptApp.deleteTrigger(t);throw err;}
     });
     const first=mtsArchiveQueueTick();
