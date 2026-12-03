@@ -24,7 +24,7 @@ const MTS_REC_LAYOUT=Object.freeze({
 });
 
 function mtsRecLayoutHeadings_(sh) {
-  return sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
+  return sh.getLastColumn()?sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0]:[];
 }
 
 /** Reject ambiguous headers BEFORE touching existing data. Unknown columns are preserved. */
@@ -49,6 +49,34 @@ function mtsRecLayoutForSheet_(sh){
   const hidden=MTS_REC_LAYOUT.hidden.map(storage);
   return {visible,hidden,extraVisible:commission?['МТС: просмотр записи','Статус поиска записи','Облако Mail: папка назначения']:[]};
 }
+/** Plan the schema migration without changing any cells. Existing unknown
+ * columns are never guessed to be recording IDs, links or storage fields. */
+function mtsRecLayoutPlan_(sh){
+  const headings=mtsRecLayoutHeadings_(sh);
+  mtsRecLayoutCheckHeadings_(headings);
+  const layout=mtsRecLayoutForSheet_(sh);
+  const wanted=layout.visible.concat(layout.hidden,layout.extraVisible);
+  const positions=new Map(headings.map((h,i)=>[mtsRoomsNormalize_(h),i+1]));
+  const missing=[],rename=[];
+  for(const name of wanted){
+    const col=positions.get(mtsRoomsNormalize_(name));
+    if(!col)missing.push(name);
+    else if(headings[col-1]!==name)rename.push({col,name});
+  }
+  return {sh,missing,rename};
+}
+
+/** Only header cells are written; never fill or clear existing data here. */
+function mtsRecLayoutApplyPlan_(plan){
+  const {sh,missing,rename}=plan;
+  for(const {col,name} of rename)sh.getRange(1,col).setValue(name);
+  if(!missing.length)return;
+  const start=sh.getLastColumn()+1;
+  const needed=start+missing.length-1-sh.getMaxColumns();
+  if(needed>0)sh.insertColumnsAfter(sh.getMaxColumns(),needed);
+  sh.getRange(1,start,1,missing.length).setValues([missing]).setFontWeight('bold');
+}
+
 function mtsRecLayoutArrange_(sh) {
   const headings=mtsRecLayoutHeadings_(sh);
   mtsRecLayoutCheckHeadings_(headings);
@@ -166,18 +194,27 @@ function mtsRecLayoutAllFromMenu(){
       const names=['МТС Записи','МТС Архив записей','Комиссионные записи'];
       const sheets=names.map(name=>book.getSheetByName(name));
       if(sheets.some(sh=>!sh))throw Error('Не найдены все три листа записей.');
-      // Validate all headers before moving any columns.
-      for(const sh of sheets){
-        const headings=mtsRecLayoutHeadings_(sh);
-        mtsRecLayoutCheckHeadings_(headings);
-        const layout=mtsRecLayoutForSheet_(sh);
-        const missing=layout.visible.concat(layout.hidden).filter(h=>!headings.includes(h));
-        if(missing.length)throw Error(sh.getName()+': отсутствуют столбцы '+missing.join(', '));
-      }
-      for(const sh of sheets){
-        if(sh.getName()==='МТС Архив записей')mtsArchiveLayout_(sh);
-        else{mtsRecLayoutArrange_(sh);mtsRecTimingMoscowBackfill_(sh);}
-        report.push(sh.getName());
+      // Check every sheet for ambiguous headings before any writes or moves.
+      const plans=sheets.map(sh=>{
+        try{return mtsRecLayoutPlan_(sh);}
+        catch(e){throw Error(sh.getName()+': '+e.message);}
+      });
+      for(const plan of plans){
+        const sh=plan.sh;
+        try{
+          mtsRecLayoutApplyPlan_(plan);
+          if(sh.getName()==='МТС Архив записей')mtsArchiveLayout_(sh);
+          else{
+            mtsRecLayoutArrange_(sh);
+            // Commission records can already have a manually entered time;
+            // this presentation command must not overwrite it with an empty UTC value.
+            if(sh.getName()!=='Комиссионные записи')mtsRecTimingMoscowBackfill_(sh);
+          }
+          report.push(sh.getName());
+        }catch(e){
+          throw Error(sh.getName()+': '+e.message+
+            (report.length?' (уже настроены: '+report.join(', ')+')':''));
+        }
       }
     }finally{lock.releaseLock();}
     ui.alert('Единый порядок применён: '+report.join(', '));
