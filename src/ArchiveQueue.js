@@ -3,7 +3,7 @@
  * All POSTs share the existing ScriptLock and write-ahead protection. */
 const MTS_ARCHIVE_QUEUE=Object.freeze({
   key:'MTS_ARCHIVE_QUEUE_V1',cancel:'MTS_ARCHIVE_QUEUE_CANCEL_V1',
-  handler:'mtsArchiveQueueTick',runMs:100000,maxCandidates:6,maxPolls:6
+  handler:'mtsArchiveQueueTick',runMs:220000,maxCandidates:25,maxPolls:6,maxActive:25
 });
 function mtsArchiveQueueProps_(){return PropertiesService.getScriptProperties();}
 /** Exact POST/adoption binding persists separately per job, not in the
@@ -85,6 +85,49 @@ function mtsArchiveQueueSummary_(rows,last){
   }
   return r;
 }
+/** Compress selected rows; state stays below the ScriptProperties 9 KB limit. */
+function mtsArchiveQueueRanges_(rows,last){
+  const ranges=[];
+  for(const row of [...new Set(rows)].sort((a,b)=>a-b)){
+    if(!Number.isInteger(row)||row<2||row>last)continue;
+    const end=ranges[ranges.length-1];
+    if(end&&end[1]===row-1)end[1]=row;else ranges.push([row,row]);
+  }
+  if(!ranges.length)throw Error('Выделите строки записей ниже заголовков.');
+  if(JSON.stringify(ranges).length>3000)throw Error('Слишком много несмежных диапазонов; выберите меньший блок.');
+  return ranges;
+}
+function mtsArchiveQueueInScope_(s,row){
+  return row.row<=s.last&&(!s.ranges||s.ranges.some(r=>row.row>=r[0]&&row.row<=r[1]));
+}
+/** Count distinct server-reported active IDs plus local active IDs not yet
+ * visible in the history. Unknown IDs consume a slot conservatively. */
+function mtsArchiveQueueCapacity_(rows,history){
+  const ids=new Set(),unknown=new Set();
+  for(const item of history.filter(mtsArchiveExpActive_)){
+    const id=mtsArchiveExpId_(item.id);
+    if(!id)throw Error('МТС вернул активную конвертацию без ID; проверка лимита невозможна.');
+    ids.add(id);
+  }
+  for(const row of rows){
+    if(mtsArchiveQueueTerminal_(row.status)||mtsArchiveQueuePending_(row.status)&&!row.id)continue;
+    if(row.id)ids.add(row.id);
+    else if(/запрос отправлен|ошибка запуска|waiting|processing|конвертация уже выполняется/i.test(row.status))unknown.add(row.rid);
+  }
+  return ids.size+unknown.size;
+}
+function mtsArchiveQueueProbeObserve_(s){
+  if(!s.probe)return;
+  const ids=new Set(s.probe.ids||[]);
+  const active=mtsArchiveExpRemote_().filter(x=>ids.has(String(x.id))&&mtsArchiveExpActive_(x));
+  const distinct=new Set(active.map(x=>String(x.id)));
+  s.probe.peak=Math.max(s.probe.peak||0,distinct.size);
+  s.probe.processingPeak=Math.max(s.probe.processingPeak||0,new Set(active.filter(x=>String(x.state).toLowerCase()==='processing').map(x=>String(x.id))).size);
+}
+function mtsArchiveQueueProbeFinish_(s,reason){
+  try{mtsArchiveQueueProbeObserve_(s);}catch(e){s.lastError='Не удалось подтвердить пик через МТС: '+mtsArchiveMetaError_(e);}
+  return mtsArchiveQueueFinish_(s,'completed',reason+' Уже принятые задания не отменены.');
+}
 function mtsArchiveQueueReport_(s){
   if(!s)return 'Архивная очередь ещё не запущена.';
   return 'Состояние: '+({running:'Работает',completed:'Проход завершён',stopped:'Остановлена',error:'Требуется проверка'}[s.status]||s.status)+
@@ -92,6 +135,10 @@ function mtsArchiveQueueReport_(s){
     '\nПропущено: '+s.skipped+
     (s.activeCount!=null?'\nАктивных/неопределённых: '+s.activeCount:'')+'\nСледующая строка: '+s.next+' из '+s.last+
     (s.active?'\nПоследний запуск: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
+    (s.probe?'\nТест лимита: принятых новых POST '+s.probe.ids.length+' из 25'+
+      '\nМаксимум подтверждённых одновременно активных заданий теста: '+s.probe.peak+
+      '\nИз них одновременно processing: '+s.probe.processingPeak+
+      (s.probe.owner?'\nID проверяемого аккаунта: '+s.probe.owner:''):'')+
     (s.lastError?'\nПоследняя проблема: '+s.lastError:'');
 }
 /** Identify all possible active archive conversions before any new POST.
@@ -179,7 +226,7 @@ function mtsArchiveQueueTick(e){
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)throw Error('Порядок исходных записей изменился. Запустите очередь заново.');
     if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
     const rows=mtsArchiveQueueRows_(sh),history=mtsArchiveExpRemote_();
-    const active=mtsArchiveQueueActive_(rows,history,s).filter(row=>row.row<=s.last);
+    const active=mtsArchiveQueueActive_(rows.filter(row=>mtsArchiveQueueInScope_(s,row)),history,s);
     // Migrate the old single-job state before it can be replaced by a new job.
     if(s.active){
       const row=active.find(x=>x.rid===s.active.rid);
@@ -198,9 +245,18 @@ function mtsArchiveQueueTick(e){
     }
     // Active jobs do not block dispatch of different records. The row cursor
     // rotates after an explicit server refusal, so another owner can proceed.
-    const current=mtsArchiveQueueRows_(sh).filter(row=>row.row<=s.last);
+    const allCurrent=mtsArchiveQueueRows_(sh);
+    const current=allCurrent.filter(row=>mtsArchiveQueueInScope_(s,row));
     const pending=current.filter(row=>mtsArchiveQueuePending_(row.status)&&!row.id);
     s.activeCount=mtsArchiveQueueSummary_(current,s.last).active;
+    let occupied=mtsArchiveQueueCapacity_(allCurrent,history);
+    if(s.probe)mtsArchiveQueueProbeObserve_(s);
+    if(s.probe&&(s.probe.ids.length>=MTS_ARCHIVE_QUEUE.maxActive||!pending.length))
+      return mtsArchiveQueueProbeFinish_(s,'Тест запуска завершён.');
+    if(occupied>=MTS_ARCHIVE_QUEUE.maxActive){
+      s.reason='Достигнут локальный предел: '+occupied+' активных/неопределённых заданий (максимум 25).';
+      return s.probe?mtsArchiveQueueProbeFinish_(s,s.reason):mtsArchiveQueueSave_(s);
+    }
     if(!pending.length){
       if(mtsArchiveQueueActive_(current,history,s).some(row=>!mtsArchiveQueueTerminal_(row.status))){
         s.reason='Ожидается завершение активных конвертаций.';return mtsArchiveQueueSave_(s);
@@ -211,7 +267,7 @@ function mtsArchiveQueueTick(e){
     const blockedOwners=new Set();
     let tried=0;
     for(const row of candidates){
-      if(tried>=MTS_ARCHIVE_QUEUE.maxCandidates||Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)break;
+      if(tried>=MTS_ARCHIVE_QUEUE.maxCandidates||occupied>=MTS_ARCHIVE_QUEUE.maxActive||Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)break;
       if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
       if(row.rid!==snapshot.ids[row.row-2]||row.sid!==snapshot.sessions[row.row-2])
         throw Error('Строка изменилась во время выполнения.');
@@ -236,29 +292,44 @@ function mtsArchiveQueueTick(e){
         if(mtsArchiveQueueTerminal_(status)){
           mtsArchiveQueueForget_(sel,String(plan.existing.id));
           if(status==='completed')s.completed++;else s.skipped++;
-        }else{mtsArchiveQueueRemember_(sel,String(plan.existing.id));s.activeCount++;}
+        }else{mtsArchiveQueueRemember_(sel,String(plan.existing.id));s.activeCount++;occupied++;}
         s.reason='Найдена существующая конвертация записи '+row.rid;
         mtsArchiveQueueSave_(s);continue;
       }
       const owner=plan.p?.owner?.id;
+      if(s.probe){
+        if(!owner)throw Error('Тест лимита требует подтверждённого ID владельца.');
+        if(s.probe.owner&&s.probe.owner!==String(owner))
+          return mtsArchiveQueueProbeFinish_(s,'Выбраны записи разных владельцев; тест одного аккаунта остановлен.');
+        s.probe.owner=String(owner);
+      }
       if(owner&&blockedOwners.has(owner)){mtsArchiveQueueSave_(s);continue;}
       if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
       const result=mtsArchiveExpSubmit_(sel,plan);
       SpreadsheetApp.flush();
       if(result.deferred){
         s.reason=result.reason;s.lastError=result.reason;mtsArchiveQueueSave_(s);
+        if(s.probe)return mtsArchiveQueueProbeFinish_(s,result.reason);
         if(result.kind==='rate'||result.kind==='organization')return s;
         if(owner)blockedOwners.add(owner);
         continue;
       }
       mtsArchiveQueueRemember_(sel,result.id);
-      if(!result.adopted)s.started++;
-      s.activeCount++;
+      if(!result.adopted){
+        s.started++;
+        if(s.probe)s.probe.ids.push(result.id);
+      }
+      s.activeCount++;occupied++;
       s.active={rid:row.rid,sid:row.sid,id:result.id};
       s.reason=(result.adopted?'Найдена конвертация записи ':'Запущена конвертация записи ')+row.rid;
-      // One successful submission per tick is a request-rate bound,
-      // not a simultaneous-conversion limit. Next minute dispatches again.
-      return mtsArchiveQueueSave_(s);
+      mtsArchiveQueueSave_(s);
+      if(s.probe&&s.probe.ids.length>=MTS_ARCHIVE_QUEUE.maxActive)
+        return mtsArchiveQueueProbeFinish_(s,'Приняты 25 новых заданий; больше не запускаем.');
+    
+    }
+    if(s.probe){
+      mtsArchiveQueueProbeObserve_(s);
+      if(occupied>=MTS_ARCHIVE_QUEUE.maxActive)return mtsArchiveQueueProbeFinish_(s,'Достигнут локальный предел 25 активных/неопределённых заданий.');
     }
     s.reason=s.reason||'Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
   }catch(err){
@@ -267,20 +338,30 @@ function mtsArchiveQueueTick(e){
     throw err;
   }finally{lock.releaseLock();}
 }
-function mtsArchiveQueueStart(){
+function mtsArchiveQueueStart(){return mtsArchiveQueueStartScope_('all',false);}
+function mtsArchiveQueueStartSelected(){return mtsArchiveQueueStartScope_('selected',false);}
+function mtsArchiveQueueProbeSelected(){return mtsArchiveQueueStartScope_('selected',true);}
+function mtsArchiveQueueStartScope_(scope,probe){
   return mtsArchiveExpMenu_(()=>{
     const {book,sh}=mtsArchiveExistingSheet_(),ui=SpreadsheetApp.getUi();
+    if(scope==='selected'&&SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())
+      throw Error('Откройте архив и выделите записи.');
+    const ranges=scope==='selected'?mtsArchiveQueueRanges_(mtsBulkRows_(sh,'selected'),sh.getLastRow()):null;
     const pre=mtsArchiveExpLock_(()=>{
       mtsArchiveQueueAssertIdle_();
       if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
-      const snapshot=mtsArchiveMetaSnapshot_(sh),summary=mtsArchiveQueueSummary_(mtsArchiveQueueRows_(sh),snapshot.last);
+      const snapshot=mtsArchiveMetaSnapshot_(sh),rows=mtsArchiveQueueRows_(sh);
+      const summary=mtsArchiveQueueSummary_(rows.filter(row=>mtsArchiveQueueInScope_({last:snapshot.last,ranges},row)),snapshot.last);
       return {snapshot,summary};
     });
     if(!pre.summary.pending&&!pre.summary.active){ui.alert('Нет новых или активных архивных конвертаций.');return {started:false};}
-    if(ui.alert('Поток архивной конвертации',
+    if(probe&&!pre.summary.pending){ui.alert('Для теста выберите ещё не конвертированные записи одного аккаунта.');return {started:false};}
+    if(ui.alert(probe?'Проверить лимит — до 25 новых MP4':'Поток архивной конвертации',
       'Новых записей: '+pre.summary.pending+'\nАктивных/неопределённых: '+pre.summary.active+
-      '\nКонвертации 720p, чат. Каждую минуту проверяем активные и пытаемся запустить новые; допустимый параллелизм определяет МТС. '+
-      'Владельцы, права и загрузки не меняются. Запустить весь архив?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+      '\n720p, чат; до 25 одновременно активных заданий по доступным данным МТС. '+
+      (probe?'Реальные конвертации, один владелец, остановка при первом отказе лимита. Это расходует квоту. ':
+        'Новые задания запускаются, не дожидаясь предыдущих. ')+
+      'Владельцы, права и загрузки не меняются. Запустить '+(scope==='selected'?'выделенные записи':'весь архив')+'?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const s=mtsArchiveExpLock_(()=>{
       mtsArchiveQueueAssertIdle_();
       if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
@@ -288,11 +369,13 @@ function mtsArchiveQueueStart(){
       if(snapshot.hash!==pre.snapshot.hash||snapshot.last!==pre.snapshot.last)
         throw Error('Список записей изменился после подтверждения.');
       mtsArchiveEnsureMoscow_(sh);
-      mtsRecTimingMoscowBackfill_(sh);
+      // Do not change values in unrelated rows when starting a selection.
+      if(scope==='all')mtsRecTimingMoscowBackfill_(sh);
       const t=ScriptApp.newTrigger(MTS_ARCHIVE_QUEUE.handler).timeBased().everyMinutes(1).create();
       try{
         return mtsArchiveQueueSave_({version:1,id:Utilities.getUuid(),bookId:book.getId(),
-          sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,
+          sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,ranges,
+          probe:probe?{owner:'',ids:[],peak:0,processingPeak:0}:null,
           triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,activeCount:pre.summary.active,reason:''});
       }catch(err){ScriptApp.deleteTrigger(t);throw err;}
     });
