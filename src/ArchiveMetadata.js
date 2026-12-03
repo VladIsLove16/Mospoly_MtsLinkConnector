@@ -99,6 +99,23 @@ function mtsArchiveMetaClean_(uid){
     if(t.getHandlerFunction()===MTS_ARCHIVE_META_JOB.handler&&String(t.getUniqueId())===String(uid))
       ScriptApp.deleteTrigger(t);
 }
+/** Invalid row identity is a warning, not a sheet-wide failure.
+ * Do not choose an arbitrary winner for a duplicate ID. */
+function mtsArchiveRowIdentityIssues_(ids){
+  const counts=new Map();
+  for(const id of ids)counts.set(id,(counts.get(id)||0)+1);
+  return ids.map(id=>!id?'Пустой ID записи':
+    !/^[1-9]\d*$/.test(id)?'Некорректный ID записи':
+    counts.get(id)>1?'Повторяющийся ID записи '+id:'');
+}
+function mtsArchiveRowWarnings_(rows){
+  const bad=rows.filter(row=>row.issue);
+  return {count:bad.length,examples:bad.slice(0,15).map(row=>'Строка '+row.row+': '+row.issue)};
+}
+function mtsArchiveWarningText_(warnings){
+  return warnings&&warnings.count?'\nПредупреждения: пропущено строк '+warnings.count+
+    '\n'+warnings.examples.join('\n')+(warnings.count>warnings.examples.length?'\n… остальные проблемные строки не обработаны.':''):'';
+}
 function mtsArchiveMetaSnapshot_(sh,last){
   const actual=sh.getLastRow();
   if(last!=null&&actual<last)throw Error('Исходные строки удалены. Запустите сверку заново.');
@@ -107,11 +124,13 @@ function mtsArchiveMetaSnapshot_(sh,last){
   if(!col||!sid)throw Error('Нет ID записи или сессии.');
   const ids=n>0?sh.getRange(2,col,n,1).getDisplayValues().map(r=>String(r[0]).trim()):[];
   const sessions=n>0?sh.getRange(2,sid,n,1).getDisplayValues().map(r=>String(r[0]).trim()):[];
-  if(ids.some(x=>!/^[1-9]\d*$/.test(x))||new Set(ids).size!==ids.length)
-    throw Error('На листе есть пустые, повторяющиеся или некорректные ID записей.');
+  // Hash all original positions, including bad rows: edits/reordering
+  // during a running job still invalidate the approved snapshot.
+  const allIds=actual>n+1?sh.getRange(2,col,actual-1,1).getDisplayValues().map(r=>String(r[0]).trim()):ids;
+  const issues=mtsArchiveRowIdentityIssues_(allIds).slice(0,ids.length);
   const hash=Utilities.base64EncodeWebSafe(Utilities.computeDigest(
     Utilities.DigestAlgorithm.SHA_256,JSON.stringify([ids,sessions])));
-  return {ids,sessions,hash,last:n+1};
+  return {ids,sessions,issues,hash,last:n+1};
 }
 function mtsArchiveMetaError_(e){
   return String(e&&e.message||e).replace(/https?:\/\/\S+/gi,'[URL]')
@@ -207,12 +226,16 @@ function mtsArchiveMetadataTick(e){
     const snapshot=mtsArchiveMetaSnapshot_(sh,mode==='duration'?s.last:undefined);
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)
       throw Error('Состав или порядок записей изменился. Запустите дозаполнение заново.');
+    s.warnings=mtsArchiveRowWarnings_(snapshot.issues.map((issue,i)=>({row:i+2,issue})));
     s.batches++;
     while(s.next<=s.last&&Date.now()-began<MTS_ARCHIVE_META_JOB.runMs){
       if(mtsArchiveMetaCancelled_(s))return mtsArchiveMetaFinish_(s,'stopped','Остановлено пользователем.');
       const c=mtsRecContext_(sh,s.next),i=s.next-2;
       if(c.get('ID записи')!==snapshot.ids[i]||c.get('ID сессии')!==snapshot.sessions[i])
         throw Error('Строка изменилась во время обработки. Запустите дозаполнение заново.');
+      if(snapshot.issues[i]){
+        s.rateRetries=0;s.next++;mtsArchiveMetaSave_(s);continue;
+      }
       if(mode==='duration'||!(Number(c.get('Длительность записи, с'))>0&&Number(c.get('Размер исходной записи, байт'))>0)){
         s.checked++;
         try{
@@ -255,6 +278,7 @@ function mtsArchiveMetaReport_(s,summary,mode='archive'){
     '\nПройдено строк: '+Math.max(0,s.next-2)+' из '+Math.max(0,s.last-1)+
     '\nЗапросов к записям: '+s.checked+'\n'+(mode==='duration'?'Исправлено строк: ':'Дозаполнено полей: ')+s.filled+
     '\nОшибок запросов: '+s.errors+'\nПакетов: '+s.batches+
+    mtsArchiveWarningText_(s.warnings)+
     (s.reason?'\n'+s.reason:'')+(s.lastError&&s.reason!==s.lastError?'\nПоследняя ошибка: '+s.lastError:'')+
     (s.status==='running'?'\nСледующий пакет запускается автоматически.':'')+'\n\n':'Нет запущенного дозаполнения.\n\n')+
     (summary?(mode==='duration'?'Строк в выборке: '+summary.total+'\nБез длительности в секундах: '+summary.missingDuration+'\nНесогласованных отображений: '+summary.mismatch:mtsArchiveMetadataText_(summary)):'');

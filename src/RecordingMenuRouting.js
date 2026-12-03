@@ -30,7 +30,8 @@ function mtsRecArchiveCheckScope_(sh,scope){
   const selected=new Set(mtsBulkRows_(sh,scope));
   return mtsArchiveExpLock_(()=>{
     mtsArchiveQueueAssertIdle_();
-    const rows=mtsArchiveQueueRows_(sh).filter(r=>selected.has(r.row));
+    const scoped=mtsArchiveQueueRows_(sh).filter(r=>selected.has(r.row));
+    const warnings=mtsArchiveRowWarnings_(scoped),rows=scoped.filter(r=>!r.issue);
     const history=mtsArchiveExpRemote_(true),began=Date.now();
     let checked=0;const errors=[];
     for(const row of rows){
@@ -52,8 +53,8 @@ function mtsRecArchiveCheckScope_(sh,scope){
     }
     ui.alert('Проверено конвертаций: '+checked+' из '+rows.length+
       (errors.length?'\n'+errors.slice(0,20).join('\n'):'')+
-      '\nНовые конвертации не запускались.');
-    return {checked,total:rows.length,errors:errors.length};
+      mtsArchiveWarningText_(warnings)+'\nНовые конвертации не запускались.');
+    return {checked,total:scoped.length,errors:errors.length,warnings};
   });
 }
 
@@ -63,14 +64,15 @@ function mtsRecArchiveStorageScope_(sh,scope,action){
   const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
   const selected=new Set(mtsBulkRows_(sh,scope));
   const folder=mtsArchiveYdCheck_().folder;
-  const snapshot=mtsArchiveQueueRows_(sh).filter(row=>selected.has(row.row));
+  const scoped=mtsArchiveQueueRows_(sh).filter(row=>selected.has(row.row));
+  const warnings=mtsArchiveRowWarnings_(scoped),snapshot=scoped.filter(row=>!row.issue);
   if(action==='upload'&&ui.alert('Архив — Яндекс Диск',
-    'Папка: '+folder+'\nВыбрано записей: '+snapshot.length+'\nДо 5 готовых MP4 за запуск. Файлы не публикуются.',
+    'Папка: '+folder+'\nВыбрано записей: '+snapshot.length+mtsArchiveWarningText_(warnings)+'\nДо 5 готовых MP4 за запуск. Файлы не публикуются.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
   return mtsArchiveExpLock_(()=>{
     if(mtsArchiveYdCheck_().folder!==folder)throw Error('Архивная папка изменилась после подтверждения.');
     const fresh=mtsArchiveQueueRows_(sh),byRow=new Map(fresh.map(row=>[row.row,row]));
-    if(snapshot.some(row=>{const f=byRow.get(row.row);return !f||f.rid!==row.rid||f.sid!==row.sid;}))
+    if(snapshot.some(row=>{const f=byRow.get(row.row);return !f||f.issue||f.rid!==row.rid||f.sid!==row.sid;}))
       throw Error('Выделенные записи изменились после подтверждения.');
     let processed=0,skipped=0,submitted=0;const issues=[],began=Date.now();
     for(const row of snapshot){
@@ -98,7 +100,7 @@ function mtsRecArchiveStorageScope_(sh,scope,action){
     }
     ui.alert('Архивная папка: '+folder+'\nОбработано: '+processed+'\nПропущено: '+skipped+
       '\nОшибок: '+issues.length+(issues.length?'\n'+issues.slice(0,15).join('\n'):'')+
-      '\nОстальные записи можно обработать следующим запуском.');
-    return {folder,processed,skipped,submitted,errors:issues.length};
+      mtsArchiveWarningText_(warnings)+'\nОстальные записи можно обработать следующим запуском.');
+    return {folder,processed,skipped,submitted,errors:issues.length,warnings};
   });
 }
