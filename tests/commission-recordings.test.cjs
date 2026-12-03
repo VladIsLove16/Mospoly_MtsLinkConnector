@@ -13,7 +13,11 @@ function fixture({sessions=[{id:20}],records=[{id:30,eventSession:{id:20},name:'
   mtsRecSourceFields_:()=>({'Длительность записи, с':3600,'Размер исходной записи, байт':1000,'МТС: просмотр записи':'https://my.mts-link.ru/5/10/record-new/20/record-file/30'}),
   mtsArchiveText_:v=>String(v),mtsArchiveExpActive_:x=>['waiting','processing'].includes(x.state)
  });
- vm.runInContext(source,ctx);return {ctx,calls};
+ vm.runInContext(source,ctx);
+ const direct=ctx.mtsCommissionAttachmentGet_;
+ ctx.mtsCommissionAttachmentGet_=()=>[];
+ return {ctx,calls,enableAttachments(){ctx.mtsCommissionAttachmentGet_=direct;}};
+
 }
 test('legacy meeting link resolves event, session, exact recording, owner and fields',()=>{
  const f=fixture(),p=f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]);
@@ -127,4 +131,62 @@ test('archive matching requires both alias and whole event number, and consisten
  for(const url of ['https://my.mts-link.ru/55/10/record-new/20','https://my.mts-link.ru/5/100/record-new/20','https://my.mts-link.ru/5/10/record-new/20/record-file/31'])
    assert.equal(f.ctx.mtsCommissionRecordLinkMatch_(link,{id:30,link:url}),false);
  assert.equal(f.ctx.mtsCommissionRecordLinkMatch_(link,{id:30,link:'https://my.mts-link.ru/5/10/record-new/20/record-file/30'}),true);
+});
+
+test('files-first uses nested file ID, exact ID lookup and never scans archive or series',()=>{
+ const f=fixture(),calls=[];f.enableAttachments();
+ f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.mtsRoomsApi_=(method,path)=>{
+  calls.push(path);
+  if(path==='events/10/files')return [
+    {id:700,file:{id:30,typeFile:'record',createAt:'2024-01-03',duration:3600,eventSession:{id:20}}},
+    {id:701,file:{id:80,typeFile:'video',format:'mp4'}},
+    {id:702,file:{id:81,typeFile:'ConvertedRecord'}},
+    {id:703,isDeleted:true,file:{id:90,typeFile:'record'}}
+  ];
+  if(path.startsWith('records?')){
+   assert.ok(path.includes('&id=30&'));assert.ok(!path.includes('&id=700&'));
+   return [{id:30,link:'https://my.mts-link.ru/5/10/record-new/999',eventSession:{id:20},createAt:'2024-01-03'}];
+  }
+  if(path==='eventsessions/20')return {id:20,eventId:10,status:'STOP',createUserId:5};
+  throw Error(path);
+ };
+ f.ctx.mtsArchiveSearch_=()=>{throw Error('unexpected archive scan');};
+ const p=f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]);
+ assert.equal(p.rid,'30');assert.equal(p.sid,'20');assert.equal(calls.length,3);assert.equal(calls[0],'events/10/files');
+});
+test('session attachments are tried if series has no source record; missing session detail uses exact record metadata',()=>{
+ const f=fixture(),calls=[];f.enableAttachments();f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.mtsArchiveExpOwner_=o=>String(o.createUserId||o.createUser?.id);
+ f.ctx.mtsRoomsApi_=(method,path)=>{
+  calls.push(path);
+  if(path==='events/10/files')return [];
+  if(path==='eventsessions/10/files')return [{id:77,file:{id:30,typeFile:'record',createAt:'2024-01-03'}}];
+  if(path.startsWith('records?'))return [{id:30,link:'https://my.mts-link.ru/5/10/record-new/999',eventSession:{id:10,createUser:{id:5}},createAt:'2024-01-03'}];
+  const e=Error('Not Acceptable');e.httpCode=406;throw e;
+ };
+ const p=f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]);
+ assert.equal(p.sid,'10');assert.equal(p.owner.id,'5');
+ assert.equal(calls[1],'eventsessions/10/files');
+ assert.ok(!calls.some(x=>x.startsWith('organization/events/')));
+});
+test('attachment from unrelated event and multiple original records fail closed',()=>{
+ const f=fixture();f.enableAttachments();f.ctx.mtsRoomsItems_=v=>v;
+ const file={id:30,typeFile:'record',createAt:'2024-01-03'};
+ f.ctx.mtsRoomsApi_=(method,path)=>path==='events/10/files'?[{id:70,file}]:
+   [{id:30,link:'https://my.mts-link.ru/5/99/record-new/999',eventSession:{id:20}}];
+ assert.throws(()=>f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]),/не совпадает/);
+ f.ctx.mtsRoomsApi_=()=>[{id:70,file},{id:71,file:{...file,id:31}}];
+ assert.throws(()=>f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]),/несколько онлайн-записей/);
+});
+test('404/406 empty attachments fall back, other HTTP errors never silently trigger archive',()=>{
+ const f=fixture();f.enableAttachments();
+ const api=f.ctx.mtsRoomsApi_;
+ f.ctx.mtsRoomsApi_=(method,path)=>{
+  if(path.endsWith('/files')){const e=Error('Not Acceptable');e.httpCode=406;throw e;}
+  return api(method,path);
+ };
+ assert.equal(f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]).rid,'30');
+ f.ctx.mtsRoomsApi_=()=>{const e=Error('Forbidden');e.httpCode=403;throw e;};
+ assert.throws(()=>f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]),/Forbidden/);
 });
