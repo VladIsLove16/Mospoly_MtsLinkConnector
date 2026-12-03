@@ -45,7 +45,7 @@ function mtsRecTimingText_(ms){
 }
 function mtsRecTimingMoscow_(value){
   const iso=mtsRecTimingIso_(value);
-  return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'):'';
+  return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','HH:mm:ss'):'';
 }
 /** Derive a visible date/time from the original UTC timestamp, never
  * reinterpret a date without its timezone or overwrite the UTC source. */
