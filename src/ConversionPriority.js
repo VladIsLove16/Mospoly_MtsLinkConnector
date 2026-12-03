@@ -272,7 +272,7 @@ function mtsPriorityPrepare_(book,sh,s,deadline){
     if(['prepared','accepted'].includes(item.phase))continue;
     if(Date.now()>deadline)return;
     const c=mtsPriorityCommissionContext_(sh,item);
-    const p=mtsCommissionResolve_(item.link,members);
+    const p=mtsCommissionResolve_(item.link,members,{period:mtsCommissionPeriod_(c.get('Облако Mail: папка назначения'))});
     if(s.commission.some(x=>x!==item&&x.rid===p.rid))throw Error('Две комиссионные ссылки ведут к одной записи.');
     mtsCommissionFill_(c,p);
     item.rid=p.rid;item.sid=p.sid;item.eid=p.eid;item.owner=p.owner.email;item.phase='prepared';item.note='';
