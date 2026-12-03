@@ -6,10 +6,10 @@
 const MTS_ORG_QUEUE=Object.freeze({
   sheet:'МТС Очередь конвертаций',marker:'МТС — очередь конвертаций (API)',
   key:'MTS_ORG_QUEUE_V1',handler:'mtsOrgQueueTick',days:89,
-  headers:['Дисциплина','Преподаватель','ID записи','Дата записи','Название записи',
-    'МТС: просмотр записи','Длительность записи','Статус конвертации',
-    'Прогресс конвертации, %','Конвертация: начало МСК','Время конвертации',
-    'Размер исходной записи, МБ','Размер MP4, МБ','Аккаунт','ID аккаунта',
+  headers:['Аккаунт','Дисциплина','Преподаватель','ID записи','Дата записи',
+    'МТС: просмотр записи','Статус конвертации','Прогресс конвертации, %',
+    'Длительность записи','Конвертация: начало МСК','Время конвертации',
+    'Размер исходной записи, МБ','Размер MP4, МБ','Название записи','ID аккаунта',
     'ID сессии','ID конвертации','Дата и время запроса, МСК','Комментарий']
 });
 function mtsOrgQueueText_(value){
@@ -52,7 +52,8 @@ function mtsOrgQueueModel_(items){
     const raw=item.progress,progress=Number(raw);
     const started=mtsRecTimingIso_(item.fileSystem?.createAt||item.createAt);
     const row={id,state:state||'unknown',rid:mtsOrgQueueId_(record.id),sid:mtsOrgQueueId_(session.id),
-      title:String(session.name||''),ownerId,owner,email,name,started,
+      title:String(record.name||session.name||''),ownerId,owner,email,name,started,
+      subject:String(session.name||''),teacher:String(session.description||''),
       progress:raw!=null&&raw!==''&&Number.isFinite(progress)&&progress>=0&&progress<=100?progress:''};
     byId.set(id,row);
     const key=ownerId||'unknown';
@@ -65,6 +66,115 @@ function mtsOrgQueueModel_(items){
   const processing=rows.filter(r=>r.state==='processing').length,waiting=rows.filter(r=>r.state==='waiting').length;
   return {rows,groups:[...groups.values()].sort((a,b)=>b.total-a.total||a.owner.localeCompare(b.owner)),
     total:rows.length,processing,waiting,other:rows.length-processing-waiting,duplicates};
+}
+/** The conversion list does not supply a viewer URL. Join only exact
+ * original-record + session identities. Never substitute the meeting URL.
+ * Read-only enrichment is deliberately bounded and cached, independent of
+ * fresh queue status. Missing metadata must not suppress a live job. */
+function mtsOrgQueueLocalIndex_(book,wanted){
+  const found=new Map();
+  for(const name of ['МТС Записи','МТС Архив записей','Комиссионные записи']){
+    const sh=book.getSheetByName(name);
+    if(!sh||sh.getLastRow()<2)continue;
+    const cols=mtsRecColumns_(sh);
+    if(!cols[mtsRoomsNormalize_('ID записи')]||!cols[mtsRoomsNormalize_('ID сессии')])continue;
+    const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues();
+    for(const row of rows){
+      const get=h=>String(row[(cols[mtsRoomsNormalize_(h)]||0)-1]||'').trim();
+      const id=mtsOrgQueueId_(get('ID записи')),sid=mtsOrgQueueId_(get('ID сессии')),key=id+':'+sid;
+      if(!id||!sid||!wanted.has(key))continue;
+      const link=mtsRecViewLink_(get('МТС: просмотр записи'));
+      // A modern saved link is usable only if the specific file ID is present.
+      const modern=/^https:\/\/my\.mts-link\.ru\//i.test(link);
+      const safeLink=link&&(!modern||new RegExp('/record-file/'+id+'/?(?:[?#].*)?$').test(link))?link:'';
+      const next={date:get('Дата записи'),title:get('Название записи'),subject:get('Дисциплина'),
+        teacher:get('Преподаватель'),duration:get('Длительность записи'),size:get('Размер исходной записи, МБ'),
+        link:safeLink,registry:name};
+      const prev=found.get(key);
+      if(!prev)found.set(key,next);
+      else for(const field of Object.keys(next)){
+        if(field==='registry'){if(!prev.registry.includes(name))prev.registry+=' / '+name;continue;}
+        if(prev[field]===null)continue;
+        if(!prev[field])prev[field]=next[field];
+        else if(next[field]&&next[field]!==prev[field])prev[field]=null;
+      }
+    }
+  }
+  return found;
+}
+function mtsOrgQueueEnrich_(book,m){
+  const keys=new Set(m.rows.filter(r=>r.rid&&r.sid).map(r=>r.rid+':'+r.sid));
+  const local=mtsOrgQueueLocalIndex_(book,keys),cache=CacheService.getScriptCache();
+  let requests=0;
+  const attempted=new Map();
+  for(const row of m.rows){
+    const key=row.rid+':'+row.sid;
+    const saved=local.get(key)||{};
+    row.subject=row.subject||saved.subject||'';row.teacher=row.teacher||saved.teacher||'';
+    row.date=saved.date||'';row.duration=saved.duration||'';row.size=saved.size||'';
+    row.link=saved.link||'';row.registry=saved.registry||'';
+    row.title=saved.title||row.title;
+    if(!row.rid||!row.sid){row.note='Нет подтверждённых ID исходной записи и сессии';continue;}
+    const cacheKey='MTS_ORG_SOURCE_V1:'+key;
+    let data=attempted.get(key);
+    if(!data){
+      try{const raw=cache.get(cacheKey);if(raw)data=JSON.parse(raw);}catch(_){}
+    }
+    if(!data&&(!row.link||!row.duration||!row.date||!row.teacher)&&requests<20){
+      requests++;
+      try{
+        const file=mtsRoomsApi_('get','fileSystem/file/'+encodeURIComponent(row.rid));
+        if(String(file?.id||'')!==row.rid||
+          (file.eventSession?.id!=null&&String(file.eventSession.id)!==row.sid))
+          throw Error('API не подтвердил принадлежность исходного файла');
+        const fields=mtsRecSourceFields_(file);
+        const date=String(file.createAt||file.createdAt||row.date||'');
+        let link=fields['МТС: просмотр записи']||'';
+        // Some file responses omit link. Use the existing exact ID+session
+        // records lookup when a confirmed source date is available.
+        if(!link&&!row.link&&date&&requests<20){
+          requests++;
+          link=mtsRecViewerFind_(row.rid,row.sid,date).url||'';
+        }
+        data={date,title:String(file.name||''),link,
+          subject:String(file.eventSession?.name||''),teacher:String(file.eventSession?.description||''),
+          duration:mtsRecDurationDisplay_(fields['Длительность записи, с']),
+          size:mtsRecMegabytes_(fields['Размер исходной записи, байт'])};
+        if(!link&&!row.link)data.note='МТС не вернул подтверждённую ссылку';
+      }catch(e){data={note:mtsArchiveMetaError_(e)};}
+      attempted.set(key,data);
+      try{cache.put(cacheKey,JSON.stringify(data),data.note?300:21600);}catch(_){}
+    }
+    if(data){
+      for(const field of ['date','title','link','duration','size','subject','teacher'])if(data[field]&&!row[field])row[field]=data[field];
+      row.note=data.note||'';
+    }else if(!row.link)row.note='Ссылка будет запрошена при следующем обновлении';
+    if(!row.teacher){
+      const sessionKey='MTS_ORG_SESSION_V1:'+row.sid;
+      let session;
+      try{const raw=cache.get(sessionKey);if(raw)session=JSON.parse(raw);}catch(_){}
+      if(!session&&requests<20){
+        requests++;
+        try{
+          const info=mtsRoomsApi_('get','eventsessions/'+encodeURIComponent(row.sid));
+          if(String(info?.id||'')!==row.sid)throw Error('API не подтвердил ID сессии');
+          session={subject:String(info.name||''),teacher:String(info.description||'')};
+          cache.put(sessionKey,JSON.stringify(session),21600);
+        }catch(e){row.note=[row.note,mtsArchiveMetaError_(e)].filter(Boolean).join(' — ');}
+      }
+      if(session){row.subject=session.subject||row.subject;row.teacher=session.teacher||row.teacher;}
+    }
+  }
+  // Reject ambiguous shared URLs across distinct source recordings.
+  const urls=new Map();
+  for(const row of m.rows)if(row.link){
+    if(!urls.has(row.link))urls.set(row.link,new Set());
+    urls.get(row.link).add(row.rid+':'+row.sid);
+  }
+  for(const row of m.rows)if(row.link&&urls.get(row.link).size>1){
+    row.link='';row.note='Одинаковая ссылка у разных записей — требуется сверка';
+  }
+  return m;
 }
 function mtsOrgQueueGrid_(m,at,peak,from){
   const h=MTS_ORG_QUEUE.headers,n=h.length,offset=n+1,width=n+7;
@@ -84,10 +194,12 @@ function mtsOrgQueueGrid_(m,at,peak,from){
   m.rows.forEach((r,i)=>{
     const row={
       'ID записи':r.rid,'Название записи':r.title,'Статус конвертации':r.state,
+      'Дата записи':r.date,'МТС: просмотр записи':r.link,'Длительность записи':r.duration,
+      'Размер исходной записи, МБ':r.size,'Дисциплина':r.subject,'Преподаватель':r.teacher,
       'Прогресс конвертации, %':r.progress,'Конвертация: начало МСК':r.started?mtsRecTimingMoscow_(r.started):'',
       'Аккаунт':r.owner,'ID аккаунта':r.ownerId,'ID сессии':r.sid,'ID конвертации':r.id,
       'Дата и время запроса, МСК':mtsOrgQueueDate_(r.started),
-      'Комментарий':!r.ownerId?'Пользователь не подтверждён API':''
+      'Комментарий':[r.registry,r.note,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')
     };
     h.forEach((v,j)=>put(6+i,j,typeof row[v]==='number'?row[v]:mtsOrgQueueText_(row[v])));
   });
@@ -116,11 +228,12 @@ function mtsOrgQueueWrite_(sh,grid){
   sh.getRange(2,1,1,2).setBackground('#d9ead3');
   sh.getRange(2,3,1,2).setBackground('#fff2cc');
   sh.getRange(6,1,1,nc).setBackground('#d9e5f1').setFontWeight('bold').setWrap(true);
-  [180,180,120,150,310,180,120,160,130,155,140,130,130,220,125,125,125,180,260].forEach((w,i)=>sh.setColumnWidth(i+1,w));
+  [235,300,260,125,150,220,145,145,130,155,140,130,130,300,125,125,125,180,310].forEach((w,i)=>sh.setColumnWidth(i+1,w));
   sh.setColumnWidth(MTS_ORG_QUEUE.headers.length+2,240);
   if(nr>6){
-    for(const c of [3,15,16,17])sh.getRange(7,c,nr-6,1).setNumberFormat('@');
-    sh.getRange(7,8,nr-6,1).setBackgrounds(out.slice(6).map(row=>[row[7]==='processing'?'#d9ead3':row[7]==='waiting'?'#fff2cc':'#ffffff']));
+    for(const c of [4,15,16,17])sh.getRange(7,c,nr-6,1).setNumberFormat('@');
+    sh.getRange(7,8,nr-6,1).setBackground('#ffffff').setNumberFormat('0.##"%"');
+    sh.getRange(7,7,nr-6,1).setBackgrounds(out.slice(6).map(row=>[row[6]==='processing'?'#d9ead3':row[6]==='waiting'?'#fff2cc':'#ffffff']));
   }
 }
 function mtsOrgQueueRefresh_(book,sh,s){
@@ -128,6 +241,7 @@ function mtsOrgQueueRefresh_(book,sh,s){
     const from=new Date(Date.now()-MTS_ORG_QUEUE.days*86400000).toISOString().slice(0,10);
     const m=mtsOrgQueueModel_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));
     const at=new Date().toISOString(),peak=Math.max(Number(s.peak)||0,m.processing);
+    try{mtsOrgQueueEnrich_(book,m);}catch(e){for(const row of m.rows)row.note='Данные записи: '+mtsArchiveMetaError_(e);}
     mtsOrgQueueWrite_(sh,mtsOrgQueueGrid_(m,at,peak,from));
     s.peak=peak;s.updatedAt=at;mtsOrgQueueSave_(s);
     return {processing:m.processing,waiting:m.waiting,total:m.total,other:m.other,peak,updatedAt:at};

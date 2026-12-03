@@ -17,8 +17,9 @@ test('queue counts real statuses, deduplicates conversion IDs and groups all API
  assert.equal(m.rows[0].state,'processing');assert.equal(m.rows[0].progress,30);
  const grid=ctx.mtsOrgQueueGrid_(m,'2026-12-03T10:00:00Z',4,'2026-09-05');
  assert.equal(grid[1][1],2);assert.equal(grid[1][3],1);assert.equal(grid[1][9],4);
- assert.equal(grid[6][4],"'=notAFormula");
- assert.equal(grid[6][13],'account42@example.test');
+ assert.equal(grid[6][1],"'=notAFormula");
+ assert.equal(grid[6][7],30);
+ assert.equal(grid[6][0],'account42@example.test');
  assert.equal(grid[6][16],'2');
  assert.throws(()=>ctx.mtsOrgQueueModel_([item(1,'waiting'),item(1,'processing')]),/изменился/);
  assert.throws(()=>ctx.mtsOrgQueueModel_([{state:'waiting'}]),/ID/);
@@ -30,4 +31,24 @@ test('failed remote read preserves prior snapshot and reports staleness',()=>{
  const sh={getLastRow:()=>10,getRange:(r,c)=>({getDisplayValue:()=> 'МТС — очередь конвертаций (API)',setValue:v=>writes.push([r,c,v])})};
  assert.throws(()=>ctx.mtsOrgQueueRefresh_({},sh,{peak:3}),/API unavailable/);
  assert.deepEqual(writes,[[4,2,'Не обновлено: API unavailable']]);
+});
+
+test('enriches exact source identity without changing live queue counts or issuing POST',()=>{
+ const ctx=fixture(),calls=[],cache=new Map();
+ ctx.CacheService={getScriptCache:()=>({get:k=>cache.get(k),put:(k,v)=>cache.set(k,v)})};
+ ctx.mtsRoomsApi_=(method,path)=>{calls.push([method,path]);return {id:1001,eventSession:{id:2001,name:'Subject',description:'Teacher'},name:'Original record',createdAt:'2025-10-25T10:00:00Z'};};
+ ctx.mtsRecSourceFields_=()=>({'Длительность записи, с':7200,'Размер исходной записи, байт':10000000,'МТС: просмотр записи':''});
+ ctx.mtsRecViewerFind_=(rid,sid,date)=>{assert.equal(rid,'1001');assert.equal(sid,'2001');return {url:'https://my.mts-link.ru/10/20/record-new/30/record-file/1001'};};
+ ctx.mtsRecDurationDisplay_=()=> '02:00:00';
+ ctx.mtsRecMegabytes_=()=>10;
+ ctx.mtsArchiveMetaError_=e=>e.message;
+ const book={getSheetByName:()=>null};
+ const m=ctx.mtsOrgQueueModel_([item(1,'waiting')]);
+ ctx.mtsOrgQueueEnrich_(book,m);
+ assert.equal(m.waiting,1);assert.equal(m.rows[0].duration,'02:00:00');
+ assert.equal(m.rows[0].teacher,'Teacher');
+ assert.equal(m.rows[0].link,'https://my.mts-link.ru/10/20/record-new/30/record-file/1001');
+ assert.deepEqual(calls,[['get','fileSystem/file/1001']]);
+ const next=ctx.mtsOrgQueueModel_([item(1,'processing')]);
+ ctx.mtsOrgQueueEnrich_(book,next);assert.equal(next.processing,1);assert.equal(calls.length,1);
 });
