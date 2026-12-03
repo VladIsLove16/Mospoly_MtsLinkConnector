@@ -97,6 +97,8 @@ function onOpen(){
       .addSeparator()
       .addItem('Очередь организации — открыть / обновить', 'mtsLogged_mtsOrgQueueOpen')
       .addItem('Остановить мониторинг очереди организации', 'mtsLogged_mtsOrgQueueStop')
+      .addItem('Отменить waiting — выделенные', 'mtsLogged_mtsOrgCancelWaiting')
+      .addItem('Прервать processing — выделенные', 'mtsLogged_mtsOrgCancelProcessing')
       .addSeparator()
       .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
@@ -639,3 +641,6 @@ function mtsLogged_mtsCommissionOpen(){
 
 function mtsLogged_mtsOrgQueueOpen(){return mtsMenuAuditRun_('Конвертация','Очередь организации — открыть / обновить',()=>mtsOrgQueueOpen(),true);}
 function mtsLogged_mtsOrgQueueStop(){return mtsMenuAuditRun_('Конвертация','Остановить мониторинг очереди организации',()=>mtsOrgQueueStop());}
+
+function mtsLogged_mtsOrgCancelWaiting(){return mtsMenuAuditRun_('Конвертация','Отменить waiting — выделенные',()=>mtsOrgCancelSelected_('waiting'));}
+function mtsLogged_mtsOrgCancelProcessing(){return mtsMenuAuditRun_('Конвертация','Прервать processing — выделенные',()=>mtsOrgCancelSelected_('processing'));}
