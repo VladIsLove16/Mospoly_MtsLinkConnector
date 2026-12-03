@@ -301,6 +301,7 @@ function mtsArchiveExpConvertPlan_(sel,remoteHistory){
   return {p,existing:null};
 }
 function mtsArchiveExpSubmit_(sel,plan){
+  if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
   mtsArchiveExpFresh_(sel);
   const c=sel.c;
   mtsArchiveExpWrite_(sel,plan.p);

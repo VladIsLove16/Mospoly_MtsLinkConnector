@@ -117,6 +117,7 @@ function mtsOrgCancelOne_(book,job,history){
   return {kind:'canceled'};
 }
 function mtsOrgCancelSelected_(wanted){
+  if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
   if(!['waiting','processing'].includes(wanted))throw Error('Недопустимый статус.');
   const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
   if(sh.getName()!==MTS_ORG_QUEUE.sheet||sh.getRange(1,1).getDisplayValue()!==MTS_ORG_QUEUE.marker)
@@ -135,6 +136,7 @@ function mtsOrgCancelSelected_(wanted){
   if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Повторите команду.');
   const skipped=plan.skipped.slice(),errors=[];let canceled=0;
   try{
+    if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const history=mtsArchiveExpRemote_(),began=Date.now();
     for(const job of plan.rows){
       if(Date.now()-began>180000){skipped.push('ID '+job.id+': предел времени выполнения');continue;}

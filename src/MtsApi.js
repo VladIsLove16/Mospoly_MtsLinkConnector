@@ -11,6 +11,9 @@ function mtsRoomsToken_(required = true) {
   return token || '';
 }
 function mtsRoomsApi_(method, path, payload, options = {}) {
+  // Final fail-closed barrier for any older/manual conversion entrypoint.
+  if(method==='post'&&/^(?:records\/\d+\/conversions|eventsessions\/\d+\/records\/conversions|convertedrecords\/\d+\/cancel)$/.test(path)&&
+    typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
   const opts = {
     method,
     headers: { 'x-auth-token': mtsRoomsToken_() },

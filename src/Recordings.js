@@ -76,6 +76,7 @@ function mtsRecDiscoverForMeeting() {
 /** Поставить одну выбранную онлайн-запись на конвертацию в MP4. */
 function mtsRecStartConversion() {
   try {
+    if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const c = mtsRecSelected_();
     const recordId = c.get('ID записи');
     if (!/^\d+$/.test(recordId)) throw new Error('Нет корректного ID записи.');
@@ -102,6 +103,7 @@ function mtsRecStartConversion() {
       SpreadsheetApp.getUi().ButtonSet.YES_NO
     );
     if (answer !== SpreadsheetApp.getUi().Button.YES) return;
+    if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     // Фиксируем факт отправки ДО запроса, чтобы при обрыве не запускать дубль.
     const requestedAt=new Date().toISOString();
     c.set('Статус конвертации', 'Запрос отправлен — проверить');

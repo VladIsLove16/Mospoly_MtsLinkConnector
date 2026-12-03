@@ -134,6 +134,7 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
   return result;
 }
 function mtsAutoConvert_(ctx){
+  if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {started:0,existing:0,priorityPaused:true};
   const sh=mtsRecSheet_();
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
   // Permanent-meeting accounts have the usual one-active-job limit.

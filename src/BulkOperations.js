@@ -597,6 +597,7 @@ function mtsBulkConvertSelected() { return mtsBulkConvert_('selected'); }
 function mtsBulkConvertAll() { return mtsBulkConvert_('all'); }
 function mtsBulkConvert_(scope) {
   try {
+    if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const selected=mtsBulkRecordingRows_(scope);
     const stats={'Новых запусков':0, 'Пропущено':0};
     const issues=[...selected.issues],skipped=[];
@@ -625,6 +626,7 @@ function mtsBulkConvert_(scope) {
       return {busy:true,started:0,selected:selected.rows.length};
     }
     try{
+      if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       const endless=mtsRoomsListAll_('eventsessions/endless');
       const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
         .map(x=>[String(x.id),String(x.createdByUser.id)]));
