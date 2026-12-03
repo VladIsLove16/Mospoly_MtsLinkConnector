@@ -49,3 +49,28 @@ test('priority barrier blocks other conversion paths until done',()=>{
  f.ctx.mtsPrioritySave_(s);assert.throws(()=>f.ctx.mtsPriorityGuard_(),/перестановка/);
  s.phase='done';f.ctx.mtsPrioritySave_(s);assert.doesNotThrow(()=>f.ctx.mtsPriorityGuard_());
 });
+
+test('orchestration waits for all commission jobs before restoring old queue',()=>{
+ const f=fixture(),ctx=f.ctx,events=[],s={run:'x',phase:'prepare',commissionId:'1',jobs:[],commission:[{rid:'300'}]};
+ const sh={getSheetId:()=>1},book={getSheetByName:()=>sh};
+ ctx.mtsPriorityReport_=()=>{};ctx.mtsPriorityClean_=()=>{};
+ ctx.mtsArchiveExpRemote_=()=>[];
+ ctx.mtsPriorityPrepare_=(_b,_sh,state)=>{events.push('prepare');state.phase='cancel';state.jobs=['1'];ctx.mtsPriorityPut_(state,{id:'1'},'planned','');};
+ ctx.mtsPriorityCancel_=(_b,state,j)=>{events.push('cancel');ctx.mtsPriorityPut_(state,j,'canceled','');};
+ ctx.mtsPrioritySubmitCommission_=()=>{events.push('commission deferred');};
+ ctx.mtsPriorityRestoreOne_=(_b,state,j)=>{events.push('restore');ctx.mtsPriorityPut_(state,j,'restored','');};
+ ctx.mtsPriorityFinish_=(_b,_sh,state)=>{events.push('done');state.phase='done';};
+ ctx.mtsPriorityRun_(book,s);
+ assert.deepEqual(events,['prepare','cancel','commission deferred']);assert.equal(s.phase,'commission');
+ ctx.mtsPrioritySubmitCommission_=(_b,_sh,state)=>{events.push('commission accepted');state.phase='restore';};
+ ctx.mtsPriorityRun_(book,s);
+ assert.deepEqual(events,['prepare','cancel','commission deferred','commission accepted','restore','done']);
+});
+test('failed commission preflight pauses before cancellation',()=>{
+ const f=fixture(),ctx=f.ctx,s={run:'x',phase:'prepare',commissionId:'1',jobs:[],commission:[]};
+ ctx.mtsPriorityPrepare_=()=>{throw Error('ambiguous link');};
+ ctx.mtsPriorityReport_=()=>{};ctx.mtsPriorityClean_=()=>{};
+ ctx.mtsPriorityCancel_=()=>{throw Error('must never reach cancel');};
+ ctx.mtsPriorityRun_({getSheetByName:()=>({getSheetId:()=>1})},s);
+ assert.equal(s.phase,'prepare');assert.equal(s.paused,true);assert.match(s.error,/ambiguous/);assert.equal(f.posts.length,0);
+});

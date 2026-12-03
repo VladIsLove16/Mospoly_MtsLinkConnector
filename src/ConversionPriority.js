@@ -39,17 +39,24 @@ function mtsPrioritySheet_(book,s,create){
     throw Error('Одноимённый лист содержит посторонние данные.');
   return sh;
 }
+function mtsPriorityPhaseText_(phase){
+  return ({prepare:'Проверка ссылок',prepared:'Данные подтверждены',cancel:'Снятие waiting',
+    commission:'Постановка комиссионных',restore:'Восстановление очереди',done:'Завершено',
+    planned:'Запланирована отмена',cancel_sent:'Отмена — сверка',canceled:'Отменено, ждёт восстановления',
+    restore_sent:'Повтор — сверка',new_id:'Новый ID — синхронизация',restored:'Восстановлено',
+    accepted:'Принято МТС',skipped:'Не перемещается'})[phase]||phase;
+}
 function mtsPriorityReport_(book,s){
   const sh=mtsPrioritySheet_(book,s,false),jobs=s.jobs.map(id=>mtsPriorityJob_(s,id)),w=12;
   const rows=[
     [MTS_PRIORITY.marker,s.run],
-    ['Этап',s.phase,'Причина',s.error||'','Обновлено МСК',mtsOrgQueueDate_(s.updatedAt)],
+    ['Этап',(s.paused?'Приостановлено: ':'')+mtsPriorityPhaseText_(s.phase),'Причина',s.error||'','Обновлено МСК',mtsOrgQueueDate_(s.updatedAt)],
     ['Комиссионные приняты',s.commission.filter(c=>c.phase==='accepted').length,'Всего',s.commission.length,'Не перемещаются',s.skipped||0],
     ['Отменено / ожидает восстановления',jobs.filter(j=>['canceled','restore_sent','new_id'].includes(j.phase)).length,'Восстановлено',jobs.filter(j=>j.phase==='restored').length,'Пропущено',jobs.filter(j=>j.phase==='skipped').length],
     ['Тип','Реестр / строка','ID записи','ID сессии','Старый ID','Новый ID','Аккаунт','Этап','Комментарий','Обновлено МСК','Ссылка на встречу','Порядок']
   ];
-  for(const c of s.commission)rows.push(['Комиссионная','Комиссионные записи / '+c.row,c.rid||'',c.sid||'','',c.id||'',c.owner||'',c.phase||'prepare',c.note||'','',c.link,'']);
-  for(const j of jobs)rows.push(['Отложенная',j.sheet||'',j.rid,j.sid,j.id,j.newId||'',j.owner||'',j.phase,j.note||'',mtsOrgQueueDate_(j.at),'',j.order]);
+  for(const c of s.commission)rows.push(['Комиссионная','Комиссионные записи / '+c.row,c.rid||'',c.sid||'','',c.id||'',c.owner||'',mtsPriorityPhaseText_(c.phase||'prepare'),c.note||'','',c.link,'']);
+  for(const j of jobs)rows.push(['Отложенная',j.sheet||'',j.rid,j.sid,j.id,j.newId||'',j.owner||'',mtsPriorityPhaseText_(j.phase),j.note||'',mtsOrgQueueDate_(j.at),'',j.order]);
   const n=Math.max(rows.length,sh.getLastRow());
   if(sh.getMaxRows()<n)sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
   if(sh.getMaxColumns()<w)sh.insertColumnsAfter(sh.getMaxColumns(),w-sh.getMaxColumns());
@@ -266,14 +273,24 @@ function mtsPrioritySubmitCommission_(book,sh,s,deadline){
       if(['organization','rate'].includes(r.reason))return;
     }else throw Error('Комиссионное задание '+item.rid+' не принято: '+(r.status||r.kind));
   }
-  if(s.commission.every(x=>x.phase==='accepted')){s.phase='restore';mtsPrioritySave_(s);}
+  if(s.commission.every(x=>x.phase==='accepted')){
+    for(const item of s.commission){
+      const c=mtsPriorityCommissionContext_(sh,item);
+      if(c.get('ID конвертации')!==item.id)throw Error('ID комиссионной конвертации изменился.');
+      const state=mtsOrgCancelRemoteState_(item.id);
+      if(!['waiting','processing','completed'].includes(state))
+        throw Error('Комиссионная конвертация '+item.id+' имеет статус '+state);
+      item.note=state;
+    }
+    s.phase='restore';mtsPrioritySave_(s);
+  }
 }
 function mtsPriorityFinish_(book,sh,s){
   // Continue polling accepted commission jobs after reordering. No new
   // commission submission if the operator chose the recovery-only path.
   const rows=s.commission.filter(x=>x.phase==='accepted').map(x=>({row:x.row,link:x.link}));
-  if(rows.length&&!mtsCommissionState_()){
-    mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows});
+  if(rows.length){
+    if(!mtsCommissionState_())mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows});
     if(!mtsCommissionTriggers_().length)ScriptApp.newTrigger(MTS_COMMISSION.handler).timeBased().everyMinutes(5).create();
   }
   s.phase='done';s.error='';mtsPrioritySave_(s);mtsPriorityClean_();
