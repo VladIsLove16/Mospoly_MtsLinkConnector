@@ -34,3 +34,26 @@ test('ambiguous history is blocked, canceled and completed are terminal',()=>{
  assert.equal(f.ctx.mtsCommissionTerminal_('canceled'),true);
  assert.equal(f.ctx.mtsCommissionTerminal_('waiting'),false);
 });
+
+test('submit uses exact recording ID, persists preflight marker and binding; explicit owner limit is deferred',()=>{
+ const f=fixture(),calls=[],cells={'Статус конвертации':'Найдена, не конвертирована'},props=new Map();
+ const c={get:k=>cells[k]||'',set:(k,v)=>{cells[k]=v;}};
+ const book={getId:()=> 'book',getSheetByName:()=>null},p={rid:'30',sid:'20',eid:'10'};
+ f.ctx.PropertiesService={getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v)})};
+ f.ctx.mtsCommissionCheck_=()=>({kind:'missing',exact:{rows:[]}});
+ f.ctx.mtsArchiveExpState_=()=>null;
+ f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.SpreadsheetApp={flush(){}};
+ f.ctx.mtsRecTimingStart_=()=>{};
+ f.ctx.mtsRoomsApi_=(method,path,payload,opts)=>{calls.push([method,path,opts?.retry429]);if(method==='get')return [];assert.equal(cells['Статус конвертации'],'Запрос отправлен — проверить');return {id:77};};
+ assert.equal(f.ctx.mtsCommissionSubmit_(book,c,p,[]).kind,'started');
+ assert.equal(cells['ID конвертации'],'77');assert.equal(cells['Статус конвертации'],'waiting');
+ assert.equal(f.ctx.mtsCommissionBinding_(book,'30'),'20:77');
+ assert.deepEqual(calls,[['get','eventsessions/20/converted-records',undefined],['post','records/30/conversions',false]]);
+ assert.throws(()=>f.ctx.mtsCommissionSubmit_(book,c,p,[]),/предыдущая/);
+ delete cells['ID конвертации'];cells['Статус конвертации']='Найдена, не конвертирована';props.clear();
+ f.ctx.mtsRecPostRejection_=()=>({kind:'busy'});f.ctx.mtsRecRejectionNote_=()=> 'Owner limit';
+ f.ctx.mtsRoomsApi_=(method)=>{if(method==='get')return [];throw Error('owner limit');};
+ assert.equal(f.ctx.mtsCommissionSubmit_(book,c,p,[]).kind,'deferred');
+ assert.equal(cells['Статус конвертации'],'Ожидает лимита МТС');
+});
