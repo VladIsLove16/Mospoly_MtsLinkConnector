@@ -1,0 +1,33 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../src/OrganizationConversionQueue.js'),'utf8');
+const item=(id,state,owner=42,progress=0)=>({id,state,progress,fileSystem:{createAt:'2026-12-03T10:00:00+03:00',user:{id:owner,email:'account'+owner+'@example.test'}},recordFile:{id:1000+id,eventSession:{id:2000+id,name:'=notAFormula'}}});
+function fixture(){
+ const ctx=vm.createContext({mtsRecTimingIso_:v=>v?new Date(v).toISOString():'',
+   mtsRecTimingMoscow_:()=> '10:00:00',Utilities:{formatDate:()=> '03.12.2026 10:00:00'}});
+ vm.runInContext(source,ctx);return ctx;
+}
+test('queue counts real statuses, deduplicates conversion IDs and groups all API users',()=>{
+ const ctx=fixture(),m=ctx.mtsOrgQueueModel_([item(1,'waiting'),item(2,'processing',42,30),item(3,'processing',43,80),item(4,'completed'),item(1,'waiting'),item(5,'other',null)]);
+ assert.equal(m.total,4);assert.equal(m.processing,2);assert.equal(m.waiting,1);assert.equal(m.other,1);
+ assert.equal(m.duplicates,1);assert.equal(m.groups[0].total,2);
+ assert.equal(m.groups[0].processing,1);assert.equal(m.groups[0].waiting,1);
+ assert.equal(m.rows[0].state,'processing');assert.equal(m.rows[0].progress,30);
+ const grid=ctx.mtsOrgQueueGrid_(m,'2026-12-03T10:00:00Z',4,'2026-09-05');
+ assert.equal(grid[1][1],2);assert.equal(grid[1][3],1);assert.equal(grid[1][9],4);
+ assert.equal(grid[6][4],"'=notAFormula");
+ assert.equal(grid[6][13],'account42@example.test');
+ assert.equal(grid[6][16],'2');
+ assert.throws(()=>ctx.mtsOrgQueueModel_([item(1,'waiting'),item(1,'processing')]),/изменился/);
+ assert.throws(()=>ctx.mtsOrgQueueModel_([{state:'waiting'}]),/ID/);
+});
+test('failed remote read preserves prior snapshot and reports staleness',()=>{
+ const ctx=fixture(),writes=[];
+ ctx.mtsRoomsListAll_=()=>{throw Error('API unavailable');};
+ ctx.mtsArchiveMetaError_=e=>e.message;
+ const sh={getLastRow:()=>10,getRange:(r,c)=>({getDisplayValue:()=> 'МТС — очередь конвертаций (API)',setValue:v=>writes.push([r,c,v])})};
+ assert.throws(()=>ctx.mtsOrgQueueRefresh_({},sh,{peak:3}),/API unavailable/);
+ assert.deepEqual(writes,[[4,2,'Не обновлено: API unavailable']]);
+});
