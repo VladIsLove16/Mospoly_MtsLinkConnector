@@ -139,3 +139,20 @@ test('command is available from recordings menu',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../src/Menu.js'),'utf8');
   assert.match(source,/Настроить лист «МТС Записи» \(порядок и видимость\)', 'mtsLogged_mtsRecLayoutSetupFromMenu'/);
 });
+
+test('all registers share requested process order; commission source is not mislabelled as online recording',()=>{
+ const f=setup(),normal=f.ctx.mtsRecLayoutForSheet_(f.sh);
+ const expected=['МТС: просмотр записи','Длительность записи','Статус конвертации','Прогресс конвертации, %','Конвертация: начало МСК','Время конвертации','Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: открыть файл','Яндекс: статус'];
+ assert.deepEqual(Array.from(normal.visible.slice(5,15)),expected);
+ const commission={getName:()=> 'Комиссионные записи'};
+ const c=f.ctx.mtsRecLayoutForSheet_(commission);
+ assert.deepEqual(Array.from(c.visible.slice(5,15)),expected.map(h=>h==='МТС: просмотр записи'?'МТС: исходная ссылка':h.replace(/^Яндекс:/,'Облако Mail:')));
+ assert.ok(c.extraVisible.includes('МТС: просмотр записи'));
+ const names=Array.from(c.visible).concat(Array.from(c.hidden),Array.from(c.extraVisible));
+ const sh=new Sheet(names.slice().reverse().map(heading=>({heading,recordA:'value:'+heading})));
+ sh.getName=()=> 'Комиссионные записи';
+ f.ctx.mtsRecLayoutArrange_(sh);
+ assert.deepEqual(sh.columns.slice(0,c.visible.length).map(x=>x.heading),Array.from(c.visible));
+ assert.equal(sh.columns.find(x=>x.heading==='МТС: исходная ссылка').recordA,'value:МТС: исходная ссылка');
+ assert.equal(sh.columns.find(x=>x.heading==='МТС: просмотр записи').hidden,false);
+});

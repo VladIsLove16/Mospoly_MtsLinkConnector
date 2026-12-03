@@ -6,19 +6,19 @@
 const MTS_REC_LAYOUT=Object.freeze({
   visible: [
     'Дисциплина','Преподаватель','ID записи','Дата записи','Название записи',
-    'МТС: просмотр записи','Длительность записи','Размер исходной записи, МБ',
-    'Статус конвертации','Прогресс конвертации, %','Конвертация: начало МСК',
-    'Время конвертации','Размер MP4, МБ','Яндекс: статус','Яндекс: открыть файл',
+    'МТС: просмотр записи','Длительность записи','Статус конвертации',
+    'Прогресс конвертации, %','Конвертация: начало МСК','Время конвертации',
+    'Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: открыть файл','Яндекс: статус',
     'Яндекс: размер, МБ','Яндекс: ошибка','Аккаунт','ID сессии','ID конвертации',
-    'МТС: действие','МТС: диагностика'
+    'МТС: действие','МТС: диагностика','MP4 ссылка','Комментарий'
   ],
   hidden: [
-    'MP4 ссылка','Размер MP4, байт',
+    'Размер MP4, байт',
     'Длительность записи, с','Конвертация: начало UTC',
     'Конвертация: завершение UTC','Конвертация: источник времени',
     'Размер исходной записи, байт','Яндекс: размер, байт',
     'Яндекс: путь','Яндекс: операция','Яндекс: ссылка',
-    'Google Drive','Комментарий','МТС: проверено',
+    'Google Drive','МТС: проверено',
     'МТС: удаление','МТС: удалена, дата'
   ]
 });
@@ -39,10 +39,21 @@ function mtsRecLayoutCheckHeadings_(headings) {
   }
 }
 
+/** The same process block is used for all three registers. Commission
+ * links have not yet been resolved: never relabel an event URL as a recording URL. */
+function mtsRecLayoutForSheet_(sh){
+  const name=typeof sh.getName==='function'?sh.getName():'';
+  const commission=name==='Комиссионные записи';
+  const storage=h=>commission?h.replace(/^Яндекс:/,'Облако Mail:'):h;
+  const visible=MTS_REC_LAYOUT.visible.map(h=>commission&&h==='МТС: просмотр записи'?'МТС: исходная ссылка':storage(h));
+  const hidden=MTS_REC_LAYOUT.hidden.map(storage);
+  return {visible,hidden,extraVisible:commission?['МТС: просмотр записи','Статус поиска записи','Облако Mail: папка назначения']:[]};
+}
 function mtsRecLayoutArrange_(sh) {
   const headings=mtsRecLayoutHeadings_(sh);
   mtsRecLayoutCheckHeadings_(headings);
-  const wanted=MTS_REC_LAYOUT.visible.concat(MTS_REC_LAYOUT.hidden);
+  const layout=mtsRecLayoutForSheet_(sh);
+  const wanted=layout.visible.concat(layout.hidden);
   const wantedKeys=wanted.map(mtsRoomsNormalize_);
   const known=new Set(wantedKeys);
   if(known.size!==wantedKeys.length)
@@ -79,11 +90,11 @@ function mtsRecLayoutArrange_(sh) {
   }
   // Reapply visibility by HEADER, never by original numeric positions.
   const map=mtsRecColumns_(sh);
-  for(const name of MTS_REC_LAYOUT.visible){
+  for(const name of layout.visible.concat(layout.extraVisible).filter(h=>map[mtsRoomsNormalize_(h)])){
     const index=map[mtsRoomsNormalize_(name)];
     if(typeof sh.showColumns==='function')sh.showColumns(index);
   }
-  for(const name of MTS_REC_LAYOUT.hidden){
+  for(const name of layout.hidden){
     const index=map[mtsRoomsNormalize_(name)];
     if(typeof sh.hideColumns==='function')sh.hideColumns(index);
   }
@@ -94,17 +105,17 @@ function mtsRecLayoutArrange_(sh) {
   // with two displayed decimals. Stored bytes and underlying MB numbers
   // remain untouched for exact upload checks and future calculations.
   if(typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1){
-    for(const heading of ['Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: размер, МБ']){
+    for(const heading of ['Размер исходной записи, МБ','Размер MP4, МБ','Яндекс: размер, МБ','Облако Mail: размер, МБ'].filter(h=>map[mtsRoomsNormalize_(h)])){
       sh.getRange(2,map[mtsRoomsNormalize_(heading)],sh.getMaxRows()-1,1)
         .setNumberFormat('0.00');
     }
   }
   // Only visible presentation columns: never change numeric precision/values.
   if(typeof sh.setColumnWidth==='function'){
-    const widths=[250,240,125,175,300,190,140,150,165,170,190,150,135,160,190,145,260,195,125,125,180,370];
+    const widths=[250,240,125,175,300,190,140,165,170,150,150,150,135,190,160,145,260,195,125,125,180,370,240,300];
     widths.forEach((width,i)=>sh.setColumnWidth(i+1,width));
   }
-  return {moved,visible:MTS_REC_LAYOUT.visible.length,hidden:MTS_REC_LAYOUT.hidden.length,
+  return {moved,visible:layout.visible.length,hidden:layout.hidden.length,
     extra:target.length-wanted.length};
 }
 
@@ -138,4 +149,38 @@ function mtsRecLayoutSetupFromMenu() {
       'Дополнительных пользовательских: '+result.extra+'\n'+
       'Повторный запуск безопасен: данные не удаляются.');
   }catch(e){mtsRoomsError_(e);}
+}
+
+/** Operator command; all moves share the automation's ScriptLock. */
+function mtsRecLayoutAllFromMenu(){
+  try{
+    const ui=SpreadsheetApp.getUi();
+    if(ui.alert('Единый порядок столбцов',
+      'Настроить три листа записей? Существующие данные и ссылки сохраняются. Комиссионные ссылки и Облако Mail остаются отдельными полями.',
+      ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+    const lock=LockService.getScriptLock();
+    if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
+    const report=[];
+    try{
+      const book=SpreadsheetApp.getActiveSpreadsheet();
+      const names=['МТС Записи','МТС Архив записей','Комиссионные записи'];
+      const sheets=names.map(name=>book.getSheetByName(name));
+      if(sheets.some(sh=>!sh))throw Error('Не найдены все три листа записей.');
+      // Validate all headers before moving any columns.
+      for(const sh of sheets){
+        const headings=mtsRecLayoutHeadings_(sh);
+        mtsRecLayoutCheckHeadings_(headings);
+        const layout=mtsRecLayoutForSheet_(sh);
+        const missing=layout.visible.concat(layout.hidden).filter(h=>!headings.includes(h));
+        if(missing.length)throw Error(sh.getName()+': отсутствуют столбцы '+missing.join(', '));
+      }
+      for(const sh of sheets){
+        if(sh.getName()==='МТС Архив записей')mtsArchiveLayout_(sh);
+        else{mtsRecLayoutArrange_(sh);mtsRecTimingMoscowBackfill_(sh);}
+        report.push(sh.getName());
+      }
+    }finally{lock.releaseLock();}
+    ui.alert('Единый порядок применён: '+report.join(', '));
+    return {sheets:report};
+  }catch(e){mtsRoomsError_(e);throw e;}
 }

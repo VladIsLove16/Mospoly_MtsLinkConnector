@@ -158,6 +158,7 @@ function onOpen(){
     .addItem('Время поиска новых записей', 'mtsLogged_mtsRecordingDiscoveryTimesFromMenu')
     .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu')
     .addSubMenu(ui.createMenu('Листы и отображение')
+      .addItem('Настроить вид трёх листов записей', 'mtsLogged_mtsRecLayoutAllFromMenu')
       .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
       .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets'))
     .addSubMenu(ui.createMenu('Аккаунты и комнаты')
@@ -622,3 +623,5 @@ function mtsLogged_mtsRecDurationRepairStopFromMenu(){return mtsMenuAuditRun_('�
 function mtsLogged_mtsArchiveQueueStart(){return mtsMenuAuditRun_('Архивная конвертация','Конвертировать архив — автоматически',()=>mtsArchiveQueueStart());}
 function mtsLogged_mtsArchiveQueueStatus(){return mtsMenuAuditRun_('Архивная конвертация','Статус очереди архива',()=>mtsArchiveQueueStatus(),true);}
 function mtsLogged_mtsArchiveQueueStop(){return mtsMenuAuditRun_('Архивная конвертация','Остановить очередь архива',()=>mtsArchiveQueueStop());}
+
+function mtsLogged_mtsRecLayoutAllFromMenu(){return mtsMenuAuditRun_('Настройки','Настроить вид трёх листов записей',()=>mtsRecLayoutAllFromMenu());}

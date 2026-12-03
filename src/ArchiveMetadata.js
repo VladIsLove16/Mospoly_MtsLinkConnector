@@ -1,7 +1,7 @@
 /** Archive layout and bounded metadata recovery for archive and main journal. */
 /** Archive-specific fields follow the common recording schema. */
 function mtsArchiveVisible_(){
-  return MTS_REC_LAYOUT.visible.concat(['Исходный владелец','Владелец по API','Тип встречи','ID мероприятия','MP4 ссылка','Комментарий']);
+  return MTS_REC_LAYOUT.visible.concat(['Исходный владелец','Владелец по API','Тип встречи','ID мероприятия']);
 }
 function mtsArchiveTotalDuration_(seconds){
   const n=Math.floor(Math.max(0,Number(seconds)||0)/60);
