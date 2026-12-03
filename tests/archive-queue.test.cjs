@@ -1,0 +1,91 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../src/ArchiveQueue.js'),'utf8');
+function fixture({initial=['Не проверена','Не проверена'],history=[],busy=false,submitFails=false,skipFirst=false}={}){
+ const rows=initial.map((status,i)=>({row:i+2,rid:String(100+i),sid:String(500+i),id:status==='waiting'?String(900+i):'',status}));
+ let remote=history,seq=0,held=false,blocked=busy,fail=submitFails,changedHash=false;
+ const props=new Map(),triggers=[],calls=[],comments=[];
+ const sh={getSheetId:()=>7};
+ const book={getId:()=> 'book'};
+ const state=()=>({version:1,id:'job',bookId:'book',sheetId:'7',hash:'snapshot',last:rows.length+1,next:2,
+   status:'running',triggerUid:'trigger',started:0,completed:0,skipped:0,active:null,reason:''});
+ const ctx=vm.createContext({
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)||null,setProperty:(k,v)=>props.set(k,v)})},
+   LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})},
+   ScriptApp:{getProjectTriggers:()=>triggers.slice(),deleteTrigger:t=>{triggers.splice(triggers.indexOf(t),1);}},
+   SpreadsheetApp:{openById:id=>{assert.equal(id,'book');return book;},flush:()=>{}},
+   mtsArchiveSheet_:()=>sh,
+   mtsArchiveMetaSnapshot_:(sh,last)=>({hash:changedHash?'changed':'snapshot',last,ids:rows.map(r=>r.rid),sessions:rows.map(r=>r.sid)}),
+   mtsArchiveExpState_:()=>null,
+   mtsArchiveExpRemote_:()=>remote.slice(),
+   mtsArchiveExpId_:v=>/^[1-9]\d*$/.test(String(v||''))?String(v):'',
+   mtsArchiveExpActive_:x=>!['completed','failed','error','canceled','cancelled'].includes(x.state),
+   mtsArchiveExpExact_:(items,sel)=>items.filter(x=>String(x.recordFile.id)===sel.rid&&String(x.recordFile.eventSession.id)===sel.sid),
+   mtsArchiveExpFresh_:sel=>{assert.equal(sel.rid,sel.c.get('ID записи'));assert.equal(sel.sid,sel.c.get('ID сессии'));},
+   mtsRecContext_:(sh,n)=>{
+     const r=rows[n-2];
+     return {get:name=>({'ID записи':r.rid,'ID сессии':r.sid,'ID конвертации':r.id,'Статус конвертации':r.status})[name]||'',
+       set:(name,value)=>{if(name==='ID конвертации')r.id=String(value);if(name==='Статус конвертации')r.status=value;if(name==='Комментарий')comments.push(value);}};
+   },
+   mtsArchiveExpConvertPlan_:sel=>{assert.ok(held);calls.push('plan:'+sel.rid);
+     if(blocked){const e=Error('busy');e.mtsArchiveBusy=true;throw e;}
+     if(skipFirst&&sel.rid==='100')throw Error('invalid metadata');
+     return {p:{},existing:null};},
+   mtsArchiveExpSubmit_:(sel,plan)=>{assert.ok(held);calls.push('post:'+sel.rid);
+     sel.c.set('Статус конвертации','Запрос отправлен — проверить');
+     if(fail)throw Error('ambiguous POST');
+     const id=String(++seq+1000);sel.c.set('ID конвертации',id);sel.c.set('Статус конвертации','waiting');
+     return {id,status:'waiting'};},
+   mtsRecRefresh_:(c,map)=>{assert.ok(held);const id=c.get('ID конвертации');calls.push('check:'+id);
+     const match=map&&map.get(id);const status=match?match.state:'completed';c.set('Статус конвертации',status);return status;},
+   mtsArchiveExpAdopt_:(sel,x)=>{sel.c.set('ID конвертации',String(x.id));sel.c.set('Статус конвертации',x.state);return x.state;},
+   mtsArchiveMetaError_:e=>String(e.message||e),Logger:{log:()=>{}}
+ });
+ vm.runInContext(source,ctx);
+ ctx.mtsArchiveQueueRows_=()=>rows.map(r=>({...r}));
+ ctx.mtsArchiveQueueSave_(state());
+ triggers.push({getHandlerFunction:()=> 'mtsArchiveQueueTick',getUniqueId:()=> 'trigger'});
+ return {ctx,rows,calls,comments,props,triggers,run:()=>ctx.mtsArchiveQueueTick({triggerUid:'trigger'}),state:()=>ctx.mtsArchiveQueueState_(),
+   setBusy:v=>{blocked=v;},setRemote:v=>{remote=v;},setChanged:()=>{changedHash=true;}};
+}
+test('queue starts one MP4 then checks it and starts the next in the same tick',()=>{
+ const f=fixture();
+ assert.equal(f.run().status,'running');
+ assert.deepEqual(f.calls,['plan:100','post:100']);
+ assert.equal(f.state().active.rid,'100');
+ f.run();
+ assert.deepEqual(f.calls,['plan:100','post:100','check:1001','plan:101','post:101']);
+ assert.equal(f.rows[0].status,'completed');
+ assert.equal(f.state().active.rid,'101');
+ assert.equal(f.run().status,'completed');
+ assert.equal(f.state().started,2);
+ assert.equal(f.state().completed,2);
+ assert.equal(f.triggers.length,0);
+});
+test('existing manually launched MP4 is checked before any new POST',()=>{
+ const existing={id:900,state:'waiting',recordFile:{id:100,eventSession:{id:500}}};
+ const f=fixture({initial:['waiting','Не проверена'],history:[existing]});
+ assert.equal(f.run().status,'running');assert.deepEqual(f.calls,['check:900']);
+ f.setRemote([{...existing,state:'completed'}]);f.run();
+ assert.deepEqual(f.calls,['check:900','check:900','plan:101','post:101']);
+});
+test('owner busy defers row, ambiguous POST stops and cancellation never calls POST',()=>{
+ const f=fixture({busy:true});
+ f.run();assert.equal(f.state().next,2);assert.deepEqual(f.calls,['plan:100']);
+ f.setBusy(false);f.run();assert.equal(f.state().active.rid,'100');
+ const a=fixture({submitFails:true});
+ assert.equal(a.run().status,'error');assert.equal(a.rows[0].status,'Запрос отправлен — проверить');
+ assert.equal(a.run().status,'error');assert.equal(a.calls.filter(c=>c.startsWith('post:')).length,1);
+ const b=fixture();b.props.set('MTS_ARCHIVE_QUEUE_CANCEL_V1','job');
+ assert.equal(b.run().status,'stopped');assert.equal(b.calls.length,0);
+});
+test('unverified existing job blocks dispatch; changed snapshot and row errors are safe',()=>{
+ const a=fixture({initial:['waiting','Не проверена']});
+ assert.equal(a.run().status,'error');assert.equal(a.calls.length,0);
+ const b=fixture();b.setChanged();assert.equal(b.run().status,'error');assert.equal(b.calls.length,0);
+ const c=fixture({skipFirst:true});c.run();
+ assert.equal(c.rows[0].status,'Архив: требуется проверка');
+ assert.equal(c.state().skipped,1);assert.deepEqual(c.calls,['plan:100','plan:101','post:101']);
+});
