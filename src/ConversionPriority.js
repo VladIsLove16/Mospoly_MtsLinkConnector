@@ -1,6 +1,6 @@
 /** Durable priority transaction. A local saga, not a server-side priority.
  * Never cancel processing intentionally, never re-send an ambiguous POST.
- * Only unique main/archive register jobs with verified original IDs are moved.
+ * Only unique managed register jobs with verified original IDs are moved.
  * Properties are authoritative; the sheet is a readable, regenerated journal.
  */
 const MTS_PRIORITY=Object.freeze({key:'MTS_PRIORITY_V1',prefix:'MTS_PRIORITY_JOB_V1:',sheet:'МТС Приоритет конвертаций',marker:'МТС — журнал перестановки очереди',handler:'mtsPriorityTick',limit:100});
@@ -41,7 +41,7 @@ function mtsPrioritySheet_(book,s,create){
 }
 function mtsPriorityPhaseText_(phase){
   return ({prepare:'Проверка ссылок',prepared:'Данные подтверждены',cancel:'Снятие waiting',
-    commission:'Постановка комиссионных',restore:'Восстановление очереди',done:'Завершено',
+    commission:'Постановка приоритетных записей',restore:'Восстановление очереди',done:'Завершено',
     planned:'Запланирована отмена',cancel_sent:'Отмена — сверка',canceled:'Отменено, ждёт восстановления',
     restore_sent:'Повтор — сверка',new_id:'Новый ID — синхронизация',restored:'Восстановлено',
     accepted:'Принято МТС',skipped:'Не перемещается'})[phase]||phase;
@@ -51,11 +51,12 @@ function mtsPriorityReport_(book,s){
   const rows=[
     [MTS_PRIORITY.marker,s.run],
     ['Этап',(s.paused?'Приостановлено: ':'')+mtsPriorityPhaseText_(s.phase),'Причина',s.error||'','Обновлено МСК',mtsOrgQueueDate_(s.updatedAt)],
-    ['Комиссионные приняты',s.commission.filter(c=>c.phase==='accepted').length,'Всего',s.commission.length,'Не перемещаются',s.skipped||0],
+    ['Приоритетных подтверждено',s.mode==='queue'?(s.targets||[]).length:s.commission.filter(c=>c.phase==='accepted').length,'Всего',s.mode==='queue'?(s.targets||[]).length:s.commission.length,'Не перемещаются',s.skipped||0],
     ['Отменено / ожидает восстановления',jobs.filter(j=>['canceled','restore_sent','new_id'].includes(j.phase)).length,'Восстановлено',jobs.filter(j=>j.phase==='restored').length,'Пропущено',jobs.filter(j=>j.phase==='skipped').length],
     ['Тип','Реестр / строка','ID записи','ID сессии','Старый ID','Новый ID','Аккаунт','Этап','Комментарий','Обновлено МСК','Ссылка на встречу','Порядок']
   ];
   for(const c of s.commission)rows.push(['Комиссионная','Комиссионные записи / '+c.row,c.rid||'',c.sid||'','',c.id||'',c.owner||'',mtsPriorityPhaseText_(c.phase||'prepare'),c.note||'','',c.link,'']);
+  for(const c of s.targets||[])if(s.mode==='queue')rows.push(['Приоритетная',c.sheet||'МТС Очередь конвертаций',c.rid,c.sid,c.id,c.id,c.owner||'','Оставлена без отмены',c.note||'','','',c.order||'']);
   for(const j of jobs)rows.push(['Отложенная',j.sheet||'',j.rid,j.sid,j.id,j.newId||'',j.owner||'',mtsPriorityPhaseText_(j.phase),j.note||'',mtsOrgQueueDate_(j.at),'',j.order]);
   const n=Math.max(rows.length,sh.getLastRow());
   if(sh.getMaxRows()<n)sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
@@ -73,7 +74,7 @@ function mtsPriorityReport_(book,s){
  * be reordered. A saved different ID or completed/uploaded MP4 is a blocker. */
 function mtsPriorityLocal_(book,j,allowNew){
   const result=[];
-  for(const name of ['МТС Записи','МТС Архив записей']){
+  for(const name of ['МТС Записи','МТС Архив записей','Комиссионные записи']){
     const sh=book.getSheetByName(name);if(!sh||sh.getLastRow()<2)continue;
     const cols=mtsRecColumns_(sh),n=sh.getLastRow()-1;
     const at=h=>cols[mtsRoomsNormalize_(h)]||0;
@@ -84,7 +85,8 @@ function mtsPriorityLocal_(book,j,allowNew){
       if(c.get('ID сессии')!==j.sid||saved!==j.id&&(!allowNew||saved!==j.newId))
         throw Error('ID в реестре не совпадают с журналом.');
       if(c.get('MP4 ссылка')||mtsRecRetryOptional_(c,'Яндекс: путь')||mtsRecRetryOptional_(c,'Яндекс: операция')||
-        mtsRecRetryOptional_(c,'Яндекс: статус')==='Загружено')
+        mtsRecRetryOptional_(c,'Яндекс: статус')==='Загружено'||mtsRecRetryOptional_(c,'Облако Mail: путь')||
+        mtsRecRetryOptional_(c,'Облако Mail: операция')||mtsRecRetryOptional_(c,'Облако Mail: статус')==='Загружено')
         throw Error('Есть MP4 или следы загрузки; отмена запрещена.');
       result.push({name,sh,c,row:i+2});
     }
@@ -108,9 +110,45 @@ function mtsPriorityIdentity_(history,j){
   return m.length===1&&String(m[0].recordFile?.id||'')===j.rid&&
     String(m[0].recordFile?.eventSession?.id||'')===j.sid&&mtsPriorityOwner_(m[0])===j.ownerId?m[0]:null;
 }
+/** The visible queue is sorted by request timestamp, then conversion ID.
+ * Keep selected jobs in place. Only predecessors of the last selected
+ * waiting job are displaced, not jobs that already follow all selections.
+ * New (not yet submitted) selected records are handled by commission mode.
+ */
+function mtsPriorityQueueBlockers_(history,targets){
+  const selected=new Map(targets.map(x=>[x.id,x]));
+  const exclude=new Set(targets.map(x=>x.rid)),waiting=[],seen=new Set();
+  for(const item of history){
+    const id=mtsOrgQueueId_(item.id),rid=mtsOrgQueueId_(item.recordFile?.id),sid=mtsOrgQueueId_(item.recordFile?.eventSession?.id);
+    if(!id||seen.has(id))throw Error('Неоднозначный ID очереди.');
+    seen.add(id);
+    if(selected.has(id)){
+      const target=selected.get(id);
+      if(rid!==target.rid||sid!==target.sid)throw Error('Приоритетный ID относится к другой записи.');
+      if(!['waiting','processing','completed'].includes(String(item.state||'').toLowerCase()))
+        throw Error('Статус приоритетной записи не подтверждён.');
+    }
+    if(String(item.state||'').toLowerCase()!=='waiting')continue;
+    waiting.push({item,id,rid,order:String(item.fileSystem?.createAt||item.createAt||'')});
+  }
+  for(const target of targets)if(!seen.has(target.id)){
+    const state=mtsOrgCancelRemoteState_(target.id);
+    if(!['processing','completed'].includes(state))throw Error('Приоритетное задание '+target.id+' исчезло из очереди.');
+  }
+  if(!waiting.some(x=>selected.has(x.id)))return [];
+  if(waiting.some(x=>!Number.isFinite(Date.parse(x.order))))
+    throw Error('МТС не вернул время запроса некоторых waiting; порядок не подтверждён.');
+  waiting.sort((a,b)=>Date.parse(a.order)-Date.parse(b.order)||a.id.localeCompare(b.id));
+  let last=-1;
+  for(let i=0;i<waiting.length;i++)if(selected.has(waiting[i].id))last=i;
+  return waiting.slice(0,last).filter(x=>!exclude.has(x.rid)).map(x=>x.item);
+}
 function mtsPrioritySnapshot_(book,s,history){
   const exclude=new Set(s.commission.map(c=>c.rid)),ids=[],seen=new Set(),pending=[];
-  for(const item of history){
+  const candidates=s.mode==='queue'?mtsPriorityQueueBlockers_(history,s.targets):
+    s.commission.length&&s.commission.every(c=>c.phase==='accepted')?
+      mtsPriorityQueueBlockers_(history,s.commission):history;
+  for(const item of candidates){
     if(String(item.state||'').toLowerCase()!=='waiting')continue;
     const id=mtsOrgQueueId_(item.id),rid=mtsOrgQueueId_(item.recordFile?.id),sid=mtsOrgQueueId_(item.recordFile?.eventSession?.id);
     if(exclude.has(rid))continue;
@@ -168,12 +206,18 @@ function mtsPrioritySyncNew_(book,s,j){
     const a=mtsArchiveQueueState_();
     if(a?.active?.rid===j.rid&&a.active.sid===j.sid&&a.active.id===j.id){a.active.id=j.newId;mtsArchiveQueueSave_(a);}
   }
+  if(l.name==='Комиссионные записи'){
+    const b=mtsCommissionBinding_(book,j.rid);
+    if(b&&b!==j.sid+':'+j.id&&b!==j.sid+':'+j.newId)throw Error('Изменилась комиссионная привязка.');
+    if(b===j.sid+':'+j.id)mtsPriorityProps_().deleteProperty(mtsCommissionBindingKey_(book,j.rid));
+    mtsCommissionRemember_(book,j.rid,j.sid,j.newId);
+  }
   if(c.get('ID конвертации')!==j.newId){
     c.set('ID конвертации',j.newId);c.set('Прогресс конвертации, %','');
     mtsRecTimingStart_(c,j.newId,j.requestedAt||new Date().toISOString());
   }
   c.set('Статус конвертации',j.newState||'waiting');
-  c.set('Комментарий','Приоритет комиссионных: старый ID '+j.id+', новый ID '+j.newId);
+  c.set('Комментарий','Перестановка очереди: старый ID '+j.id+', новый ID '+j.newId);
   SpreadsheetApp.flush();mtsPriorityPut_(s,j,'restored','Новый ID сохранён в реестре');
 }
 function mtsPriorityRestoreOne_(book,s,j,history){
@@ -225,7 +269,7 @@ function mtsPriorityCommissionContext_(sh,c){
 function mtsPriorityPrepare_(book,sh,s,deadline){
   const members=mtsRoomsListAll_('organization/members');
   for(const item of s.commission){
-    if(item.phase==='prepared')continue;
+    if(['prepared','accepted'].includes(item.phase))continue;
     if(Date.now()>deadline)return;
     const c=mtsPriorityCommissionContext_(sh,item);
     const p=mtsCommissionResolve_(item.link,members);
@@ -249,6 +293,15 @@ function mtsPriorityPrepare_(book,sh,s,deadline){
         const other=book.getSheetByName(name);
         if(other&&mtsRecExistingIds_(other).has(item.rid))throw Error('Комиссионная запись уже находится в '+name);
       }
+      const converted=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+item.sid+'/converted-records'));
+      if(converted.some(x=>!mtsOrgQueueId_(x.recordFile?.id)||String(x.recordFile.id)===item.rid))
+        throw Error('У выбранной комиссионной сессии есть неоднозначный MP4: '+item.sid);
+    }else{
+      const checked=mtsCommissionCheck_(book,c,history);
+      if(checked.kind==='terminal'&&checked.status!=='completed'||checked.kind==='missing')
+        throw Error('Предыдущая комиссионная конвертация требует сверки: '+item.rid);
+      item.id=checked.id;item.phase='accepted';item.note=checked.status||'Принято МТС';
+      mtsPrioritySave_(s);
     }
     if(/^(failed|error|canceled|cancelled)$/.test(status))throw Error('Комиссионная запись имеет терминальную ошибку: '+item.rid);
   }
@@ -290,18 +343,32 @@ function mtsPriorityFinish_(book,sh,s){
   // commission submission if the operator chose the recovery-only path.
   const rows=s.commission.filter(x=>x.phase==='accepted').map(x=>({row:x.row,link:x.link}));
   if(rows.length){
-    if(!mtsCommissionState_())mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows});
+    const existing=mtsCommissionState_();
+    if(existing){
+      if(existing.bookId!==book.getId()||existing.sheetId!==String(sh.getSheetId()))throw Error('Другая комиссионная очередь; требуется сверка.');
+      const merged=new Map(existing.rows.map(x=>[x.row,x]));
+      for(const row of rows){
+        if(merged.has(row.row)&&merged.get(row.row).link!==row.link)throw Error('Строка комиссионной очереди изменилась.');
+        merged.set(row.row,row);
+      }
+      existing.rows=[...merged.values()];
+      if(JSON.stringify(existing).length>7500)throw Error('Состояние комиссионной очереди слишком велико.');
+      mtsCommissionSave_(existing);
+    }else mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows});
     if(!mtsCommissionTriggers_().length)ScriptApp.newTrigger(MTS_COMMISSION.handler).timeBased().everyMinutes(5).create();
   }
   s.phase='done';s.error='';mtsPrioritySave_(s);mtsPriorityClean_();
 }
 function mtsPriorityRun_(book,s){
   const sh=book.getSheetByName('Комиссионные записи');
-  if(!sh||String(sh.getSheetId())!==s.commissionId)throw Error('Комиссионный лист заменён.');
+  if(s.mode!=='queue'&&(!sh||String(sh.getSheetId())!==s.commissionId))throw Error('Комиссионный лист заменён.');
   const deadline=Date.now()+150000;
   MTS_PRIORITY_INTERNAL=true;
   try{
-    if(s.phase==='prepare')mtsPriorityPrepare_(book,sh,s,deadline);
+    if(s.phase==='prepare'){
+      if(s.mode==='queue')mtsPrioritySnapshot_(book,s,mtsArchiveExpRemote_());
+      else mtsPriorityPrepare_(book,sh,s,deadline);
+    }
     if(s.phase==='cancel'){
       const h=mtsArchiveExpRemote_();
       for(const id of s.jobs){
@@ -309,7 +376,7 @@ function mtsPriorityRun_(book,s){
         const j=mtsPriorityJob_(s,id);
         mtsPriorityCancel_(book,s,j,h);
       }
-      s.phase='commission';mtsPrioritySave_(s);
+      s.phase=s.mode==='queue'?'restore':'commission';mtsPrioritySave_(s);
     }
     if(s.phase==='commission')mtsPrioritySubmitCommission_(book,sh,s,deadline);
     if(s.phase==='restore'){
@@ -342,23 +409,61 @@ function mtsPriorityTick(){
     mtsPriorityRun_(SpreadsheetApp.openById(s.bookId),s);
   }finally{lock.releaseLock();}
 }
+function mtsPrioritySelection_(book,sh){
+  const name=sh.getName();
+  if(name==='Комиссионные записи'){
+    const p=mtsCommissionPlan_(sh,'selected');
+    if(!p.rows.length||p.errors.length)throw Error('Выберите корректные комиссионные ссылки: '+p.errors.join('; '));
+    return {mode:'commission',rows:p.rows};
+  }
+  let rows=[];
+  if(name===MTS_ORG_QUEUE.sheet){
+    if(sh.getRange(1,1).getDisplayValue()!==MTS_ORG_QUEUE.marker)throw Error('Сначала обновите очередь.');
+    const list=SpreadsheetApp.getActiveRangeList(),ranges=list?list.getRanges():[SpreadsheetApp.getActiveRange()].filter(Boolean);
+    const p=mtsOrgCancelSelectedRows_(sh,'waiting',ranges);
+    rows=p.rows;
+    if(!rows.length)throw Error('Выделите ожидающие задания waiting на листе очереди.');
+  }else if(['МТС Записи','МТС Архив записей'].includes(name)){
+    for(const row of mtsBulkRows_(sh,'selected')){
+      if(row>sh.getLastRow())continue;
+      const c=mtsRecContext_(sh,row);
+      const id=mtsOrgQueueId_(c.get('ID конвертации')),rid=mtsOrgQueueId_(c.get('ID записи')),sid=mtsOrgQueueId_(c.get('ID сессии'));
+      if(!rid&&!sid&&!id)continue;
+      if(!id||!rid||!sid)throw Error('Строка '+row+': сначала запустите обычную конвертацию; затем можно повысить её приоритет.');
+      if(c.get('Статус конвертации').toLowerCase()!=='waiting')continue;
+      rows.push({row,id,rid,sid,state:'waiting',sheet:name});
+    }
+    if(!rows.length)throw Error('Выделите записи waiting или воспользуйтесь листом очереди.');
+  }else throw Error('Выделите записи на одном из трёх реестров или на листе очереди.');
+  const seen=new Set();
+  for(const r of rows){if(seen.has(r.id))throw Error('Повтор ID конвертации в выделении.');seen.add(r.id);}
+  if(rows.length>MTS_PRIORITY.limit)throw Error('Выберите не более '+MTS_PRIORITY.limit+' ожидающих записей.');
+  return {mode:'queue',rows};
+}
 function mtsPriorityStart(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),ui=SpreadsheetApp.getUi(),sh=book.getSheetByName('Комиссионные записи');
-  if(!sh)throw Error('Комиссионный лист отсутствует.');
-  const p=mtsCommissionPlan_(sh,'all');
-  if(!p.rows.length||p.errors.length)throw Error('Исправьте ссылки комиссионных записей: '+p.errors.join('; '));
-  if(ui.alert('Приоритет комиссионных',
-    'Сначала проверить '+p.rows.length+' комиссионных ссылок. Затем отменить только ожидающие задания, однозначно связанные с нашими основным и архивным реестрами. После принятия всех комиссионных восстановить отменённые (720p, чат). Непривязанные задания и processing не трогаем намеренно. Возможна смена статуса на сервере между проверкой и отменой. Автозапуски остальных реестров временно приостанавливаются. Продолжить?',
+  const book=SpreadsheetApp.getActiveSpreadsheet(),ui=SpreadsheetApp.getUi(),sh=book.getActiveSheet();
+  // Capture immutable selection BEFORE the confirmation and any automatic
+  // refresh, so row movement cannot silently change the intended IDs.
+  const p=mtsPrioritySelection_(book,sh);
+  if(ui.alert('Повысить приоритет — выделенные записи',
+    'Выбрано '+p.rows.length+' записей. '+
+    (p.mode==='commission'?'Новые комиссионные задания будут найдены по ссылкам и поставлены перед остальными waiting. ':
+      'Выбранные waiting не отменяются. Будут сняты только невыбранные waiting перед последней выбранной записью по времени запроса. ')+
+    'После этого автоматически восстановим отменённые (720p, чат). Уже выполняющиеся задания и задания без подтверждённой строки реестра намеренно не трогаем. Возможна смена статуса на сервере между проверкой и отменой. Автозапуски временно приостанавливаются. Продолжить?',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Другая операция выполняется.');
   try{
     const previous=mtsPriorityState_();
     if(previous&&previous.phase!=='done')throw Error('Предыдущая перестановка не завершена.');
-    if(mtsCommissionState_())throw Error('Сначала остановите отдельную комиссионную очередь.');
     if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
-    const current=mtsCommissionPlan_(sh,'all');
-    if(current.errors.length||JSON.stringify(current.rows)!==JSON.stringify(p.rows))throw Error('Комиссионный список изменился.');
-    const s={run:Utilities.getUuid(),bookId:book.getId(),commissionId:String(sh.getSheetId()),phase:'prepare',jobs:[],commission:p.rows.map(x=>({...x,phase:'prepare'})),skipped:0};
+    const commission=book.getSheetByName('Комиссионные записи');
+    if(p.mode==='commission'){
+      if(!commission||commission.getSheetId()!==sh.getSheetId())throw Error('Комиссионный лист изменился.');
+      for(const item of p.rows)mtsPriorityCommissionContext_(sh,item);
+    }
+    const s={run:Utilities.getUuid(),bookId:book.getId(),commissionId:commission?String(commission.getSheetId()):'',mode:p.mode,phase:'prepare',jobs:[],
+      commission:p.mode==='commission'?p.rows.map(x=>({...x,phase:'prepare'})):[],
+      targets:p.mode==='queue'?p.rows.map(x=>({id:x.id,rid:x.rid,sid:x.sid,sheet:x.sheet||MTS_ORG_QUEUE.sheet})):[],skipped:0};
     const report=mtsPrioritySheet_(book,s,true);s.journalId=String(report.getSheetId());
     mtsPrioritySave_(s);mtsPriorityReport_(book,s);mtsPriorityTrigger_();
     if(previous)for(const id of previous.jobs)mtsPriorityProps_().deleteProperty(mtsPriorityJobKey_(previous,id));
@@ -379,7 +484,7 @@ function mtsPriorityContinue(){
 }
 function mtsPriorityRestore(){
   const book=SpreadsheetApp.getActiveSpreadsheet(),ui=SpreadsheetApp.getUi();
-  if(ui.alert('Восстановить без приоритета','Прекратить новые отмены и запуски комиссионных. Восстановить только подтверждённо отменённые задания? Уже принятые комиссионные не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
+  if(ui.alert('Восстановить без приоритета','Прекратить новые отмены и запуски приоритетных записей. Восстановить только подтверждённо отменённые задания? Уже принятые приоритетные задания не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Операция выполняется.');
   try{
     const s=mtsPriorityState_();if(!s||s.phase==='done'||s.bookId!==book.getId())throw Error('Нет незавершённой операции.');
