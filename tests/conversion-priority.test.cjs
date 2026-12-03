@@ -74,3 +74,33 @@ test('failed commission preflight pauses before cancellation',()=>{
  ctx.mtsPriorityRun_({getSheetByName:()=>({getSheetId:()=>1})},s);
  assert.equal(s.phase,'prepare');assert.equal(s.paused,true);assert.match(s.error,/ambiguous/);assert.equal(f.posts.length,0);
 });
+
+test('selected waiting jobs stay queued; only earlier unselected waiting are displaced',()=>{
+ const f=fixture(),h=[
+  item(1,101),item(2,102),item(3,103),item(4,104),item(5,105),item(6,106,'processing')
+ ];
+ const targets=[{id:'2',rid:'102',sid:'50'},{id:'4',rid:'104',sid:'50'}];
+ const s={run:'selected',mode:'queue',commission:[],targets,jobs:[]};
+ f.ctx.mtsPrioritySnapshot_({},s,h);
+ assert.deepEqual(Array.from(s.jobs),['1','3']);
+ for(const id of s.jobs)f.ctx.mtsPriorityCancel_({},s,f.ctx.mtsPriorityJob_(s,id),h);
+ assert.deepEqual(f.posts,['1','3']);
+});
+test('already first and processing selected jobs require no cancellation',()=>{
+ const f=fixture(),h=[item(1,101),item(2,102),item(3,103,'processing')];
+ assert.equal(f.ctx.mtsPriorityQueueBlockers_(h,[{id:'1',rid:'101',sid:'50'}]).length,0);
+ assert.equal(f.ctx.mtsPriorityQueueBlockers_(h,[{id:'3',rid:'103',sid:'50'}]).length,0);
+ assert.throws(()=>f.ctx.mtsPriorityQueueBlockers_(h,[{id:'2',rid:'999',sid:'50'}]),/другой записи/);
+});
+test('selected mode immediately restores without submitting new commission jobs',()=>{
+ const f=fixture(),ctx=f.ctx,events=[],s={run:'x',mode:'queue',phase:'prepare',commission:[],targets:[],jobs:[]};
+ const book={getSheetByName:()=>null};
+ ctx.mtsPriorityReport_=()=>{};ctx.mtsPriorityClean_=()=>{};ctx.mtsArchiveExpRemote_=()=>[];
+ ctx.mtsPrioritySnapshot_=(_b,state)=>{state.phase='cancel';state.jobs=['1'];ctx.mtsPriorityPut_(state,{id:'1'},'planned','');};
+ ctx.mtsPriorityCancel_=(_b,state,j)=>{events.push('cancel');ctx.mtsPriorityPut_(state,j,'canceled','');};
+ ctx.mtsPrioritySubmitCommission_=()=>{throw Error('unexpected commission submission');};
+ ctx.mtsPriorityRestoreOne_=(_b,state,j)=>{events.push('restore');ctx.mtsPriorityPut_(state,j,'restored','');};
+ ctx.mtsPriorityFinish_=(_b,_sh,state)=>{events.push('done');state.phase='done';};
+ ctx.mtsPriorityRun_(book,s);
+ assert.deepEqual(events,['cancel','restore','done']);
+});
