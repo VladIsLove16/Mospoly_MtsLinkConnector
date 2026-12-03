@@ -96,7 +96,7 @@ function mtsAutoDiscover_(ctx){
       if(!row||!id||[true,1,'true','1'].includes(item.isDeleted))continue;
       matched++;
       if(seen.has(id)){
-        if(access)mtsRecAccessAutoApply_(access,item,row,ctx.deadline);
+        if(access)mtsRecAccessAutoSafely_(access,item,row,ctx.deadline);
         continue;
       }
       mtsRecAppend_(sh,{
@@ -109,7 +109,7 @@ function mtsAutoDiscover_(ctx){
         ...(access?{[MTS_RECORD_ACCESS_AUTO.column]:MTS_RECORD_ACCESS_AUTO.pending}:{})
       });
       seen.add(id);added++;
-      if(access){mtsRecAccessAutoRegister_(access,id,sessionId);mtsRecAccessAutoApply_(access,item,row,ctx.deadline);}
+      if(access){mtsRecAccessAutoRegister_(access,id,sessionId);mtsRecAccessAutoSafely_(access,item,row,ctx.deadline);}
     }
     if(!exhausted){next=i;prop.setProperty(key,JSON.stringify({signature,next:i}));break;}
     checked++;

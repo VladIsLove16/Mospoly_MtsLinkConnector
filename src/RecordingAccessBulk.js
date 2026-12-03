@@ -306,7 +306,9 @@ function mtsRecAccessMonitorRows_(book){
 }
 /** Session files plus an owner-scoped, complete dated inventory are used
  * as independent evidence. Missing/malformed results never mean no records. */
-function mtsRecAccessPresence_(meeting,cache){
+function mtsRecAccessPresence_(meeting,cache,deadline=Infinity){
+  const checkTime=()=>{if(Date.now()>deadline-15000){const e=Error('Продолжение проверки в следующем пакете.');e.accessDeferred=true;throw e;}};
+  checkTime();
   const session=meeting.sessionId,owner=meeting.ownerId;
   const detail=mtsRoomsApi_('get','eventsessions/'+session);
   if(String(detail?.id||'')!==session)throw Error('API не подтвердил ID сессии.');
@@ -336,6 +338,7 @@ function mtsRecAccessPresence_(meeting,cache){
     const ids=new Set(),sessions=new Set();
     let complete=false,unbound=false;
     for(let page=0;page<20;page++){
+      checkTime();
       const route='records?from='+encodeURIComponent(from+' 00:00:00')+
         '&to='+encodeURIComponent(end+' 23:59:59')+
         '&userId='+encodeURIComponent(owner)+'&limit=500&offset='+(page*500);
@@ -346,6 +349,9 @@ function mtsRecAccessPresence_(meeting,cache){
         if(!/^[1-9]\d*$/.test(id)||ids.has(id))throw Error('Некорректный или повторный ID в списке записей.');
         ids.add(id);
         if(!notDeleted(r))continue;
+        const stamp=String(r.createAt||r.createdAt||'').slice(0,10);
+        if(stamp&&(!/^\d{4}-\d{2}-\d{2}$/.test(stamp)||stamp<from||stamp>end))
+          throw Error('API вернул запись вне проверяемого периода.');
         if(!/^[1-9]\d*$/.test(sid)){unbound=true;continue;}
         sessions.add(sid);
       }
@@ -392,7 +398,7 @@ function mtsRecAccessRunBatch_(){
         report.failed++;report.checked++;continue;
       }
       try{
-        const presence=mtsRecAccessPresence_(m,presenceCache);
+        const presence=mtsRecAccessPresence_(m,presenceCache,started+MTS_RECORD_ACCESS.maxMs);
         if(!presence.present){
           plan.sh.getRange(i+2,6,1,3)
             .setValues([[MTS_RECORD_ACCESS.empty,mtsRecAccessTime_(),presence.reason]]);
@@ -400,6 +406,7 @@ function mtsRecAccessRunBatch_(){
           report.empty++;report.checked++;continue;
         }
       }catch(e){
+        if(e.accessDeferred)break;
         const message='Проверка наличия записей: '+String(e.message||e)
           .replace(/https?:\/\/\S+/gi,'[URL]').slice(0,220);
         plan.sh.getRange(i+2,6,1,3)
@@ -409,6 +416,7 @@ function mtsRecAccessRunBatch_(){
         if([401,403,429].includes(Number(e.httpCode))){report.stopped=true;break;}
         continue;
       }
+      if(Date.now()>started+MTS_RECORD_ACCESS.maxMs-15000)break;
       // Write-ahead marker before PUT. Never blindly resubmit after an error.
       plan.sh.getRange(i+2,6,1,3)
         .setValues([[MTS_RECORD_ACCESS.sent,mtsRecAccessTime_(),mtsRecAccessDetail_(m,'PUT отправляется')]]);
@@ -528,6 +536,7 @@ function mtsRecAccessStatusFromMenu(){
       '\nПрименено: '+stats.applied+'\nНет записей: '+stats.empty+'\nОжидает: '+stats.pending+
       '\nНе подтверждено: '+(stats.blocked+stats.sent)+
       '\nАвтоматическое выполнение: '+(state.approved?'включено':'выключено')+
+      '\nАвтовыдача прав новых записей: '+(typeof mtsRecAccessAutoEnabled_==='function'?(mtsRecAccessAutoEnabled_()?'включена':'выключена'):'не настроена')+
       '\nВызовы МТС здесь не выполняются.',
       SpreadsheetApp.getUi().ButtonSet.OK);
     return stats;

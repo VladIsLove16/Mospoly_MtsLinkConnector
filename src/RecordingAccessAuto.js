@@ -90,6 +90,13 @@ function mtsRecAccessAutoApply_(a,item,meeting,deadline){
     if([401,403,429].includes(code)||!definitive)a.disabled=true;
   }
 }
+function mtsRecAccessAutoSafely_(a,item,meeting,deadline){
+  try{mtsRecAccessAutoApply_(a,item,meeting,deadline);}
+  catch(e){
+    a.disabled=true;a.failed++;
+    mtsRecAccessAudit_(a,String(item?.id||''),'ошибка автовыдачи',mtsRecAccessAutoError_(e));
+  }
+}
 function mtsRecAccessAutoError_(e){
   return String(e?.message||e).replace(/https?:\/\/\S+/gi,'[URL]')
     .replace(/\b(?:OAuth|Bearer)\s+\S+/gi,'[токен скрыт]').slice(0,180);
