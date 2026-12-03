@@ -129,7 +129,7 @@ function fixture(options={}){
      }
      return {};
    },
-   mtsRoomsItems_:resp=>resp.items,
+   mtsRoomsItems_:resp=>Array.isArray(resp)?resp:resp.items,
    mtsAuditWrite_:(...args)=>audit.push(args),
    mtsRoomsError_:err=>{throw err;},
    LockService:{getScriptLock:()=>({
