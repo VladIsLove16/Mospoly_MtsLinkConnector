@@ -132,3 +132,12 @@ test('failed or mismatched metadata never overwrites existing duration',()=>{
  assert.equal(v['Длительность записи, с'],'99');
  assert.equal(v['Длительность записи'],'01:20:30');
 });
+
+test('invalid and duplicate identities are row warnings; valid ID remains usable',()=>{
+ const ctx=vm.createContext({});vm.runInContext(source,ctx);
+ const issues=Array.from(ctx.mtsArchiveRowIdentityIssues_(['','100','200','100','abc','300']));
+ assert.deepEqual(issues,['Пустой ID записи','Повторяющийся ID записи 100','','Повторяющийся ID записи 100','Некорректный ID записи','']);
+ const w=ctx.mtsArchiveRowWarnings_(issues.map((issue,i)=>({row:i+2,issue})));
+ assert.equal(w.count,4);
+ assert.match(ctx.mtsArchiveWarningText_(w),/Строка 5: Повторяющийся ID записи 100/);
+});

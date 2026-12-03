@@ -152,3 +152,16 @@ test('probe confirms peak 25 distinct active IDs from live-history mock',()=>{
  assert.equal(f.state().probe.processingPeak,25);
  assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,25);
 });
+
+test('bad rows do not block healthy rows and are never submitted',()=>{
+ const f=fixture({initial:Array(5).fill('Не проверена')});
+ f.rows[0].rid='';f.rows[0].issue='Пустой ID записи';
+ f.rows[1].rid='102';f.rows[1].issue='Повторяющийся ID записи 102';
+ f.rows[2].issue='Повторяющийся ID записи 102';
+ f.rows[3].sid='';f.rows[3].issue='Пустой или некорректный ID сессии';
+ f.run();
+ assert.deepEqual(f.calls.filter(x=>x.startsWith('post:')),['post:104']);
+ assert.equal(f.state().warnings.count,4);
+ assert.equal(f.rows[1].status,'Не проверена');
+ assert.equal(f.run().status,'completed');
+});
