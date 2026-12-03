@@ -1,0 +1,26 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../src/RecordingMenuRouting.js'),'utf8');
+test('common conversion menu dispatches by active sheet, never switches from commission or archive to main',()=>{
+ let name='МТС Записи';const calls=[];
+ const fn=x=>()=>{calls.push(x);return x;};
+ const ctx=vm.createContext({
+ SpreadsheetApp:{getActiveSheet:()=>({getName:()=>name})},
+ mtsBulkConvertSelected:fn('main:selected'),mtsBulkConvertAll:fn('main:all'),
+ mtsBulkCheckSelected:fn('main:check:selected'),mtsBulkCheckAll:fn('main:check:all'),
+ mtsBulkUploadSelected:fn('main:upload:selected'),mtsBulkUploadAll:fn('main:upload:all'),
+ mtsBulkCheckYandexSelected:fn('main:storage:selected'),mtsBulkCheckYandexAll:fn('main:storage:all'),
+ mtsArchiveQueueStartSelected:fn('archive:selected'),mtsArchiveQueueStart:fn('archive:all')
+ });
+ vm.runInContext(source,ctx);
+ assert.equal(ctx.mtsRecMenuDispatch_('convert','selected'),'main:selected');
+ name='МТС Архив записей';
+ assert.equal(ctx.mtsRecMenuDispatch_('convert','selected'),'archive:selected');
+ assert.equal(ctx.mtsRecMenuDispatch_('convert','all'),'archive:all');
+ assert.throws(()=>ctx.mtsRecMenuDispatch_('upload','all'),/архивная загрузка/);
+ name='Комиссионные записи';
+ assert.throws(()=>ctx.mtsRecMenuDispatch_('convert','selected'),/Комиссионные записи/);
+ assert.deepEqual(calls,['main:selected','archive:selected','archive:all']);
+});

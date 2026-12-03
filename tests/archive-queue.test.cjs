@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../src/ArchiveQueue.js'),'utf8');
-function fixture({initial=['Не проверена','Не проверена'],history=[],busy=false,submitFails=false,skipFirst=false}={}){
+function fixture({initial=['Не проверена','Не проверена'],history=[],busy=false,submitFails=false,skipFirst=false,echoAccepted=false}={}){
  const rows=initial.map((status,i)=>({row:i+2,rid:String(100+i),sid:String(500+i),id:status==='waiting'?String(900+i):'',status}));
  let remote=history,seq=0,held=false,blocked=busy,fail=submitFails,changedHash=false;
  const accepted=new Map();
@@ -38,7 +38,9 @@ function fixture({initial=['Не проверена','Не проверена'],
      if(fail)throw Error('ambiguous POST');
      if(blocked){sel.c.set('Статус конвертации','Ожидает лимита МТС');return {deferred:true,kind:blocked===true?'busy':blocked,reason:'busy'};}
      const id=String(++seq+1000);sel.c.set('ID конвертации',id);sel.c.set('Статус конвертации','waiting');
-     accepted.set(id,sel.rid);return {id,status:'waiting'};},
+     accepted.set(id,sel.rid);
+     if(echoAccepted)remote=remote.concat({id,state:'processing',recordFile:{id:sel.rid,eventSession:{id:sel.sid}}});
+     return {id,status:'waiting'};},
    mtsRoomsApi_:(method,route)=>{const id=route.split('/').pop();return {id,recordFileId:accepted.get(id)};},
    mtsRecRefresh_:(c,map)=>{assert.ok(held);const id=c.get('ID конвертации');calls.push('check:'+id);
      const match=map&&map.get(id);const status=match?match.state:'completed';c.set('Статус конвертации',status);return status;},
@@ -139,4 +141,14 @@ test('probe stops at first explicit refusal instead of trying additional rows',(
  const s=f.state();s.probe={owner:'',ids:[],peak:0,processingPeak:0};f.ctx.mtsArchiveQueueSave_(s);
  assert.equal(f.run().status,'completed');
  assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,1);
+});
+
+test('probe confirms peak 25 distinct active IDs from live-history mock',()=>{
+ const f=fixture({initial:Array(30).fill('Не проверена'),echoAccepted:true});
+ const s=f.state();s.probe={owner:'',ids:[],peak:0,processingPeak:0};f.ctx.mtsArchiveQueueSave_(s);
+ assert.equal(f.run().status,'completed');
+ assert.equal(f.state().probe.ids.length,25);
+ assert.equal(f.state().probe.peak,25);
+ assert.equal(f.state().probe.processingPeak,25);
+ assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,25);
 });

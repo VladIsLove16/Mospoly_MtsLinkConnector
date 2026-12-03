@@ -160,8 +160,8 @@ test('menu groups operations in seven task sections and pairs selected/all insid
   const targets={
     Bind:'Создание и привязка',Create:'Создание и привязка',
     Discover:'Поиск записей',Convert:'Конвертация',
-    Check:'Конвертация',Upload:'Архивирование — Яндекс Диск',
-    CheckYandex:'Архивирование — Яндекс Диск'
+    Check:'Конвертация',Upload:'Загрузка и хранение',
+    CheckYandex:'Загрузка и хранение'
   };
   for(const [name,subName] of Object.entries(targets)){
     const menu=menus.get(subName);
@@ -195,7 +195,8 @@ test('menu keeps record data repair separate from searching',()=>{
   const ctx=vm.createContext({SpreadsheetApp:{getUi:()=>({createMenu})}});
   vm.runInContext(menuSource,ctx);ctx.onOpen();
   const search=menus.get('Поиск записей').items.map(x=>x.callback);
-  assert.equal(search.length,3);
+  assert.equal(search.length,4);
+  assert.ok(search.includes('mtsLogged_mtsArchiveDiscoverFromMenu'));
   assert.ok(search.includes('mtsLogged_mtsBulkDiscoverAll'));
   assert.ok(!search.includes('mtsLogged_mtsRecTeacherBackfillFromMenu'));
   const data=menus.get('Данные и ссылки записей').items.map(x=>x.callback);
