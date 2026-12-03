@@ -5,7 +5,7 @@
  */
 function mtsRecordingScheduleGetSettings(){
   const p=mtsRecordingScheduleProps_();
-  return {policy:mtsRecordingScheduleConfig_(),
+  return {policy:mtsRecordingScheduleConfig_(),discoveryTimes:mtsRecordingDiscoveryTimes_(),
     automationEnabled:mtsRecordingScheduleEnabled_(),
     autoUploadEnabled:p.getProperty(MTS_RECORD_SCHEDULE.uploadFlag)==='true'};
 }
@@ -48,8 +48,8 @@ function mtsRecordingScheduleStatusNativeFromMenu(){
   const modes={work:'Будни 09:00–18:00 МСК',always:'Круглосуточно',off:'Выключено'};
   const lines=['Расписание действующего GAS (Москва):',
     ...Object.keys(names).map(k=>names[k]+': '+
-      ((k==='meetings'||k==='discover')&&info.policy[k]==='work'?
-        'Штатные дневные окна по будням':modes[info.policy[k]])),
+      (k==='discover'&&info.policy[k]==='work'?'Будни, МСК: '+info.discoveryTimes.join(', '):
+        k==='meetings'&&info.policy[k]==='work'?'Штатные дневные окна по будням':modes[info.policy[k]])),
     '',
     'Общая автоматизация записей: '+(info.automationEnabled?'включена':'ВЫКЛЮЧЕНА'),
     'Автозагрузка на Яндекс: '+(info.autoUploadEnabled?'разрешена':'выключена'),
@@ -84,4 +84,32 @@ function mtsRecordingScheduleConvert247NativeFromMenu(){
       'Автоматизация записей выключена: включите её и проверьте триггеры.')+
     '\nНастройка действует со следующего запуска планировщика.');
   return updated;
+}
+
+/** Native editor for discovery times only; no trigger or gate changes. */
+function mtsRecordingDiscoveryTimesFromMenu(){
+  const ui=SpreadsheetApp.getUi();
+  const raw=mtsRecordingScheduleProps_().getProperty(MTS_RECORD_DISCOVERY.timesKey);
+  const old=raw||MTS_RECORD_DISCOVERY.defaultTimes;
+  const response=ui.prompt('Время поиска новых записей',
+    'По будням, МСК. Сейчас: '+old+
+    '\nВведите 1–12 времён ЧЧ:ММ через запятую (интервал не менее 30 минут, последнее не позже 23:30).'+
+    '\nНапример: 09:15,16:15,21:15. Полный цикл встреч не изменяется.'+
+    '\nНастройка действует со следующего 10-минутного опроса.',ui.ButtonSet.OK_CANCEL);
+  if(response.getSelectedButton()!==ui.Button.OK)return {canceled:true};
+  const times=mtsRecordingDiscoveryParseTimes_(response.getResponseText());
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(20000))throw Error('Другая операция выполняется. Настройки не изменены.');
+  try{
+    const p=mtsRecordingScheduleProps_();
+    if(p.getProperty(MTS_RECORD_DISCOVERY.timesKey)!==raw)
+      throw Error('Расписание уже изменилось. Откройте настройки снова.');
+    p.setProperty(MTS_RECORD_DISCOVERY.timesKey,times.join(','));
+    if(typeof mtsAuditWrite_==='function')try{
+      mtsAuditWrite_(new Date(),'settings-'+Utilities.getUuid(),'настройки','изменено',
+        'Время поиска: '+old+' → '+times.join(', '),'Расписание обработки','','','меню МТС Линк');
+    }catch(e){Logger.log('Журнал расписания: '+String(e.message||e));}
+  }finally{lock.releaseLock();}
+  ui.alert('Сохранено: '+times.join(', ')+' МСК, по будням. Триггеры не изменены.');
+  return {times};
 }

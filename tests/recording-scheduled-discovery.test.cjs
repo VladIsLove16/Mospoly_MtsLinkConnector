@@ -98,3 +98,10 @@ test('scheduled Yandex uploads require original MTS_RECORD_AUTO_UPLOAD flag',()=
   assert.equal(f.calls.includes('upload'),false);
   assert.equal(f.calls.includes('uploadCheck'),true);
 });
+
+test('scheduled full cycle never searches outside configured discovery slot or retry interval',()=>{
+  const f=fixture();f.ctx.mtsRecordingDiscoveryDue_=()=>false;
+  assert.equal(f.run({scheduled:true}).discover.skipped,true);
+  assert.equal(f.calls.includes('discover'),false);
+  assert.equal(f.run({scheduled:false}).discover.added,4);
+});

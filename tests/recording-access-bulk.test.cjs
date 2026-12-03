@@ -444,3 +444,41 @@ test('approval waits for the shared script lock and a timeout cannot approve or 
  assert.equal(f.triggers.length,0);
  assert.equal(f.locked,0);
 });
+
+test('after pending rows are exhausted, the same menu explicitly retries only blocked rows',()=>{
+ const opts={putFails:2};const f=fixture(opts);
+ f.addMeeting(7002);f.addMeeting(7003);
+ f.ctx.mtsRecAccessPrepareFromMenu();
+ f.ctx.mtsRecAccessApproveFromMenu();
+ opts.putFails=0;
+ f.ctx.mtsRecAccessResumeFromMenu(); // untouched 7003
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,1);
+ const result=f.ctx.mtsRecAccessResumeFromMenu();
+ assert.equal(result.applied,1);assert.equal(result.remaining,0);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7003/records','eventsessions/7002/records']);
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().blocked,0);
+ assert.equal(f.triggers.length,0);
+ assert.ok(f.audit.some(x=>x[3]==='повтор подтверждён'));
+});
+test('retry does not reset unknown write-ahead results or applied rows',()=>{
+ const opts={putFails:2};const f=fixture(opts);
+ f.addMeeting(7002);f.addMeeting(7003);
+ f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
+ const sh=f.book.getSheetByName('МТС Доступ к записям');
+ sh.getRange(4,6).setValue('Отправлено — проверить');
+ opts.putFails=0;
+ const r=f.ctx.mtsRecAccessResumeFromMenu();assert.equal(r.applied,1);
+ assert.deepEqual(f.api.map(x=>x.route),['eventsessions/7001/records','eventsessions/7002/records','eventsessions/7002/records']);
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().sent,1);
+ assert.equal(f.ctx.mtsRecAccessResumeFromMenu().skipped,true);
+});
+test('declining retry sends no request; changed owner still blocks the reattempt',()=>{
+ const opts={putFails:1};const f=fixture(opts);
+ f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
+ opts.putFails=0;opts.declineAlert=true;
+ assert.equal(f.ctx.mtsRecAccessResumeFromMenu().canceled,true);
+ assert.equal(f.api.length,1);opts.declineAlert=false;
+ f.remoteMeetings[0].createdByUser.id=4321;
+ const r=f.ctx.mtsRecAccessResumeFromMenu();assert.equal(r.failed,1);
+ assert.equal(f.api.length,1);
+});

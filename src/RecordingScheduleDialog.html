@@ -32,8 +32,8 @@
       <small>Два запуска: около 09:15 и 16:15 по будням</small></label>
       <select id="meetings"><option value="work">Два раза в день</option><option value="off">Выключено</option></select></div>
     <div class="item"><label for="discover">Поиск новых записей
-      <small>Два дневных окна, включая резервный поиск</small></label>
-      <select id="discover"><option value="work">Два раза в день</option><option value="off">Выключено</option></select></div>
+      <small id="discoveryTimes">По отдельному расписанию по будням. Время меняется в пункте «Время поиска новых записей».</small></label>
+      <select id="discover"><option value="work">По расписанию</option><option value="off">Выключено</option></select></div>
     <div class="item"><label for="convert">Запуск новых MP4-конвертаций
       <small>Рекомендуется «Круглосуточно»: новые MP4 могут запускаться ночью и в выходные.
       Это не включает поиск новых записей.</small></label>
@@ -67,6 +67,7 @@
     function error(e){status.className='error';status.textContent='Ошибка: '+String(e.message||e);save.disabled=false;}
     function render(result){
       const policy=result.policy;
+      document.getElementById('discoveryTimes').textContent='Будни, МСК: '+result.discoveryTimes.join(', ')+'. Время меняется отдельной командой «Время поиска новых записей».';
       for(const name of keys)document.getElementById(name).value=policy[name];
       document.getElementById('notice').textContent=
         (result.automationEnabled?'Автоматизация включена. ':'Автоматизация сейчас выключена. ')+

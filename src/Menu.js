@@ -95,7 +95,7 @@ function onOpen(){
         'mtsLogged_mtsRecAccessApproveFromMenu')
       .addItem('Открыть план и статус выдачи прав',
         'mtsLogged_mtsRecAccessStatusFromMenu')
-      .addItem('Продолжить оставшиеся после ошибки',
+      .addItem('Продолжить / повторить ошибки выдачи прав',
         'mtsLogged_mtsRecAccessResumeFromMenu')
       .addItem('Остановить оставшиеся изменения прав',
         'mtsLogged_mtsRecAccessStopFromMenu'))
@@ -149,6 +149,7 @@ function onOpen(){
   const settings=ui.createMenu('Настройки')
     .addItem('Расписание обработки встреч и записей (HTML)', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
     .addItem('Показать расписание (без HTML)', 'mtsLogged_mtsRecordingScheduleStatusNativeFromMenu')
+    .addItem('Время поиска новых записей', 'mtsLogged_mtsRecordingDiscoveryTimesFromMenu')
     .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu')
     .addSubMenu(ui.createMenu('Листы и отображение')
       .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
@@ -380,7 +381,7 @@ function mtsLogged_mtsRecAccessApproveFromMenu(){
 }
 function mtsLogged_mtsRecAccessResumeFromMenu(){
   return mtsMenuAuditRun_('Доступ к онлайн-записям',
-    'Продолжить оставшиеся после ошибки',
+    'Продолжить / повторить ошибки выдачи прав',
     ()=>mtsRecAccessResumeFromMenu());
 }
 function mtsLogged_mtsRecAccessStatusFromMenu(){
@@ -600,3 +601,5 @@ function mtsLogged_mtsArchiveExperimentRestore(){return mtsMenuAuditRun_('Арх
 
 function mtsLogged_mtsArchiveMetadataStatusFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Статус дозаполнения архива',()=>mtsArchiveMetadataStatusFromMenu(),true);}
 function mtsLogged_mtsArchiveMetadataStopFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Остановить дозаполнение архива',()=>mtsArchiveMetadataStopFromMenu());}
+
+function mtsLogged_mtsRecordingDiscoveryTimesFromMenu(){return mtsMenuAuditRun_('Настройки','Время поиска новых записей',()=>mtsRecordingDiscoveryTimesFromMenu());}

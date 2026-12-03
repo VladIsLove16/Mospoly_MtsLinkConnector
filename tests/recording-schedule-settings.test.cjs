@@ -7,7 +7,7 @@ const form=fs.readFileSync(path.join(__dirname,'../src/RecordingScheduleDialog.h
 function fixture(){
   const props=new Map([['MTS_AUTO_ENABLED','true'],['MTS_AUTO_RECORDINGS','true'],
     ['MTS_RECORD_SCHEDULE_ENABLED','true'],['MTS_RECORD_AUTO_UPLOAD','true']]);
-  const audit=[],ui=[],readFiles=[],alerts=[];let approve=true;
+  const audit=[],ui=[],readFiles=[],alerts=[];let approve=true,promptText='09:15,16:15,21:15';
   const context=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({
       getProperty:k=>props.get(k)||'',setProperty:(k,v)=>props.set(k,v),
@@ -21,13 +21,14 @@ function fixture(){
       readFiles.push(name);return {setWidth(){return this;},setHeight(){return this;}};}},
     SpreadsheetApp:{getUi:()=>({
       showModalDialog:(...args)=>ui.push(args),
-      ButtonSet:{OK:'OK',YES_NO:'YES_NO'},Button:{YES:'YES'},
+      ButtonSet:{OK:'OK',YES_NO:'YES_NO',OK_CANCEL:'OK_CANCEL'},Button:{YES:'YES',OK:'OK'},
+      prompt:()=>({getSelectedButton:()=>approve?'OK':'CANCEL',getResponseText:()=>promptText}),
       alert:(...args)=>{alerts.push(args);return approve?'YES':'NO';}
     })}
   });
   vm.runInContext(schedule,context);
   vm.runInContext(settings,context);
-  return {context,props,audit,ui,readFiles,alerts,setApprove:v=>{approve=v;}};
+  return {context,props,audit,ui,readFiles,alerts,setApprove:v=>{approve=v;},setPrompt:v=>{promptText=v;}};
 }
 test('unconfigured project starts new MP4 jobs and checks round the clock',()=>{
   const {context:c}=fixture();
@@ -138,4 +139,17 @@ test('native 24/7 setting never implicitly enables disabled automation',()=>{
  assert.equal(result.automationEnabled,false);
  assert.equal(f.props.get('MTS_RECORD_SCHEDULE_ENABLED'),'false');
  assert.match(f.alerts.at(-1)[0],/Автоматизация записей выключена/);
+});
+
+test('native discovery time editor only writes times property, without altering saved policy or flags',()=>{
+ const f=fixture(),c=f.context,before=new Map(f.props);
+ f.setApprove(false);assert.equal(c.mtsRecordingDiscoveryTimesFromMenu().canceled,true);
+ assert.deepEqual(f.props,before);
+ f.setApprove(true);f.setPrompt('09:30, 17:00, 21:15');
+ const r=c.mtsRecordingDiscoveryTimesFromMenu();
+ assert.deepEqual(Array.from(r.times),['09:30','17:00','21:15']);
+ assert.equal(f.props.get('MTS_RECORD_DISCOVERY_TIMES'),'09:30,17:00,21:15');
+ for(const [k,v] of before)assert.equal(f.props.get(k),v);
+ f.setPrompt('25:00');assert.throws(()=>c.mtsRecordingDiscoveryTimesFromMenu(),/MTS_RECORD_DISCOVERY_TIMES/);
+ assert.equal(f.props.get('MTS_RECORD_DISCOVERY_TIMES'),'09:30,17:00,21:15');
 });

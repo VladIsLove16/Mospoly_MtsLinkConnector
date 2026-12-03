@@ -427,15 +427,18 @@ function mtsAutoRecordingsRun_(options){
   try{
     const ctx={index:mtsAutoIndex_(),deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
     const report={at:new Date().toISOString(),meetings:ctx.index.size};
-    // Scheduled full cycle and independent poll share the SAME twice-daily
+    // Scheduled full cycle and independent poll share the SAME configured
     // slot. If the fallback already scanned this slot, do not scan again.
     const scheduledAllowed=name=>options.scheduled!==true||
       typeof mtsRecordingScheduleAllowed_!=='function'||
       mtsRecordingScheduleAllowed_(name);
-    const disabledDiscovery=!scheduledAllowed('discover');
+    const scanAt=new Date();
+    const disabledDiscovery=!scheduledAllowed('discover')||
+      (options.scheduled===true&&typeof mtsRecordingDiscoveryDue_==='function'&&
+        !mtsRecordingDiscoveryDue_(scanAt));
     const alreadyScanned=options.scheduled===true&&
       typeof mtsRecordingDiscoveryCompleted_==='function'&&
-      mtsRecordingDiscoveryCompleted_(new Date());
+      mtsRecordingDiscoveryCompleted_(scanAt);
     if(disabledDiscovery||alreadyScanned){
       report.discover={owners:0,remote:0,matched:0,added:0,
         complete:true,skipped:true};
@@ -443,7 +446,7 @@ function mtsAutoRecordingsRun_(options){
       report.discover=mtsAutoDiscover_(ctx);
       if(options.scheduled===true&&report.discover.complete===true&&
          typeof mtsRecordingDiscoveryMark_==='function')
-        mtsRecordingDiscoveryMark_(report.discover);
+        mtsRecordingDiscoveryMark_(report.discover,scanAt);
     }
     if(scheduledAllowed('check')&&Date.now()<ctx.deadline)
       report.conversionChecks=mtsAutoCheckConversions_(ctx);

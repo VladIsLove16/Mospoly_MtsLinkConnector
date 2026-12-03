@@ -382,9 +382,9 @@ function mtsRecAccessContinue(){
     return {stopped:true,error:String(e&&e.message||e).slice(0,200)};
   }
 }
-/** Explicitly resume ONLY untouched pending rows after an API outage.
- * Previously sent/blocked rows are never retried, even if they had HTTP 403.
- */
+/** Continue pending rows first; when none remain, explicitly retry blocked
+ * rows under the original desired policy. Never automatically retry a row
+ * with a write-ahead marker (unknown result), canceled or already applied. */
 function mtsRecAccessResumeFromMenu(){
   try{
     const ui=SpreadsheetApp.getUi(),book=SpreadsheetApp.getActiveSpreadsheet();
@@ -393,21 +393,49 @@ function mtsRecAccessResumeFromMenu(){
     if(plan.state.approved)throw Error('План уже выполняется.');
     if(!plan.state.approvedAt)
       throw Error('План ещё не был одобрен. Сначала подтвердите его.');
-    if(!summary.pending)throw Error('Нет ожидающих запросов.');
-    if(ui.alert('Продолжить оставшиеся права',
+    const retry=summary.pending===0&&summary.blocked>0;
+    if(!summary.pending&&!retry){
+      ui.alert('Нет запросов для продолжения.'+
+        (summary.sent?' Не подтверждено после отправки: '+summary.sent+'. Проверьте права в МТС вручную.':'')+
+        (summary.excluded?' Пропущено при проверке данных: '+summary.excluded+'. Исправьте данные и подготовьте новый план.':''));
+      return {skipped:true,pending:0,blocked:summary.blocked,sent:summary.sent};
+    }
+    const selectedStatus=retry?MTS_RECORD_ACCESS.blocked:MTS_RECORD_ACCESS.pending;
+    const selection=plan.rows.map((r,i)=>r[5]===selectedStatus?i:-1).filter(i=>i>=0);
+    if(ui.alert(retry?'Повторить ошибки выдачи прав':'Продолжить оставшиеся права',
+      retry?
+      'Повторно применить доступ всем сотрудникам организации для '+selection.length+
+        ' встреч со статусом «Ошибка — проверить вручную»? Перед каждым PUT снова проверяются привязка и владелец. '+
+        'Запросы с неизвестным результатом («Отправлено — проверить»), применённые и отменённые операции не повторяются.'+
+        '\nЭто повтор установки прав, а не конвертация MP4.':
       'Продолжить только '+summary.pending+' ранее НЕ отправленных запросов? '+
-      'Ошибочные и неподтверждённые операции ('+
-      (summary.blocked+summary.sent)+') повторяться НЕ будут.',
+        'Ошибочные и неподтверждённые операции ('+(summary.blocked+summary.sent)+
+        ') пока не повторяются. Когда ожидающие закончатся, этой же командой можно отдельно подтвердить повтор ошибок.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const lock=LockService.getScriptLock();
-    if(!lock.tryLock(1000))throw Error('МТС занят. Повторите позже.');
+    if(!lock.tryLock(30000))throw Error('Другая операция удерживает общую блокировку. Права не изменены; повторите позже.');
     try{
       const latest=mtsRecAccessEnsure_(book);
-      if(latest.state.runId!==plan.state.runId||latest.state.approved)
+      if(latest.state.runId!==plan.state.runId||latest.state.approved||
+        JSON.stringify(latest.rows.map(r=>r[5]))!==JSON.stringify(plan.rows.map(r=>r[5])))
         throw Error('План изменился после подтверждения.');
-      latest.state.approved=true;
-      mtsRecAccessSave_(latest.state);
+      if(retry){
+        for(const i of selection){
+          const row=latest.rows[i];
+          // Retain prior failure in audit; the result cell is updated by the
+          // normal worker. No signature change (only status/time/detail).
+          mtsRecAccessAudit_(latest.state,row[1],'повтор подтверждён',row[7]);
+          latest.sh.getRange(i+2,6,1,3)
+            .setValues([[MTS_RECORD_ACCESS.pending,mtsRecAccessTime_(),'Повтор ошибки подтверждён; '+String(row[7]||'').slice(0,220)]]);
+        }
+        SpreadsheetApp.flush();
+      }
+      // Install before setting the approval gate, so trigger creation failure
+      // does not leave a falsely running job. The next explicit action can
+      // continue any newly queued rows without resending successful ones.
       mtsRecAccessInstallTrigger_();
+      latest.state.approved=true;latest.state.completedAt='';
+      mtsRecAccessSave_(latest.state);
     }finally{lock.releaseLock();}
     return mtsRecAccessRunBatch_();
   }catch(e){mtsRoomsError_(e);}

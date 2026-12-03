@@ -56,7 +56,7 @@ function mtsUnifiedStatusFromMenu(){
     const lines=['Единая автоматизация: '+(s.configured?'НАСТРОЕНА':'ТРЕБУЕТ ПРОВЕРКИ'),
       'Два полных цикла: ~09:15 и ~16:15 по будням, МСК',
       'Автоматическая сверка партнёров: ежедневно ~07:30 МСК, включая выходные',
-      'Новые записи: утром и вечером, независимо от ошибок предшествующих этапов полного цикла',
+      'Новые записи: отдельное расписание, независимо от ошибок предшествующих этапов полного цикла',
       'Проверки и загрузки: каждые 10 минут по настройкам операций (включая ночь)',
       'Установлены: '+(s.present.join(', ')||'нет'),
       'Отсутствуют: '+(s.missing.join(', ')||'нет'),
@@ -77,13 +77,14 @@ function mtsUnifiedStatusFromMenu(){
       const c=mtsRecordingScheduleConfig_();
       const titles={work:'будни 09–18 МСК',always:'круглосуточно',off:'выключено'};
       lines.push('Расписание операций: встречи '+titles[c.meetings]+
-        ', поиск '+titles[c.discover]+', старт MP4 '+titles[c.convert]+
+        ', поиск '+(c.discover==='off'?'выключено':'по отдельному расписанию')+', старт MP4 '+titles[c.convert]+
         ', проверка MP4 '+titles[c.check]+', загрузка Яндекс '+titles[c.upload]+
         ', проверка Яндекс '+titles[c.uploadCheck]);
     }
     if(typeof mtsRecordingDiscoveryState_==='function'){
       const d=mtsRecordingDiscoveryState_();
-      lines.push('Последний завершённый поиск: '+d.lastAt,
+      lines.push('Время поиска записей (будни, МСК): '+d.times.join(', '),
+        'Последний завершённый поиск: '+d.lastAt,
         'Последнее окно поиска: '+d.completedSlot,
         'Новых записей в последнем завершённом поиске: '+d.lastAdded);
     }

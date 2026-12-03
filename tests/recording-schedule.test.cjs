@@ -12,7 +12,7 @@ function fixture({weekday='2026-10-29',hour=10,minute=25,active=true,enabled=tru
   if(autoUpload)properties.set('MTS_RECORD_AUTO_UPLOAD','true');
   if(schedulePolicy)properties.set('MTS_RECORD_WORKFLOW_SCHEDULE_V1',JSON.stringify(schedulePolicy));
   if(completedSlot)properties.set('MTS_RECORD_DISCOVERY_COMPLETED_SLOT',
-    weekday+(hour>=16?'-afternoon':'-morning'));
+    weekday+(hour>=21?'-21:15':hour>=16?'-afternoon':'-morning'));
   const headers=['Статус конвертации','ID конвертации','Яндекс: путь',
     'Яндекс: статус','Яндекс: ошибка','Яндекс: ссылка','ID записи','ID сессии'];
   const rows=active?[['waiting','25','','','','','15','100']]:[['completed','','','Загружено','','','15','100']];
@@ -93,7 +93,7 @@ test('backlog with valid record ID polls, malformed ID does not',()=>{
   assert.equal(f.ctx.mtsRecordingSchedulePending_(),false);
 });
 test('daily discovery calls only recording operations, no partner sync',()=>{
-  const f=fixture();
+  const f=fixture({completedSlot:false});
   const result=f.ctx.mtsRecordingScheduleMorning();
   assert.equal(result.mode,'discover');
   assert.deepEqual(f.calls,['index','discover','check','convert','uploadCheck']);
@@ -174,28 +174,28 @@ test('confirmed failed Yandex upload wakes the poll only when retry is due',()=>
   assert.deepEqual(f.calls,['index','check','convert','upload','uploadCheck']);
   assert.equal(f.calls.includes('discover'),false);
 });
-test('morning and afternoon discovery run independently of idle conversion queue',()=>{
-  const f=fixture({active:false,autoUpload:true});
-  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+test('legacy daily handlers and poll share one discovery per slot',()=>{
+  const f=fixture({active:false,autoUpload:true,completedSlot:false});
   assert.equal(f.ctx.mtsRecordingScheduleMorning().mode,'discover');
-  assert.equal(f.ctx.mtsRecordingScheduleAfternoon().mode,'discover');
-  assert.equal(f.calls.filter(x=>x==='discover').length,2);
+  assert.equal(f.ctx.mtsRecordingScheduleAfternoon().skipped,true);
+  assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+  assert.equal(f.calls.filter(x=>x==='discover').length,1);
 });
 
-test('fallback discovers new recordings at the two daily windows only',()=>{
-  for(const at of [{hour:9,minute:14},{hour:16,minute:14}]){
+test('fallback discovers new recordings at the three daily windows only',()=>{
+  for(const at of [{hour:9,minute:14},{hour:16,minute:14},{hour:21,minute:14}]){
     const f=fixture({...at,active:false,completedSlot:false});
     assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
     assert.deepEqual(f.calls,[],'no discovery before the agreed search time');
   }
-  for(const at of [{hour:9,minute:15},{hour:16,minute:15}]){
+  for(const at of [{hour:9,minute:15},{hour:16,minute:15},{hour:21,minute:15}]){
     const f=fixture({...at,active:false,completedSlot:false});
     const result=f.ctx.mtsRecordingSchedulePoll();
     assert.equal(result.mode,'poll');
     assert.equal(result.discover.added,1);
     assert.deepEqual(f.calls,['index','discover','check','convert','uploadCheck']);
     assert.equal(f.properties.get('MTS_RECORD_DISCOVERY_COMPLETED_SLOT'),
-      '2026-10-29-'+(at.hour===9?'morning':'afternoon'));
+      '2026-10-29-'+(at.hour===9?'morning':at.hour===16?'afternoon':'21:15'));
     const quiet=f.ctx.mtsRecordingSchedulePoll();
     assert.equal(quiet.skipped,true,'no second discovery in the same window');
     assert.equal(f.calls.filter(c=>c==='discover').length,1);
@@ -250,7 +250,7 @@ test('a failed discovery is retried no earlier than 30 minutes within same windo
   assert.equal(f.calls.filter(x=>x==='discover').length,2);
 });
 
-test('weekends and after 18:00 never discover new recordings',()=>{
+test('weekends and gaps before configured slots never discover new recordings',()=>{
   for(const scenario of [
     {weekday:'2026-10-31',hour:10,minute:25},
     {hour:18,minute:0},{hour:8,minute:55}
@@ -343,4 +343,38 @@ test('failure in a recording operation does not suppress independent monitor ref
  f.ctx.mtsMonitorRefresh_=()=>{f.calls.push('monitor');};
  assert.throws(()=>f.ctx.mtsRecordingSchedulePoll(),/temporarily unavailable/);
  assert.ok(f.calls.includes('monitor'));
+});
+
+test('evening discovery does not extend other work-only operations',()=>{
+ const f=fixture({hour:21,minute:15,active:false,completedSlot:false,
+   schedulePolicy:policy({check:'work',upload:'work',uploadCheck:'work'})});
+ assert.equal(f.ctx.mtsRecordingScheduleAllowed_('meetings'),false);
+ assert.equal(f.ctx.mtsRecordingScheduleAllowed_('convert'),false);
+ assert.equal(f.ctx.mtsRecordingScheduleAllowed_('discover'),true);
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.complete,true);
+ assert.deepEqual(f.calls,['index','discover']);
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+ assert.equal(f.triggers.length,0);
+});
+test('editing times in properties takes effect without installing triggers',()=>{
+ const f=fixture({hour:21,minute:15,active:false,completedSlot:false});
+ f.properties.set('MTS_RECORD_DISCOVERY_TIMES','09:15, 16:15, 22:00');
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+ f.properties.set('MTS_RECORD_DISCOVERY_TIMES','21:00,09:15');
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().discover.complete,true);
+ assert.equal(f.properties.get('MTS_RECORD_DISCOVERY_COMPLETED_SLOT'),'2026-10-29-21:00');
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+ assert.equal(f.triggers.length,0);
+});
+test('disabled discovery stays disabled at the evening slot',()=>{
+ const f=fixture({hour:21,minute:15,active:false,completedSlot:false,
+   schedulePolicy:policy({discover:'off'})});
+ assert.equal(f.ctx.mtsRecordingSchedulePoll().skipped,true);
+ assert.deepEqual(f.calls,[]);
+});
+test('custom times are validated, sorted, and reject too-close slots',()=>{
+ const f=fixture();
+ assert.deepEqual(Array.from(f.ctx.mtsRecordingDiscoveryParseTimes_('21:15, 09:15,16:15')),['09:15','16:15','21:15']);
+ for(const bad of ['','9:15','24:00','09:99','09:15,09:15','09:15,09:20','23:45'])
+   assert.throws(()=>f.ctx.mtsRecordingDiscoveryParseTimes_(bad),/MTS_RECORD_DISCOVERY_TIMES/);
 });
