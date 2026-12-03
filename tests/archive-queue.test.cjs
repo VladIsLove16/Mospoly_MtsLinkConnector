@@ -6,6 +6,7 @@ const source=fs.readFileSync(path.join(__dirname,'../src/ArchiveQueue.js'),'utf8
 function fixture({initial=['Не проверена','Не проверена'],history=[],busy=false,submitFails=false,skipFirst=false}={}){
  const rows=initial.map((status,i)=>({row:i+2,rid:String(100+i),sid:String(500+i),id:status==='waiting'?String(900+i):'',status}));
  let remote=history,seq=0,held=false,blocked=busy,fail=submitFails,changedHash=false;
+ const accepted=new Map();
  const props=new Map(),triggers=[],calls=[],comments=[];
  const sh={getSheetId:()=>7};
  const book={getId:()=> 'book'};
@@ -30,14 +31,15 @@ function fixture({initial=['Не проверена','Не проверена'],
        set:(name,value)=>{if(name==='ID конвертации')r.id=String(value);if(name==='Статус конвертации')r.status=value;if(name==='Комментарий')comments.push(value);}};
    },
    mtsArchiveExpConvertPlan_:sel=>{assert.ok(held);calls.push('plan:'+sel.rid);
-     if(blocked){const e=Error('busy');e.mtsArchiveBusy=true;throw e;}
      if(skipFirst&&sel.rid==='100')throw Error('invalid metadata');
-     return {p:{},existing:null};},
+     return {p:{owner:{id:'42'}},existing:null};},
    mtsArchiveExpSubmit_:(sel,plan)=>{assert.ok(held);calls.push('post:'+sel.rid);
      sel.c.set('Статус конвертации','Запрос отправлен — проверить');
      if(fail)throw Error('ambiguous POST');
+     if(blocked){sel.c.set('Статус конвертации','Ожидает лимита МТС');return {deferred:true,kind:'busy',reason:'busy'};}
      const id=String(++seq+1000);sel.c.set('ID конвертации',id);sel.c.set('Статус конвертации','waiting');
-     return {id,status:'waiting'};},
+     accepted.set(id,sel.rid);return {id,status:'waiting'};},
+   mtsRoomsApi_:(method,route)=>{const id=route.split('/').pop();return {id,recordFileId:accepted.get(id)};},
    mtsRecRefresh_:(c,map)=>{assert.ok(held);const id=c.get('ID конвертации');calls.push('check:'+id);
      const match=map&&map.get(id);const status=match?match.state:'completed';c.set('Статус конвертации',status);return status;},
    mtsArchiveExpAdopt_:(sel,x)=>{sel.c.set('ID конвертации',String(x.id));sel.c.set('Статус конвертации',x.state);return x.state;},
@@ -64,16 +66,17 @@ test('queue starts one MP4 then checks it and starts the next in the same tick',
  assert.equal(f.state().completed,2);
  assert.equal(f.triggers.length,0);
 });
-test('existing manually launched MP4 is checked before any new POST',()=>{
+test('existing manually launched MP4 is checked but does not block another POST',()=>{
  const existing={id:900,state:'waiting',recordFile:{id:100,eventSession:{id:500}}};
  const f=fixture({initial:['waiting','Не проверена'],history:[existing]});
- assert.equal(f.run().status,'running');assert.deepEqual(f.calls,['check:900']);
+ assert.equal(f.run().status,'running');assert.deepEqual(f.calls,['check:900','plan:101','post:101']);
+ assert.equal(f.rows[0].status,'waiting');assert.equal(f.rows[1].status,'waiting');
  f.setRemote([{...existing,state:'completed'}]);f.run();
- assert.deepEqual(f.calls,['check:900','check:900','plan:101','post:101']);
+ assert.deepEqual(f.calls,['check:900','plan:101','post:101','check:900','check:1001']);
 });
 test('owner busy defers row, ambiguous POST stops and cancellation never calls POST',()=>{
  const f=fixture({busy:true});
- f.run();assert.equal(f.state().next,2);assert.deepEqual(f.calls,['plan:100']);
+ f.run();assert.deepEqual(f.calls,['plan:100','post:100','plan:101']);assert.equal(f.rows[0].status,'Ожидает лимита МТС');
  f.setBusy(false);f.run();assert.equal(f.state().active.rid,'100');
  const a=fixture({submitFails:true});
  assert.equal(a.run().status,'error');assert.equal(a.rows[0].status,'Запрос отправлен — проверить');
@@ -88,4 +91,13 @@ test('unverified existing job blocks dispatch; changed snapshot and row errors a
  const c=fixture({skipFirst:true});c.run();
  assert.equal(c.rows[0].status,'Архив: требуется проверка');
  assert.equal(c.state().skipped,1);assert.deepEqual(c.calls,['plan:100','plan:101','post:101']);
+});
+
+test('server accepts another MP4 on the same owner while the previous job remains active',()=>{
+ const f=fixture();f.run();
+ f.setRemote([{id:1001,state:'processing',recordFile:{id:100,eventSession:{id:500}}}]);
+ f.run();
+ assert.equal(f.rows[0].status,'processing');
+ assert.equal(f.rows[1].status,'waiting');
+ assert.equal(f.state().started,2);
 });

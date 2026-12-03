@@ -283,6 +283,7 @@ function mtsArchiveExpConvertPlan_(sel,remoteHistory){
   if(s&&s.sid===sel.sid&&(s.phase!=='moved'||p.owner.id!==s.target))
     throw Error('Перенос этой встречи не подтверждён.');
   const history=Array.isArray(remoteHistory)?remoteHistory:mtsArchiveExpRemote_(),exact=mtsArchiveExpExact_(history,sel);
+  if(exact.filter(mtsArchiveExpActive_).length>1)throw Error('Найдено несколько активных MP4 одной записи; требуется проверка.');
   const existing=exact.find(x=>mtsArchiveExpActive_(x))||exact.find(x=>String(x.state).toLowerCase()==='completed');
   if(existing)return {p,existing};
   const status=sel.c.get('Статус конвертации');
@@ -293,12 +294,18 @@ function mtsArchiveExpConvertPlan_(sel,remoteHistory){
   const converted=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+sel.sid+'/converted-records'));
   if(converted.some(x=>!mtsArchiveExpId_(x.recordFile?.id)||String(x.recordFile.id)===sel.rid))
     throw Error('Для сессии есть MP4 без подтверждённой принадлежности другой записи. Проверьте в кабинете МТС.');
-  for(const x of history.filter(mtsArchiveExpActive_)){
-    const id=mtsArchiveExpId_(x.fileSystem?.user?.id||x.user?.id);
-    if(!id)throw Error('Не подтверждён владелец активной конвертации организации.');
-    if(id===p.owner.id){const e=Error('У текущего владельца уже идёт конвертация.');e.mtsArchiveBusy=true;throw e;}
-  }
   return {p,existing:null};
+}
+/** Interpret only explicit rejection metadata; never infer a quota from a
+ * generic error or retry an ambiguous POST. IDs refer to the current job. */
+function mtsArchiveExpPostRejection_(err,rid){
+  const code=Number(err&&err.httpCode),msg=String(err&&err.message||err);
+  const cv=/currentConversionID["']?\s*:\s*["']?([1-9]\d*)/i.exec(msg);
+  const rf=/recordFileId["']?\s*:\s*["']?([1-9]\d*)/i.exec(msg);
+  if([400,409,422].includes(code)&&cv&&rf)
+    return {kind:rf[1]===rid?'existing':'busy',id:cv[1],recordId:rf[1]};
+  if(code===429)return {kind:'rate'};
+  return {kind:'unknown'};
 }
 function mtsArchiveExpSubmit_(sel,plan){
   mtsArchiveExpFresh_(sel);
@@ -307,8 +314,27 @@ function mtsArchiveExpSubmit_(sel,plan){
   c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
   const requestedAt=new Date().toISOString();
   let result;
-  try{result=mtsRoomsApi_('post','records/'+sel.rid+'/conversions',{quality:'720',view:'chat'});}
-  catch(e){c.set('Статус конвертации','Ошибка запуска — проверить вручную');c.set('Комментарий',String(e.message||e).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,450));throw e;}
+  try{result=mtsRoomsApi_('post','records/'+sel.rid+'/conversions',{quality:'720',view:'chat'},{retry429:false});}
+  catch(e){
+    const rejected=mtsArchiveExpPostRejection_(e,sel.rid);
+    if(rejected.kind==='existing'){
+      c.set('ID конвертации',rejected.id);
+      c.set('Статус конвертации','Конвертация уже выполняется');
+      c.set('Комментарий','МТС сообщил существующую конвертацию '+rejected.id+' этой записи; требуется сверка статуса.');
+      return {status:'Конвертация уже выполняется',id:rejected.id,adopted:true};
+    }
+    if(rejected.kind==='busy'||rejected.kind==='rate'){
+      const note=rejected.kind==='busy'?'МТС отклонил запуск: другая запись '+rejected.recordId+
+        ', активная конвертация '+rejected.id+'. Повтор при следующем проходе.':
+        'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
+      c.set('Комментарий',note);
+      c.set('Статус конвертации',rejected.kind==='busy'?'Ожидает лимита МТС':'Ожидает API МТС');
+      SpreadsheetApp.flush();
+      return {status:c.get('Статус конвертации'),deferred:true,reason:note,kind:rejected.kind};
+    }
+    c.set('Статус конвертации','Ошибка запуска — проверить вручную');
+    c.set('Комментарий',mtsArchiveMetaError_(e));throw e;
+  }
   if(!mtsArchiveExpId_(result?.id))throw Error('API не вернул ID конвертации; запрос не повторять.');
   c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
   if(typeof mtsRecTimingStart_==='function')mtsRecTimingStart_(c,String(result.id),requestedAt);

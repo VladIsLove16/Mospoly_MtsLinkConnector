@@ -10,7 +10,7 @@ function mtsRoomsToken_(required = true) {
   if (required && !token) throw new Error('Не задан MTS_TOKEN в Свойствах скрипта.');
   return token || '';
 }
-function mtsRoomsApi_(method, path, payload) {
+function mtsRoomsApi_(method, path, payload, options = {}) {
   const opts = {
     method,
     headers: { 'x-auth-token': mtsRoomsToken_() },
@@ -26,7 +26,7 @@ function mtsRoomsApi_(method, path, payload) {
     const response = UrlFetchApp.fetch(MTS_ROOMS.api + path, opts);
     const status = response.getResponseCode();
     const body = response.getContentText();
-    if (status === 429 && attempt < 2) { Utilities.sleep(2000 * (attempt + 1)); continue; }
+    if (status === 429 && attempt < 2 && options.retry429 !== false) { Utilities.sleep(2000 * (attempt + 1)); continue; }
     if (status < 200 || status >= 300) {
       const err = new Error('API HTTP ' + status + ' [' + path + ']: ' + body.slice(0, 350));
       err.httpCode = status;

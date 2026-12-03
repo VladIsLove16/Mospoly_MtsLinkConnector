@@ -57,7 +57,7 @@ test('archive conversion supports recurring and permanent meetings without invok
    mtsRecSourceFields_:()=>({}),PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})}
  });
  vm.runInContext(src,ctx);
- const p=ctx.mtsArchiveExpConvertPlan_(sel);
+ const p=ctx.mtsArchiveExpConvertPlan_(sel,[{id:99,state:'waiting',fileSystem:{user:{id:42}},recordFile:{id:77,eventSession:{id:88}}}]);
  assert.equal(p.p.owner.id,'42');assert.equal(p.existing,null);assert.equal(p.p.conversionOnly,true);
  ctx.mtsArchiveExpWrite_(sel,p.p);
  assert.equal(values['Тип встречи'],'Постоянная');assert.ok(!writes.includes('Тип встречи'));
@@ -79,4 +79,15 @@ test('archive conversion identity, main queue overlap and unresolved transfer re
  assert.throws(()=>ctx.mtsArchiveExpConversionDetails_(sel,{bookId:'book',eventId:'1',sid:'2',rid:'3',phase:'move-sent'}),/незавершённый/);
  mp4=[{downloadUrl:'https://example.test/record.mp4'}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
  mp4=[{recordFile:{id:3}}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
+});
+
+test('explicit POST rejection distinguishes same record, other record, API throttling and unknown failures',()=>{
+ const ctx=vm.createContext({});vm.runInContext(src,ctx);
+ const err=(httpCode,message)=>Object.assign(Error(message),{httpCode});
+ const pair='{"currentConversionID":900,"recordFileId":3}';
+ assert.equal(ctx.mtsArchiveExpPostRejection_(err(409,pair),'3').kind,'existing');
+ assert.equal(ctx.mtsArchiveExpPostRejection_(err(400,pair),'4').kind,'busy');
+ assert.equal(ctx.mtsArchiveExpPostRejection_(err(429,'too many requests'),'3').kind,'rate');
+ assert.equal(ctx.mtsArchiveExpPostRejection_(err(500,pair),'3').kind,'unknown');
+ assert.equal(ctx.mtsArchiveExpPostRejection_(err(409,'generic conflict'),'3').kind,'unknown');
 });

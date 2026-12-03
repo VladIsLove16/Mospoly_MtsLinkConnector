@@ -1,4 +1,4 @@
-/** Explicitly approved, single-stream archive MP4 worker.
+/** Explicitly approved, server-limited archive MP4 worker.
  * It never changes ownership or permissions and never uploads to Yandex.
  * All POSTs share the existing ScriptLock and write-ahead protection. */
 const MTS_ARCHIVE_QUEUE=Object.freeze({
@@ -34,7 +34,7 @@ function mtsArchiveQueueFinish_(s,status,reason){
 }
 function mtsArchiveQueueStatusName_(status){return String(status||'').trim().toLowerCase();}
 function mtsArchiveQueuePending_(status){
-  return ['','не проверена','новая','найдена','new'].includes(mtsArchiveQueueStatusName_(status));
+  return ['','не проверена','новая','найдена','new','ожидает лимита мтс','ожидает api мтс'].includes(mtsArchiveQueueStatusName_(status));
 }
 function mtsArchiveQueueTerminal_(status){
   return ['completed','failed','error','canceled','cancelled'].includes(mtsArchiveQueueStatusName_(status));
@@ -73,7 +73,7 @@ function mtsArchiveQueueReport_(s){
   return 'Состояние: '+({running:'Работает',completed:'Проход завершён',stopped:'Остановлена',error:'Требуется проверка'}[s.status]||s.status)+
     '\nНовых запусков: '+s.started+'\nЗавершённых при проверке: '+s.completed+
     '\nПропущено: '+s.skipped+'\nСледующая строка: '+s.next+' из '+s.last+
-    (s.active?'\nТекущая запись: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
+    (s.active?'\nПоследний запуск: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
     (s.lastError?'\nПоследняя проблема: '+s.lastError:'');
 }
 /** Identify all possible active archive conversions before any new POST.
@@ -109,7 +109,16 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
     active[0]||exact.find(x=>String(x.state).toLowerCase()==='completed');
   if(saved&&active.length&&String(active[0].id)!==saved)
     throw Error('Активный ID на сервере отличается от сохранённого.');
-  if(!match&&!own)throw Error('Нет подтверждённой конвертации записи '+row.rid+' в истории МТС. Не повторяем запрос.');
+  if(!match&&!own){
+    if(!saved)throw Error('Нет подтверждённой конвертации записи '+row.rid+' в истории МТС. Не повторяем запрос.');
+    // The list contains only unfinished jobs; completed jobs can disappear
+    // between ticks. Validate the exact saved job before refreshing it.
+    const info=mtsRoomsApi_('get','records/conversions/'+encodeURIComponent(saved));
+    const recordId=String(info?.recordFileId||info?.recordFile?.id||'');
+    if(recordId!==row.rid||(info.id!=null&&String(info.id)!==saved)||
+       (info.recordFile?.eventSession?.id!=null&&String(info.recordFile.eventSession.id)!==row.sid))
+      throw Error('API не подтвердил принадлежность сохранённой конвертации записи '+row.rid);
+  }
   let status;
   if(match){
     // Retain original timing when polling the same ID; adoption checks exact binding.
@@ -125,8 +134,8 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
     mtsArchiveQueueSave_(s);
     return true;
   }
-  s.active={rid:row.rid,sid:row.sid,id};
-  s.reason='Ожидается завершение записи '+row.rid+' ('+status+').';
+  // All other active jobs remain durable in their own sheet rows.
+  s.reason='Активна запись '+row.rid+' ('+status+').';
   mtsArchiveQueueSave_(s);
   return false;
 }
@@ -147,69 +156,73 @@ function mtsArchiveQueueTick(e){
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)throw Error('Порядок исходных записей изменился. Запустите очередь заново.');
     if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
     const rows=mtsArchiveQueueRows_(sh),history=mtsArchiveExpRemote_();
-    const active=mtsArchiveQueueActive_(rows,history,s);
+    const active=mtsArchiveQueueActive_(rows,history,s).filter(row=>row.row<=s.last);
     for(const row of active){
       const sel=mtsArchiveQueueSelection_(book,sh,row);
-      if(!mtsArchiveQueuePoll_(sel,row,history,s))return s;
+      mtsArchiveQueuePoll_(sel,row,history,s);
       if(Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)return s;
     }
-    // A previous active snapshot is stale after completing a conversion;
-    // refresh it before selecting a new job and checking account capacity.
-    const remote=active.length?mtsArchiveExpRemote_():history;
-    if(active.length){
-      const fresh=mtsArchiveQueueRows_(sh);
-      if(mtsArchiveQueueActive_(fresh,remote,s).length){
-        s.reason='Ожидание обновления истории МТС.';return mtsArchiveQueueSave_(s);
+    // Active jobs do not block dispatch of different records. The row cursor
+    // rotates after an explicit server refusal, so another owner can proceed.
+    const current=mtsArchiveQueueRows_(sh).filter(row=>row.row<=s.last);
+    const pending=current.filter(row=>mtsArchiveQueuePending_(row.status)&&!row.id);
+    if(!pending.length){
+      if(mtsArchiveQueueActive_(current,history,s).some(row=>!mtsArchiveQueueTerminal_(row.status))){
+        s.reason='Ожидается завершение активных конвертаций.';return mtsArchiveQueueSave_(s);
       }
+      return mtsArchiveQueueFinish_(s,'completed','Все разрешённые записи текущего прохода проверены. Пропущенные требуют отдельной проверки.');
     }
-    const current=mtsArchiveQueueRows_(sh);
+    const candidates=pending.filter(row=>row.row>=s.next).concat(pending.filter(row=>row.row<s.next));
+    const blockedOwners=new Set();
     let tried=0;
-    while(s.next<=s.last&&tried<MTS_ARCHIVE_QUEUE.maxCandidates&&Date.now()-began<MTS_ARCHIVE_QUEUE.runMs){
+    for(const row of candidates){
+      if(tried>=MTS_ARCHIVE_QUEUE.maxCandidates||Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)break;
       if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
-      const row=current[s.next-2];
-      if(!row||row.rid!==snapshot.ids[s.next-2]||row.sid!==snapshot.sessions[s.next-2])
+      if(row.rid!==snapshot.ids[row.row-2]||row.sid!==snapshot.sessions[row.row-2])
         throw Error('Строка изменилась во время выполнения.');
-      if(!mtsArchiveQueuePending_(row.status)||row.id){
-        s.next++;mtsArchiveQueueSave_(s);continue;
-      }
+      s.next=row.row>=s.last?2:row.row+1;
       tried++;
       const sel=mtsArchiveQueueSelection_(book,sh,row);
       let plan;
       try{
         if(!mtsArchiveExpId_(row.sid))throw Error('Отсутствует ID сессии.');
-        plan=mtsArchiveExpConvertPlan_(sel,remote);
+        plan=mtsArchiveExpConvertPlan_(sel,history);
       }catch(err){
         const code=Number(err.httpCode)||0;
-        if(err.mtsArchiveBusy){s.reason='Ожидание свободного лимита владельца записи '+row.rid;return mtsArchiveQueueSave_(s);}
         if([401,403].includes(code))throw err;
         if(code===429||code>=500){s.reason='Временная ошибка проверки МТС; повтор GET на следующем запуске.';return mtsArchiveQueueSave_(s);}
         s.skipped++;s.lastError='Строка '+row.row+': '+mtsArchiveMetaError_(err);
-        // Keep a visible row-specific reason. Never mark a record converted.
         sel.c.set('Комментарий','Архивная очередь: '+s.lastError);
         sel.c.set('Статус конвертации','Архив: требуется проверка');
-        s.next++;mtsArchiveQueueSave_(s);continue;
+        mtsArchiveQueueSave_(s);continue;
       }
       if(plan.existing){
         const status=mtsArchiveExpAdopt_(sel,plan.existing);
         if(mtsArchiveQueueTerminal_(status)){
           if(status==='completed')s.completed++;else s.skipped++;
-          s.next++;mtsArchiveQueueSave_(s);continue;
         }
-        s.active={rid:row.rid,sid:row.sid,id:String(plan.existing.id)};
         s.reason='Найдена существующая конвертация записи '+row.rid;
-        return mtsArchiveQueueSave_(s);
+        mtsArchiveQueueSave_(s);continue;
       }
+      const owner=plan.p?.owner?.id;
+      if(owner&&blockedOwners.has(owner)){mtsArchiveQueueSave_(s);continue;}
       if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены.');
-      // The shared submit writes a durable unknown-POST marker before the request.
-      // An interrupted execution cannot silently submit the same ID again.
       const result=mtsArchiveExpSubmit_(sel,plan);
       SpreadsheetApp.flush();
-      s.started++;s.active={rid:row.rid,sid:row.sid,id:result.id};
-      s.reason='Запущена конвертация записи '+row.rid;
+      if(result.deferred){
+        s.reason=result.reason;s.lastError=result.reason;mtsArchiveQueueSave_(s);
+        if(result.kind==='rate')return s;
+        if(owner)blockedOwners.add(owner);
+        continue;
+      }
+      if(!result.adopted)s.started++;
+      s.active={rid:row.rid,sid:row.sid,id:result.id};
+      s.reason=(result.adopted?'Найдена конвертация записи ':'Запущена конвертация записи ')+row.rid;
+      // One successful submission per tick is a request-rate bound,
+      // not a simultaneous-conversion limit. Next minute dispatches again.
       return mtsArchiveQueueSave_(s);
     }
-    if(s.next>s.last)return mtsArchiveQueueFinish_(s,'completed','Все разрешённые записи текущего прохода проверены. Пропущенные требуют отдельной проверки.');
-    s.reason='Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
+    s.reason=s.reason||'Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
   }catch(err){
     if(s&&s.status==='running'&&(!uid||uid===s.triggerUid))
       return mtsArchiveQueueFinish_(s,'error',mtsArchiveMetaError_(err));
@@ -228,7 +241,7 @@ function mtsArchiveQueueStart(){
     if(!pre.summary.pending&&!pre.summary.active){ui.alert('Нет новых или активных архивных конвертаций.');return {started:false};}
     if(ui.alert('Поток архивной конвертации',
       'Новых записей: '+pre.summary.pending+'\nАктивных/неопределённых: '+pre.summary.active+
-      '\nОдна конвертация архива одновременно (720p, чат). Проверка каждую минуту, следующая после завершения. '+
+      '\nКонвертации 720p, чат. Каждую минуту проверяем активные и пытаемся запустить новые; допустимый параллелизм определяет МТС. '+
       'Владельцы, права и загрузки не меняются. Запустить весь архив?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const s=mtsArchiveExpLock_(()=>{
       mtsArchiveQueueAssertIdle_();
