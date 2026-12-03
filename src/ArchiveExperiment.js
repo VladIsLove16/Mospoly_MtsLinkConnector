@@ -167,6 +167,7 @@ function mtsArchiveExpInspect_(){
 function mtsArchiveExperimentInspect(){return mtsArchiveExpMenu_(()=>{const r=mtsArchiveExpInspect_();SpreadsheetApp.getUi().alert(r.text);return r;});}
 function mtsArchiveExpMenu_(fn){try{return fn();}catch(e){mtsRoomsError_(e);throw e;}}
 function mtsArchiveExperimentMove(){return mtsArchiveExpMenu_(()=>{
+  if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
   const sel=mtsArchiveExpSelected_(),ui=SpreadsheetApp.getUi();
   const pre=mtsArchiveExpLock_(()=>{
     if(mtsArchiveExpState_())throw Error('Уже есть незавершённый эксперимент. Сначала восстановите исходного владельца.');
@@ -203,6 +204,7 @@ function mtsArchiveExperimentMove(){return mtsArchiveExpMenu_(()=>{
   ui.alert(result.text);return result;
 });}
 function mtsArchiveExperimentRestore(){return mtsArchiveExpMenu_(()=>{
+  if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
   const sel=mtsArchiveExpSelected_(),ui=SpreadsheetApp.getUi();
   const pre=mtsArchiveExpLock_(()=>{
     const state=mtsArchiveExpState_();
@@ -271,12 +273,12 @@ function mtsArchiveExpConversionDetails_(sel,state){
   return {eventId,owner,members,record,recordOwner:String(observed.id||''),
     recordEmail:String(observed.email||''),conversionOnly:true};
 }
-function mtsArchiveExpConvertPlan_(sel){
+function mtsArchiveExpConvertPlan_(sel,remoteHistory){
   const s=mtsArchiveExpState_();
   const p=mtsArchiveExpConversionDetails_(sel,s);
   if(s&&s.sid===sel.sid&&(s.phase!=='moved'||p.owner.id!==s.target))
     throw Error('Перенос этой встречи не подтверждён.');
-  const history=mtsArchiveExpRemote_(),exact=mtsArchiveExpExact_(history,sel);
+  const history=Array.isArray(remoteHistory)?remoteHistory:mtsArchiveExpRemote_(),exact=mtsArchiveExpExact_(history,sel);
   const existing=exact.find(x=>mtsArchiveExpActive_(x))||exact.find(x=>String(x.state).toLowerCase()==='completed');
   if(existing)return {p,existing};
   const status=sel.c.get('Статус конвертации');
@@ -290,32 +292,38 @@ function mtsArchiveExpConvertPlan_(sel){
   for(const x of history.filter(mtsArchiveExpActive_)){
     const id=mtsArchiveExpId_(x.fileSystem?.user?.id||x.user?.id);
     if(!id)throw Error('Не подтверждён владелец активной конвертации организации.');
-    if(id===p.owner.id)throw Error('У текущего владельца уже идёт конвертация.');
+    if(id===p.owner.id){const e=Error('У текущего владельца уже идёт конвертация.');e.mtsArchiveBusy=true;throw e;}
   }
   return {p,existing:null};
 }
+function mtsArchiveExpSubmit_(sel,plan){
+  mtsArchiveExpFresh_(sel);
+  const c=sel.c;
+  mtsArchiveExpWrite_(sel,plan.p);
+  c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
+  const requestedAt=new Date().toISOString();
+  let result;
+  try{result=mtsRoomsApi_('post','records/'+sel.rid+'/conversions',{quality:'720',view:'chat'});}
+  catch(e){c.set('Статус конвертации','Ошибка запуска — проверить вручную');c.set('Комментарий',String(e.message||e).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,450));throw e;}
+  if(!mtsArchiveExpId_(result?.id))throw Error('API не вернул ID конвертации; запрос не повторять.');
+  c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
+  if(typeof mtsRecTimingStart_==='function')mtsRecTimingStart_(c,String(result.id),requestedAt);
+  return {status:'waiting',id:String(result.id)};
+}
 function mtsArchiveExperimentConvert(){return mtsArchiveExpMenu_(()=>{
+  if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
   const sel=mtsArchiveExpSelected_(),ui=SpreadsheetApp.getUi();
-  const pre=mtsArchiveExpLock_(()=>mtsArchiveExpConvertPlan_(sel));
+  const pre=mtsArchiveExpLock_(()=>{if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();return mtsArchiveExpConvertPlan_(sel);});
   if(ui.alert('Конвертация архивной записи',mtsArchiveExpDescribe_(sel,pre.p)+
     (pre.existing?'\nНайдена существующая конвертация. Записать её статус?':'\nЗапустить одну конвертацию MP4 (720p, чат)?'),
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
   const result=mtsArchiveExpLock_(()=>{
+    if(typeof mtsArchiveQueueAssertIdle_==='function')mtsArchiveQueueAssertIdle_();
     const plan=mtsArchiveExpConvertPlan_(sel);
     if(plan.p.eventId!==pre.p.eventId||plan.p.owner.id!==pre.p.owner.id)throw Error('Мероприятие изменилось после подтверждения.');
     if(plan.existing)return {status:mtsArchiveExpAdopt_(sel,plan.existing),adopted:true};
     if(pre.existing)throw Error('Существующая конвертация исчезла; новый запрос не отправлен.');
-    const c=sel.c;
-    mtsArchiveExpWrite_(sel,plan.p);
-    c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
-    const requestedAt=new Date().toISOString();
-    let result;
-    try{result=mtsRoomsApi_('post','records/'+sel.rid+'/conversions',{quality:'720',view:'chat'});}
-    catch(e){c.set('Статус конвертации','Ошибка запуска — проверить вручную');c.set('Комментарий',String(e.message||e).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,450));throw e;}
-    if(!mtsArchiveExpId_(result?.id))throw Error('API не вернул ID конвертации; запрос не повторять.');
-    c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
-    if(typeof mtsRecTimingStart_==='function')mtsRecTimingStart_(c,String(result.id),requestedAt);
-    return {status:'waiting',id:String(result.id)};
+    return mtsArchiveExpSubmit_(sel,plan);
   });
   ui.alert('Статус: '+result.status+(result.id?'\nID конвертации: '+result.id:''));return result;
 });}

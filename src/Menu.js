@@ -86,6 +86,9 @@ function onOpen(){
       .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
       .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
       .addItem('Конвертировать — одна запись', 'mtsLogged_mtsArchiveExperimentConvert')
+      .addItem('Конвертировать архив — автоматически', 'mtsLogged_mtsArchiveQueueStart')
+      .addItem('Статус очереди архива', 'mtsLogged_mtsArchiveQueueStatus')
+      .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
       .addItem('Проверить конвертацию — одна запись', 'mtsLogged_mtsArchiveExperimentCheck')
       .addItem('Вернуть исходного владельца — одна запись', 'mtsLogged_mtsArchiveExperimentRestore'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
@@ -615,3 +618,7 @@ function mtsLogged_mtsAccountsAddBulkFromMenu(){
 function mtsLogged_mtsRecDurationRepairFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Сверить длительность с МТС — автоматически',()=>mtsRecDurationRepairFromMenu());}
 function mtsLogged_mtsRecDurationRepairStatusFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Статус сверки длительности',()=>mtsRecDurationRepairStatusFromMenu(),true);}
 function mtsLogged_mtsRecDurationRepairStopFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Остановить сверку длительности',()=>mtsRecDurationRepairStopFromMenu());}
+
+function mtsLogged_mtsArchiveQueueStart(){return mtsMenuAuditRun_('Архивная конвертация','Конвертировать архив — автоматически',()=>mtsArchiveQueueStart());}
+function mtsLogged_mtsArchiveQueueStatus(){return mtsMenuAuditRun_('Архивная конвертация','Статус очереди архива',()=>mtsArchiveQueueStatus(),true);}
+function mtsLogged_mtsArchiveQueueStop(){return mtsMenuAuditRun_('Архивная конвертация','Остановить очередь архива',()=>mtsArchiveQueueStop());}

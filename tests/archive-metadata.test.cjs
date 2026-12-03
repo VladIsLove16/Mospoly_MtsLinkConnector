@@ -25,10 +25,11 @@ test('archive source metadata verifies ID, preserves known values, never sends m
 });
 
 test('archive layout keeps conversion start visible before elapsed duration',()=>{
- const ctx=vm.createContext({});vm.runInContext(src,ctx);
- const visible=vm.runInContext('MTS_ARCHIVE_VISIBLE',ctx);
- assert.equal(visible.indexOf('Конвертация: начало UTC'),visible.indexOf('Время конвертации')-1);
- assert.ok(visible.includes('Конвертация: начало UTC'));
+ const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/RecordingSheetLayout.js'),'utf8'),ctx);vm.runInContext(src,ctx);
+ const visible=ctx.mtsArchiveVisible_();
+ assert.equal(visible.indexOf('Конвертация: начало МСК'),visible.indexOf('Время конвертации')-1);
+ assert.ok(visible.includes('ID записи'));assert.ok(visible.includes('ID сессии'));
+ assert.ok(!visible.includes('Конвертация: начало UTC'));
 });
 
 function jobFixture({errors=[],filledRows=[],count=3,advance=0}={}){

@@ -1,45 +1,34 @@
 /** Archive layout and bounded metadata recovery for archive and main journal. */
-const MTS_ARCHIVE_VISIBLE=Object.freeze([
-  'Название записи','Дата записи','Длительность записи','Размер исходной записи, МБ',
-  'Исходный владелец','Владелец по API','Тип встречи','ID мероприятия','ID сессии','ID записи',
-  'Статус конвертации','Прогресс конвертации, %','Конвертация: начало UTC','Время конвертации','Размер MP4, МБ',
-  'МТС: просмотр записи','MP4 ссылка','Яндекс: статус','Яндекс: открыть файл',
-  'МТС: диагностика','Комментарий'
-]);
+/** Archive-specific fields follow the common recording schema. */
+function mtsArchiveVisible_(){
+  return MTS_REC_LAYOUT.visible.concat(['Исходный владелец','Владелец по API','Тип встречи','ID мероприятия','MP4 ссылка','Комментарий']);
+}
 function mtsArchiveTotalDuration_(seconds){
   const n=Math.floor(Math.max(0,Number(seconds)||0)/60);
   return Math.floor(n/1440)+' суток '+Math.floor(n%1440/60)+' часов '+n%60+' минут';
 }
 function mtsArchiveLayout_(sh){
   if(sh.getName()!==MTS_ARCHIVE_REC.sheet)throw Error('Это не архивный лист.');
-  const headers=()=>sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
-  const initial=headers();
-  // Preserve all technical fields for shared conversion code. Reorder columns
-  // as columns, not copied values: notes, hyperlinks and formats move with them.
-  const visible=MTS_ARCHIVE_VISIBLE.filter(h=>initial.includes(h));
-  sh.showColumns(1,initial.length);
-  for(let i=0;i<visible.length;i++){
-    const at=headers().indexOf(visible[i])+1;
-    if(at!==i+1)sh.moveColumns(sh.getRange(1,at,sh.getMaxRows(),1),i+1);
+  mtsArchiveEnsureMoscow_(sh);
+  mtsRecLayoutArrange_(sh);
+  const c=mtsRecColumns_(sh),n=sh.getLastRow()-1;
+  // Common columns have identical order; archive-only fields remain at right.
+  for(const name of ['Исходный владелец','Владелец по API','Тип встречи','ID мероприятия']){
+    const col=c[mtsRoomsNormalize_(name)];
+    if(col){sh.showColumns(col);sh.setColumnWidth(col,name==='Тип встречи'?145:190);}
   }
-  if(initial.length>visible.length)sh.hideColumns(visible.length+1,initial.length-visible.length);
-  const c=headers(),n=sh.getLastRow()-1;
+  for(const name of ['MP4 ссылка','Комментарий']){
+    const col=c[mtsRoomsNormalize_(name)];if(col)sh.showColumns(col);
+  }
+  for(const name of ['ID исходного аккаунта','ID владельца по API','Источник сведений о владельце','Есть в МТС Записи','Дата поиска']){
+    const col=c[mtsRoomsNormalize_(name)];if(col)sh.hideColumns(col);
+  }
   if(n>0){
-    const raw=c.indexOf('Длительность записи, с')+1,display=c.indexOf('Длительность записи')+1;
-    const bytes=c.indexOf('Размер исходной записи, байт')+1,mb=c.indexOf('Размер исходной записи, МБ')+1;
-    const dur=sh.getRange(2,raw,n,1).getValues();
-    const out=sh.getRange(2,display,n,1);
-    out.setNumberFormat('@');
-    out.setValues(dur.map(x=>[mtsRecDurationDisplay_(x[0])]));
-    sh.getRange(2,mb,n,1).setValues(sh.getRange(2,bytes,n,1).getValues().map(x=>[mtsRecMegabytes_(x[0])])).setNumberFormat('0.00');
+    sh.getRange(2,c[mtsRoomsNormalize_('Длительность записи')],n,1).setNumberFormat('@');
+    sh.getRange(2,c[mtsRoomsNormalize_('Конвертация: начало UTC')],n,1).setNumberFormat('@');
+    sh.getRange(2,c[mtsRoomsNormalize_('Конвертация: завершение UTC')],n,1).setNumberFormat('@');
   }
-  sh.setFrozenRows(1);
-  sh.setColumnWidth(1,360);
-  sh.setColumnWidth(2,165);
-  sh.setColumnWidth(3,125);
-  sh.setColumnWidth(4,160);
-  const startCol=c.indexOf('Конвертация: начало UTC')+1;
-  if(startCol>0)sh.setColumnWidth(startCol,190);
+  mtsRecTimingMoscowBackfill_(sh);
 }
 function mtsArchiveMetadataSummary_(sh){
   const cols=mtsRecColumns_(sh),n=sh.getLastRow()-1;

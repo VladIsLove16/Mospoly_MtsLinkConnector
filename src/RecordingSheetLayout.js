@@ -5,14 +5,15 @@
  */
 const MTS_REC_LAYOUT=Object.freeze({
   visible: [
-    'Дисциплина','Преподаватель','Аккаунт','Дата записи','Название записи','ID записи',
+    'Дисциплина','Преподаватель','ID записи','Дата записи','Название записи',
     'МТС: просмотр записи','Длительность записи','Размер исходной записи, МБ',
-    'Статус конвертации','МТС: действие','МТС: диагностика',
-    'Прогресс конвертации, %','Время конвертации','Размер MP4, МБ',
-    'Яндекс: статус','Яндекс: открыть файл','Яндекс: размер, МБ','Яндекс: ошибка'
+    'Статус конвертации','Прогресс конвертации, %','Конвертация: начало МСК',
+    'Время конвертации','Размер MP4, МБ','Яндекс: статус','Яндекс: открыть файл',
+    'Яндекс: размер, МБ','Яндекс: ошибка','Аккаунт','ID сессии','ID конвертации',
+    'МТС: действие','МТС: диагностика'
   ],
   hidden: [
-    'ID сессии','ID конвертации','MP4 ссылка','Размер MP4, байт',
+    'MP4 ссылка','Размер MP4, байт',
     'Длительность записи, с','Конвертация: начало UTC',
     'Конвертация: завершение UTC','Конвертация: источник времени',
     'Размер исходной записи, байт','Яндекс: размер, байт',
@@ -100,7 +101,7 @@ function mtsRecLayoutArrange_(sh) {
   }
   // Only visible presentation columns: never change numeric precision/values.
   if(typeof sh.setColumnWidth==='function'){
-    const widths=[250,240,195,165,300,115,190,140,150,165,180,370,170,150,135,160,190,145,260];
+    const widths=[250,240,125,175,300,190,140,150,165,170,190,150,135,160,190,145,260,195,125,125,180,370];
     widths.forEach((width,i)=>sh.setColumnWidth(i+1,width));
   }
   return {moved,visible:MTS_REC_LAYOUT.visible.length,hidden:MTS_REC_LAYOUT.hidden.length,
@@ -117,7 +118,7 @@ function mtsRecLayoutSetupFromMenu() {
       'МТС Линк и Яндекс Диск при этой настройке не вызываются.',
       ui.ButtonSet.YES_NO);
     if(answer!==ui.Button.YES)return;
-    const lock=LockService.getDocumentLock()||LockService.getScriptLock();
+    const lock=typeof LockService.getScriptLock==='function'?LockService.getScriptLock():LockService.getDocumentLock();
     if(!lock.tryLock(30000))throw new Error('Другая операция уже выполняется.');
     let result,sh;
     try{
@@ -127,6 +128,7 @@ function mtsRecLayoutSetupFromMenu() {
       sh=mtsRecSheet_();
       mtsYdEnsureColumns_(sh);
       result=mtsRecLayoutArrange_(sh);
+      if(typeof mtsRecTimingMoscowBackfill_==='function')mtsRecTimingMoscowBackfill_(sh);
     }finally{lock.releaseLock();}
     SpreadsheetApp.setActiveSheet(sh);
     ui.alert('Лист «МТС Записи» настроен.\n'+

@@ -43,11 +43,32 @@ function mtsRecTimingText_(ms){
   return [Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60]
     .map(x=>String(x).padStart(2,'0')).join(':');
 }
+function mtsRecTimingMoscow_(value){
+  const iso=mtsRecTimingIso_(value);
+  return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'):'';
+}
+/** Derive a visible date/time from the original UTC timestamp, never
+ * reinterpret a date without its timezone or overwrite the UTC source. */
+function mtsRecTimingMoscowBackfill_(sh){
+  const cols=mtsRecColumns_(sh),raw=cols[mtsRoomsNormalize_(MTS_REC_TIMING.start)],
+    display=cols[mtsRoomsNormalize_('Конвертация: начало МСК')];
+  if(!raw||!display)return 0;
+  if(sh.getMaxRows()>1)sh.getRange(2,display,sh.getMaxRows()-1,1).setNumberFormat('@');
+  const n=sh.getLastRow()-1;
+  if(n<1)return 0;
+  const values=sh.getRange(2,raw,n,1).getValues();
+  const out=values.map(x=>[mtsRecTimingMoscow_(x[0] instanceof Date?x[0].toISOString():x[0])]);
+  sh.getRange(2,display,n,1).setValues(out);
+  return out.filter(x=>x[0]).length;
+}
 function mtsRecTimingWrite_(c,fields){
-  if(!mtsRecTimingCols_(c))return false;
+  const cols=mtsRecTimingCols_(c);
+  if(!cols)return false;
   try{
     for(const [name,value] of Object.entries(fields))
       c.set(name,String(value==null?'':value));
+    if(Object.hasOwn(fields,MTS_REC_TIMING.start)&&cols[mtsRoomsNormalize_('Конвертация: начало МСК')])
+      c.set('Конвертация: начало МСК',mtsRecTimingMoscow_(fields[MTS_REC_TIMING.start]));
     return true;
   }catch(e){
     Logger.log('Время MP4: не удалось записать метаданные: '+

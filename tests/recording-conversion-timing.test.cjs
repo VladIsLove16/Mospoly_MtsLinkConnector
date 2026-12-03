@@ -195,3 +195,14 @@ test('MTS compact timezone offsets are accepted as valid server times',()=>{
  assert.equal(f.ctx.mtsRecTimingFromRemote_(f.c,info),true);
  assert.equal(f.c.get('Время конвертации'),'01:23:45');
 });
+
+test('visible Moscow start is derived from UTC, including midnight rollover',()=>{
+ const f=fixture();
+ f.ctx.Utilities={formatDate:(date,zone,format)=>{
+   assert.equal(zone,'Europe/Moscow');assert.equal(format,'dd.MM.yyyy HH:mm:ss');
+   const d=new Date(date.getTime()+3*3600000);
+   return d.toISOString().slice(0,19);
+ }};
+ assert.equal(f.ctx.mtsRecTimingMoscow_('2026-12-03T22:30:45Z'),'2026-12-04T01:30:45');
+ assert.equal(f.ctx.mtsRecTimingMoscow_('2026-12-03 22:30:45'),'');
+});

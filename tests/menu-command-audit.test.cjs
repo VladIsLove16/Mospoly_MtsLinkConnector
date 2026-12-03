@@ -68,10 +68,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 113 commands are routed through declared static journal wrappers',()=>{
+test('all 116 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,113);
+ assert.equal(f.items.length,116);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);

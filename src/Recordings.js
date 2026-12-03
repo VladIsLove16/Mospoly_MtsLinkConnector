@@ -481,6 +481,8 @@ function mtsRecSheet_() {
   const elapsedCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('Время конвертации')];
   if(elapsedCol&&typeof sh.getMaxRows==='function'&&sh.getMaxRows()>1)
     sh.getRange(2,elapsedCol,sh.getMaxRows()-1,1).setNumberFormat('@');
+  if(newColumns.has(mtsRoomsNormalize_('Конвертация: начало МСК'))&&typeof mtsRecTimingMoscowBackfill_==='function')
+    mtsRecTimingMoscowBackfill_(sh);
   // Persist ISO timestamps as TEXT; Google Sheets must never convert them
   // into locale-dependent dates or time-zone-shifted display values.
   for(const name of ['Конвертация: начало UTC','Конвертация: завершение UTC']){

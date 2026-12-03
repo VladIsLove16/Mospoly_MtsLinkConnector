@@ -113,10 +113,22 @@ function mtsArchiveSheet_(book,create){
     sh.setFrozenRows(1);
   }else{
     const found=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
-    if(found.length!==headers.length||headers.some(h=>found.filter(x=>x===h).length!==1))
+    // Legacy archive may lack only the new derived Moscow-time column.
+    const optional='Конвертация: начало МСК';
+    const expected=headers.filter(h=>h!==optional||found.includes(optional));
+    if(found.length!==expected.length||expected.some(h=>found.filter(x=>x===h).length!==1))
       throw Error('Лист «'+MTS_ARCHIVE_REC.sheet+'» имеет другую структуру. Не перезаписываем данные.');
+    if(create&&headers.includes(optional)&&!found.includes(optional))mtsArchiveEnsureMoscow_(sh);
   }
   return sh;
+}
+function mtsArchiveEnsureMoscow_(sh){
+  const name='Конвертация: начало МСК',headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
+  if(headers.includes(name))return;
+  const col=sh.getLastColumn()+1;
+  if(col>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
+  sh.getRange(1,col).setValue(name).setFontWeight('bold');
+  if(typeof mtsRecTimingMoscowBackfill_==='function')mtsRecTimingMoscowBackfill_(sh);
 }
 function mtsArchiveImport_(book,records,owner,permanent){
   const sh=mtsArchiveSheet_(book,true),headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
@@ -146,8 +158,8 @@ function mtsArchiveImport_(book,records,owner,permanent){
     const start=sh.getLastRow()+1,end=start+rows.length-1;
     if(end>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),end-sh.getMaxRows());
     for(const h of ['ID записи','ID сессии','ID мероприятия','ID исходного аккаунта',
-      'ID владельца по API','Длительность записи','Дата записи'])
-      sh.getRange(start,headers.indexOf(h)+1,rows.length,1).setNumberFormat('@');
+      'ID владельца по API','Длительность записи','Дата записи','Конвертация: начало МСК','Конвертация: начало UTC','Конвертация: завершение UTC','Время конвертации'])
+      if(headers.includes(h))sh.getRange(start,headers.indexOf(h)+1,rows.length,1).setNumberFormat('@');
     sh.getRange(start,1,rows.length,headers.length).setValues(rows);
   }
   return {sh,found:records.length,added:rows.length,existing:skipped,overlap,duration,unknownDuration};
