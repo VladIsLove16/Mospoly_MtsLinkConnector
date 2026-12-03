@@ -156,3 +156,63 @@ test('all registers share requested process order; commission source is not misl
  assert.equal(sh.columns.find(x=>x.heading==='МТС: исходная ссылка').recordA,'value:МТС: исходная ссылка');
  assert.equal(sh.columns.find(x=>x.heading==='МТС: просмотр записи').hidden,false);
 });
+
+test('three-sheet setup creates missing columns, normalizes known headings, preserves legacy fields and is repeatable',()=>{
+ const f=setup(),names=['МТС Записи','МТС Архив записей','Комиссионные записи'];
+ const mk=(name,headings)=>{
+   const sh=new Sheet(headings.map(heading=>({heading,recordA:'value:'+heading})));
+   sh.getName=()=>name;
+   let capacity=headings.length;
+   sh.getMaxColumns=()=>capacity;
+   sh.insertColumnsAfter=(at,n)=>{assert.equal(at,capacity);capacity+=n;};
+   const range=sh.getRange.bind(sh);
+   sh.getRange=(row,col,n,width)=>{
+     const r=range(row,col);
+     r.setValue=value=>{assert.equal(row,1);sh.columns[col-1].heading=value;return r;};
+     r.setValues=values=>{
+       assert.equal(row,1);assert.equal(values.length,1);assert.equal(values[0].length,width);
+       for(let i=0;i<width;i++){
+         assert.ok(col+i<=capacity);assert.equal(sh.columns[col+i-1],undefined);
+         sh.columns[col+i-1]={heading:values[0][i],hidden:false};
+       }
+       return r;
+     };
+     return r;
+   };
+   return sh;
+ };
+ const sheets=[
+   mk(names[0],['Дисциплина','ID записи','Моя метка']),
+   mk(names[1],f.visible.concat(f.technical).filter(h=>h!=='Конвертация: начало МСК').map(h=>h==='Дата записи'?' Дата записи ':h)),
+   mk(names[2],['МТС: исходная ссылка','Ссылка из старого листа','Конвертация: начало МСК'])
+ ];
+ const backfills=[];
+ let released=0;
+ Object.assign(f.ctx,{
+   LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{released++;}})},
+   mtsArchiveLayout_:sh=>f.ctx.mtsRecLayoutArrange_(sh),
+   mtsRecTimingMoscowBackfill_:sh=>backfills.push(sh.getName())
+ });
+ f.ctx.SpreadsheetApp.getActiveSpreadsheet=()=>({getSheetByName:n=>sheets.find(sh=>sh.getName()===n)});
+ const result=f.ctx.mtsRecLayoutAllFromMenu();
+ assert.deepEqual(Array.from(result.sheets),names);
+ for(const sh of sheets){
+   const layout=f.ctx.mtsRecLayoutForSheet_(sh);
+   assert.deepEqual(sh.columns.slice(0,layout.visible.length).map(x=>x.heading),Array.from(layout.visible));
+ }
+ assert.equal(sheets[1].columns.find(x=>x.heading==='Дата записи').recordA,'value: Дата записи ');
+ assert.equal(sheets[2].columns.find(x=>x.heading==='Ссылка из старого листа').recordA,'value:Ссылка из старого листа');
+ assert.equal(sheets[2].columns.find(x=>x.heading==='МТС: исходная ссылка').recordA,'value:МТС: исходная ссылка');
+ assert.equal(sheets[2].columns.find(x=>x.heading==='Конвертация: начало МСК').recordA,'value:Конвертация: начало МСК');
+ assert.ok(!backfills.includes(names[2]));
+ const before=sheets.map(sh=>sh.moves.length);
+ f.ctx.mtsRecLayoutAllFromMenu();
+ assert.deepEqual(sheets.map(sh=>sh.moves.length),before);
+ assert.equal(released,2);
+ // A duplicate in the last sheet must block changes to all earlier sheets.
+ sheets[0].columns.find(x=>x.heading==='Комментарий').heading='Пользовательская заметка';
+ sheets[2].columns.push({heading:' ID записи '});
+ assert.throws(()=>f.ctx.mtsRecLayoutAllFromMenu(),/Комиссионные записи: Повторяющийся заголовок/);
+ assert.equal(sheets[0].columns.some(x=>x.heading==='Комментарий'),false);
+ assert.equal(released,3);
+});
