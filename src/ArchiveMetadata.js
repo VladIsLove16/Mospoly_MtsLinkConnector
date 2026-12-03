@@ -1,4 +1,4 @@
-/** Archive-only layout and bounded, read-only MTS metadata recovery. */
+/** Archive layout and bounded metadata recovery for archive and main journal. */
 const MTS_ARCHIVE_VISIBLE=Object.freeze([
   'Название записи','Дата записи','Длительность записи','Размер исходной записи, МБ',
   'Исходный владелец','Владелец по API','Тип встречи','ID мероприятия','ID сессии','ID записи',
@@ -90,7 +90,7 @@ function mtsArchiveFillMetadataRow_(c){
   }
   return filled;
 }
-/** Persistent, archive-only job. The recurring trigger is also a watchdog
+/** Persistent metadata job (one archive or main journal pass at a time). The recurring trigger is also a watchdog
  * if an execution is interrupted before it can return normally. */
 const MTS_ARCHIVE_META_JOB=Object.freeze({
   key:'MTS_ARCHIVE_METADATA_JOB_V2',cancel:'MTS_ARCHIVE_METADATA_CANCEL_V2',
@@ -110,14 +110,16 @@ function mtsArchiveMetaClean_(uid){
     if(t.getHandlerFunction()===MTS_ARCHIVE_META_JOB.handler&&String(t.getUniqueId())===String(uid))
       ScriptApp.deleteTrigger(t);
 }
-function mtsArchiveMetaSnapshot_(sh){
-  const n=sh.getLastRow()-1,cols=mtsRecColumns_(sh);
+function mtsArchiveMetaSnapshot_(sh,last){
+  const actual=sh.getLastRow();
+  if(last!=null&&actual<last)throw Error('Исходные строки удалены. Запустите сверку заново.');
+  const n=(last==null?actual:last)-1,cols=mtsRecColumns_(sh);
   const col=cols[mtsRoomsNormalize_('ID записи')],sid=cols[mtsRoomsNormalize_('ID сессии')];
   if(!col||!sid)throw Error('Нет ID записи или сессии.');
   const ids=n>0?sh.getRange(2,col,n,1).getDisplayValues().map(r=>String(r[0]).trim()):[];
   const sessions=n>0?sh.getRange(2,sid,n,1).getDisplayValues().map(r=>String(r[0]).trim()):[];
   if(ids.some(x=>!/^[1-9]\d*$/.test(x))||new Set(ids).size!==ids.length)
-    throw Error('В архиве есть пустые, повторяющиеся или некорректные ID записей.');
+    throw Error('На листе есть пустые, повторяющиеся или некорректные ID записей.');
   const hash=Utilities.base64EncodeWebSafe(Utilities.computeDigest(
     Utilities.DigestAlgorithm.SHA_256,JSON.stringify([ids,sessions])));
   return {ids,sessions,hash,last:n+1};
@@ -137,11 +139,63 @@ function mtsArchiveMetaFinish_(s,status,reason){
 function mtsArchiveMetaCancelled_(s){
   return mtsArchiveMetaProps_().getProperty(MTS_ARCHIVE_META_JOB.cancel)===s.id;
 }
-function mtsArchiveMetaFormat_(sh){
+/** Always verify the original online-file ID, including any returned
+ * session binding. Neither cached seconds nor legacy display are evidence. */
+function mtsRecRepairDurationRow_(c){
+  const id=c.get('ID записи'),sid=c.get('ID сессии');
+  if(!/^[1-9]\d*$/.test(id)||!/^[1-9]\d*$/.test(sid))
+    throw Error('Нет подтверждённых ID записи и сессии.');
+  const fields=mtsRoomsApi_('get','fileSystem/file/'+encodeURIComponent(id));
+  if(String(fields?.id||'')!==id||
+     (fields.eventSession?.id!=null&&String(fields.eventSession.id)!==sid))
+    throw Error('API не подтвердил идентификатор исходного файла.');
+  const seconds=Number(mtsRecSourceFields_(fields)['Длительность записи, с']);
+  if(!Number.isFinite(seconds)||seconds<=0)
+    throw Error('API не вернул подтверждённую длительность записи.');
+  if(c.get('ID записи')!==id||c.get('ID сессии')!==sid)
+    throw Error('Строка изменилась во время запроса к МТС.');
+  const display=mtsRecDurationDisplay_(seconds);
+  const changed=Number(c.get('Длительность записи, с'))!==seconds||
+    c.get('Длительность записи')!==display;
+  // Context mirrors duration display from the raw numeric value.
+  if(changed)c.set('Длительность записи, с',seconds);
+  return changed?1:0;
+}
+function mtsRecDurationTarget_(book){
+  const sh=book.getSheetByName(MTS_REC.sheetName);
+  if(!sh)throw Error('Нет листа «МТС Записи».');
+  const required=['ID записи','ID сессии','Длительность записи, с','Длительность записи'];
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(mtsRoomsNormalize_);
+  for(const name of required)
+    if(headers.filter(x=>x===mtsRoomsNormalize_(name)).length!==1)
+      throw Error('Лист «МТС Записи»: отсутствует или повторяется столбец «'+name+'».');
+  return sh;
+}
+function mtsRecDurationExistingSheet_(){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  return {book,sh:mtsRecDurationTarget_(book)};
+}
+function mtsArchiveMetaTarget_(mode){
+  return mode==='duration'?mtsRecDurationExistingSheet_():mtsArchiveExistingSheet_();
+}
+function mtsArchiveMetaSummaryFor_(sh,mode,last){
+  if(mode!=='duration')return mtsArchiveMetadataSummary_(sh);
+  const n=Math.max(0,last-1),cols=mtsRecColumns_(sh);
+  const raw=n?sh.getRange(2,cols[mtsRoomsNormalize_('Длительность записи, с')],n,1).getValues():[];
+  const shown=n?sh.getRange(2,cols[mtsRoomsNormalize_('Длительность записи')],n,1).getDisplayValues():[];
+  let mismatch=0,missing=0;
+  raw.forEach((v,i)=>{
+    const expected=mtsRecDurationDisplay_(v[0]);
+    if(!expected)missing++;
+    else if(expected!==shown[i][0])mismatch++;
+  });
+  return {total:n,missingDuration:missing,mismatch};
+}
+function mtsArchiveMetaFormat_(sh,mode){
   const c=mtsRecColumns_(sh),n=sh.getLastRow()-1;
   if(n>0){
     sh.getRange(2,c[mtsRoomsNormalize_('Длительность записи')],n,1).setNumberFormat('@');
-    sh.getRange(2,c[mtsRoomsNormalize_('Размер исходной записи, МБ')],n,1).setNumberFormat('0.00');
+    if(mode!=='duration')sh.getRange(2,c[mtsRoomsNormalize_('Размер исходной записи, МБ')],n,1).setNumberFormat('0.00');
   }
 }
 function mtsArchiveMetadataTick(e){
@@ -157,10 +211,11 @@ function mtsArchiveMetadataTick(e){
       return s||{status:'idle'};
     }
     if(mtsArchiveMetaCancelled_(s))return mtsArchiveMetaFinish_(s,'stopped','Остановлено пользователем.');
-    const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
+    const began=Date.now(),book=SpreadsheetApp.openById(s.bookId);
+    const mode=s.mode||'archive',sh=mode==='duration'?mtsRecDurationTarget_(book):mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)
-      throw Error('Исходный архивный лист отсутствует или заменён.');
-    const snapshot=mtsArchiveMetaSnapshot_(sh);
+      throw Error('Исходный лист отсутствует или заменён.');
+    const snapshot=mtsArchiveMetaSnapshot_(sh,mode==='duration'?s.last:undefined);
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)
       throw Error('Состав или порядок записей изменился. Запустите дозаполнение заново.');
     s.batches++;
@@ -169,10 +224,10 @@ function mtsArchiveMetadataTick(e){
       const c=mtsRecContext_(sh,s.next),i=s.next-2;
       if(c.get('ID записи')!==snapshot.ids[i]||c.get('ID сессии')!==snapshot.sessions[i])
         throw Error('Строка изменилась во время обработки. Запустите дозаполнение заново.');
-      if(!(Number(c.get('Длительность записи, с'))>0&&Number(c.get('Размер исходной записи, байт'))>0)){
+      if(mode==='duration'||!(Number(c.get('Длительность записи, с'))>0&&Number(c.get('Размер исходной записи, байт'))>0)){
         s.checked++;
         try{
-          s.filled+=mtsArchiveFillMetadataRow_(c);
+          s.filled+=mode==='duration'?mtsRecRepairDurationRow_(c):mtsArchiveFillMetadataRow_(c);
           s.rateRetries=0;
         }catch(e){
           const code=Number(e.httpCode),message='Строка '+s.next+': '+mtsArchiveMetaError_(e);
@@ -194,7 +249,7 @@ function mtsArchiveMetadataTick(e){
       s.next++;
       mtsArchiveMetaSave_(s);
     }
-    s.summary=mtsArchiveMetadataSummary_(sh);
+    s.summary=mtsArchiveMetaSummaryFor_(sh,mode,s.last);
     if(mtsArchiveMetaCancelled_(s))return mtsArchiveMetaFinish_(s,'stopped','Остановлено пользователем.');
     if(s.next>s.last)return mtsArchiveMetaFinish_(s,'completed','Текущий проход завершён.');
     mtsArchiveMetaSave_(s);
@@ -205,36 +260,45 @@ function mtsArchiveMetadataTick(e){
     throw e;
   }finally{lock.releaseLock();}
 }
-function mtsArchiveMetaReport_(s,summary){
+function mtsArchiveMetaReport_(s,summary,mode='archive'){
   const labels={running:'Выполняется автоматически',completed:'Завершено',stopped:'Остановлено',error:'Остановлено с ошибкой'};
   return (s?'Состояние: '+(labels[s.status]||s.status)+
     '\nПройдено строк: '+Math.max(0,s.next-2)+' из '+Math.max(0,s.last-1)+
-    '\nЗапросов к записям: '+s.checked+'\nДозаполнено полей: '+s.filled+
+    '\nЗапросов к записям: '+s.checked+'\n'+(mode==='duration'?'Исправлено строк: ':'Дозаполнено полей: ')+s.filled+
     '\nОшибок запросов: '+s.errors+'\nПакетов: '+s.batches+
     (s.reason?'\n'+s.reason:'')+(s.lastError&&s.reason!==s.lastError?'\nПоследняя ошибка: '+s.lastError:'')+
     (s.status==='running'?'\nСледующий пакет запускается автоматически.':'')+'\n\n':'Нет запущенного дозаполнения.\n\n')+
-    (summary?mtsArchiveMetadataText_(summary):'');
+    (summary?(mode==='duration'?'Строк в выборке: '+summary.total+'\nБез длительности в секундах: '+summary.missingDuration+'\nНесогласованных отображений: '+summary.mismatch:mtsArchiveMetadataText_(summary)):'');
 }
-function mtsArchiveMetadataFromMenu(){
-  const {book,sh}=mtsArchiveExistingSheet_(),lock=LockService.getScriptLock();
+function mtsArchiveMetadataFromMenu(){return mtsArchiveMetaStart_('archive');}
+function mtsRecDurationRepairFromMenu(){
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('Сверить длительность всех записей',
+    'Повторно получить длительность по ID каждой записи через GET МТС. Исправляются только секунды и ЧЧ:ММ:СС; при отсутствии подтверждения прежние данные сохраняются. Продолжить?',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
+  return mtsArchiveMetaStart_('duration');
+}
+function mtsArchiveMetaStart_(mode){
+  const {book,sh}=mtsArchiveMetaTarget_(mode),lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Если дозаполнение уже запущено, оно продолжится автоматически.');
   let s,created=false;
   try{
     s=mtsArchiveMetaState_();
     if(s&&s.status==='running'){
-      if(s.bookId!==book.getId())throw Error('Дозаполнение уже запущено для другой таблицы.');
+      if(s.bookId!==book.getId()||(s.mode||'archive')!==mode)
+        throw Error('Уже выполняется другая сверка метаданных. Завершите её или остановите соответствующей командой.');
     }else{
       const snapshot=mtsArchiveMetaSnapshot_(sh);
-      mtsArchiveMetaFormat_(sh);
+      mtsArchiveMetaFormat_(sh,mode);
       if(snapshot.last<2){
-        s={status:'completed',next:2,last:1,checked:0,filled:0,errors:0,batches:0,
-          summary:mtsArchiveMetadataSummary_(sh),reason:'В архиве нет записей.'};
+        s={mode,status:'completed',next:2,last:1,checked:0,filled:0,errors:0,batches:0,
+          summary:mtsArchiveMetaSummaryFor_(sh,mode,1),reason:'На листе нет записей.'};
       }else{
         const t=ScriptApp.newTrigger(MTS_ARCHIVE_META_JOB.handler).timeBased().everyMinutes(5).create();
         try{
-          s={id:Utilities.getUuid(),bookId:book.getId(),sheetId:String(sh.getSheetId()),hash:snapshot.hash,
+          s={mode,id:Utilities.getUuid(),bookId:book.getId(),sheetId:String(sh.getSheetId()),hash:snapshot.hash,
             next:2,last:snapshot.last,status:'running',triggerUid:String(t.getUniqueId()),
-            checked:0,filled:0,errors:0,batches:0,rateRetries:0,summary:mtsArchiveMetadataSummary_(sh)};
+            checked:0,filled:0,errors:0,batches:0,rateRetries:0,summary:mtsArchiveMetaSummaryFor_(sh,mode,snapshot.last)};
           mtsArchiveMetaSave_(s);created=true;
         }catch(e){ScriptApp.deleteTrigger(t);throw e;}
       }
@@ -244,19 +308,23 @@ function mtsArchiveMetadataFromMenu(){
   if(created)s=mtsArchiveMetadataTick()||s;
   if(s.busy)s=mtsArchiveMetaState_();
   book.setActiveSheet(sh);
-  SpreadsheetApp.getUi().alert(mtsArchiveMetaReport_(s,s?.summary));
+  SpreadsheetApp.getUi().alert(mtsArchiveMetaReport_(s,s?.summary,mode));
   return s;
 }
-function mtsArchiveMetadataStatusFromMenu(){
-  const {book,sh}=mtsArchiveExistingSheet_(),state=mtsArchiveMetaState_();
-  const s=state&&state.bookId===book.getId()?state:null;
-  const summary=mtsArchiveMetadataSummary_(sh);
-  SpreadsheetApp.getUi().alert(mtsArchiveMetaReport_(s,summary));
+function mtsArchiveMetadataStatusFromMenu(){return mtsArchiveMetaStatus_('archive');}
+function mtsRecDurationRepairStatusFromMenu(){return mtsArchiveMetaStatus_('duration');}
+function mtsArchiveMetaStatus_(mode){
+  const {book,sh}=mtsArchiveMetaTarget_(mode),state=mtsArchiveMetaState_();
+  const s=state&&state.bookId===book.getId()&&(state.mode||'archive')===mode?state:null;
+  const summary=mtsArchiveMetaSummaryFor_(sh,mode,sh.getLastRow());
+  SpreadsheetApp.getUi().alert(mtsArchiveMetaReport_(s,summary,mode));
   return {state:s,summary};
 }
-function mtsArchiveMetadataStopFromMenu(){
-  const {book}=mtsArchiveExistingSheet_(),s=mtsArchiveMetaState_(),ui=SpreadsheetApp.getUi();
-  if(!s||s.status!=='running'||s.bookId!==book.getId()){
+function mtsArchiveMetadataStopFromMenu(){return mtsArchiveMetaStop_('archive');}
+function mtsRecDurationRepairStopFromMenu(){return mtsArchiveMetaStop_('duration');}
+function mtsArchiveMetaStop_(mode){
+  const {book}=mtsArchiveMetaTarget_(mode),s=mtsArchiveMetaState_(),ui=SpreadsheetApp.getUi();
+  if(!s||s.status!=='running'||s.bookId!==book.getId()||(s.mode||'archive')!==mode){
     ui.alert('Нет запущенного дозаполнения для этой таблицы.');return {stopped:false};
   }
   // Request cancellation without waiting for the long-running worker's lock.

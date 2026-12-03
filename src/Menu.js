@@ -120,6 +120,9 @@ function onOpen(){
       .addItem('Скачать MP4 на компьютер', 'mtsLogged_mtsRecDownloadToComputer')
       .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
     .addSubMenu(ui.createMenu('Данные и ссылки записей')
+      .addItem('Сверить длительность с МТС — автоматически','mtsLogged_mtsRecDurationRepairFromMenu')
+      .addItem('Статус сверки длительности','mtsLogged_mtsRecDurationRepairStatusFromMenu')
+      .addItem('Остановить сверку длительности','mtsLogged_mtsRecDurationRepairStopFromMenu')
       .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
       .addItem('Восстановить время MP4 из истории МТС (до 90 дней)',
         'mtsLogged_mtsRecTimingBackfillFromMenu')
@@ -608,3 +611,7 @@ function mtsLogged_mtsRecordingDiscoveryTimesFromMenu(){return mtsMenuAuditRun_(
 function mtsLogged_mtsAccountsAddBulkFromMenu(){
   return mtsMenuAuditRun_("Настройки","Добавить комнаты массово",()=>mtsAccountsAddBulkFromMenu());
 }
+
+function mtsLogged_mtsRecDurationRepairFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Сверить длительность с МТС — автоматически',()=>mtsRecDurationRepairFromMenu());}
+function mtsLogged_mtsRecDurationRepairStatusFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Статус сверки длительности',()=>mtsRecDurationRepairStatusFromMenu(),true);}
+function mtsLogged_mtsRecDurationRepairStopFromMenu(){return mtsMenuAuditRun_('Данные и ссылки записей','Остановить сверку длительности',()=>mtsRecDurationRepairStopFromMenu());}
