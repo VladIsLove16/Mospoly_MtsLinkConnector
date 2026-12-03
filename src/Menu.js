@@ -77,7 +77,9 @@ function onOpen(){
       .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
       .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
       .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
-      .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu'))
+      .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
+      .addItem('Комиссионные: заполнить по ссылкам — выделенные', 'mtsLogged_mtsCommissionFindSelected')
+      .addItem('Комиссионные: заполнить по ссылкам — весь лист', 'mtsLogged_mtsCommissionFindAll'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -103,6 +105,7 @@ function onOpen(){
       .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
+      .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
       .addSeparator()
       .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
       .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected')
@@ -644,3 +647,7 @@ function mtsLogged_mtsOrgQueueStop(){return mtsMenuAuditRun_('Конвертац
 
 function mtsLogged_mtsOrgCancelWaiting(){return mtsMenuAuditRun_('Конвертация','Отменить waiting — выделенные',()=>mtsOrgCancelSelected_('waiting'));}
 function mtsLogged_mtsOrgCancelProcessing(){return mtsMenuAuditRun_('Конвертация','Прервать processing — выделенные',()=>mtsOrgCancelSelected_('processing'));}
+
+function mtsLogged_mtsCommissionFindSelected(){return mtsMenuAuditRun_('Поиск записей','Комиссионные: заполнить по ссылкам — выделенные',()=>mtsCommissionMenu_('find','selected'));}
+function mtsLogged_mtsCommissionFindAll(){return mtsMenuAuditRun_('Поиск записей','Комиссионные: заполнить по ссылкам — весь лист',()=>mtsCommissionMenu_('find','all'));}
+function mtsLogged_mtsCommissionStop(){return mtsMenuAuditRun_('Конвертация','Остановить очередь комиссионных записей',()=>mtsCommissionStop());}

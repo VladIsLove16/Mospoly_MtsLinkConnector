@@ -8,6 +8,7 @@ test('common conversion menu dispatches by active sheet, never switches from com
  const fn=x=>()=>{calls.push(x);return x;};
  const ctx=vm.createContext({
  SpreadsheetApp:{getActiveSheet:()=>({getName:()=>name})},
+ mtsCommissionMenu_:(action,scope)=>{calls.push('commission:'+action+':'+scope);return 'commission:'+action+':'+scope;},
  mtsBulkConvertSelected:fn('main:selected'),mtsBulkConvertAll:fn('main:all'),
  mtsBulkCheckSelected:fn('main:check:selected'),mtsBulkCheckAll:fn('main:check:all'),
  mtsBulkUploadSelected:fn('main:upload:selected'),mtsBulkUploadAll:fn('main:upload:all'),
@@ -23,6 +24,8 @@ test('common conversion menu dispatches by active sheet, never switches from com
  ctx.mtsRecArchiveStorageScope_=(sh,scope,action)=>{calls.push('archive:'+action+':'+scope);return 'archive:'+action+':'+scope;};
  assert.equal(ctx.mtsRecMenuDispatch_('upload','all'),'archive:upload:all');
  name='Комиссионные записи';
- assert.throws(()=>ctx.mtsRecMenuDispatch_('convert','selected'),/Комиссионные записи/);
- assert.deepEqual(calls,['main:selected','archive:selected','archive:all','archive:upload:all']);
+ assert.equal(ctx.mtsRecMenuDispatch_('convert','selected'),'commission:convert:selected');
+ assert.equal(ctx.mtsRecMenuDispatch_('check','all'),'commission:check:all');
+ assert.throws(()=>ctx.mtsRecMenuDispatch_('upload','selected'),/Комиссионные записи/);
+ assert.deepEqual(calls,['main:selected','archive:selected','archive:all','archive:upload:all','commission:convert:selected','commission:check:all']);
 });

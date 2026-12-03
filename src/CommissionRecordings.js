@@ -1,0 +1,277 @@
+/** Commission register: original meeting link -> confirmed session/record
+ * -> metadata -> optional conversion. No owner moves, access changes or storage.
+ * Older /j/alias/eventId links are resolved via the documented Event API,
+ * NEVER by treating the final URL number as a record or session ID.
+ */
+const MTS_COMMISSION=Object.freeze({
+  sheet:'Комиссионные записи',key:'MTS_COMMISSION_QUEUE_V1',
+  handler:'mtsCommissionTick',maxRows:50,runMs:170000,
+  pending:['','найдена, не конвертирована','ожидает лимита мтс','ожидает api мтс']
+});
+function mtsCommissionId_(v){const x=String(v??'');return /^[1-9]\d*$/.test(x)?x:'';}
+function mtsCommissionTerminal_(v){return /^(completed|failed|error|canceled|cancelled)$/i.test(String(v||'').trim());}
+function mtsCommissionSource_(c){
+  const link=c.get('МТС: исходная ссылка');
+  if(!/^https:\/\/(?:my\.mts-link\.ru|events\.webinar\.ru)\/(?:j\/)?[^/?#]+\/[1-9]\d*(?:\/session\/[1-9]\d*)?\/?(?:[?#].*)?$/i.test(link))
+    throw Error('Нужна исходная ссылка МТС на мероприятие.');
+  return link;
+}
+function mtsCommissionResolve_(link,members){
+  const pair=mtsBulkLinkIds_(link),eid=pair?.eventId||mtsBulkLegacyEventId_(link);
+  if(!mtsCommissionId_(eid))throw Error('Не удалось определить ID мероприятия по ссылке.');
+  const event=mtsRoomsApi_('get','organization/events/'+encodeURIComponent(eid));
+  if(String(event?.id||'')!==eid||!Array.isArray(event.eventSessions))
+    throw Error('МТС не подтвердил мероприятие и состав его сессий.');
+  const ids=event.eventSessions.map(x=>mtsCommissionId_(typeof x==='object'?x?.id:x));
+  if(ids.some(x=>!x)||new Set(ids).size!==ids.length)
+    throw Error('API вернул неоднозначные ID сессий.');
+  if(pair?!ids.includes(pair.sessionId):ids.length!==1)
+    throw Error('По ссылке не определена единственная сессия; нужна конкретная ссылка на сессию.');
+  const sid=pair?pair.sessionId:ids[0];
+  const session=mtsRoomsApi_('get','eventsessions/'+encodeURIComponent(sid));
+  if(String(session?.id||'')!==sid||String(session.status||'').toUpperCase()!=='STOP')
+    throw Error('МТС не подтвердил завершённую сессию.');
+  const explicitEvent=session.eventId||session.event?.id;
+  if(explicitEvent!=null&&String(explicitEvent)!==eid)throw Error('Сессия относится к другому мероприятию.');
+  const ownerId=mtsArchiveExpOwner_(session);
+  if(mtsArchiveExpOwner_(event)!==ownerId)throw Error('Владелец серии и сессии различаются.');
+  const owner=mtsArchiveOwner_(members,ownerId);
+  // A bounded full owner/date inventory gives exact record/session identity.
+  // Session.files is an independent guard against choosing one of several files.
+  const start=mtsArchiveExpDay_(session.startsAt||event.startsAt,-1),
+    end=mtsArchiveExpDay_(session.endsAt||session.startsAt||event.endsAt||event.startsAt,1);
+  if(Date.parse(end)-Date.parse(start)>14*86400000)throw Error('Слишком широкий период сессии; требуется ручная сверка.');
+  const records=mtsArchiveSearch_(owner,start,end).filter(r=>String(r.eventSession?.id||'')===sid);
+  const files=(Array.isArray(session.files)?session.files:[]).filter(f=>
+    String(f.fileType||'').toLowerCase()==='record'&&![true,1,'true','1'].includes(f.isDeleted));
+  if(records.length!==1||files.length>1)
+    throw Error(records.length>1||files.length>1?'Найдено несколько записей; выбор автоматически не выполняется.':'Онлайн-запись не найдена.');
+  const record=records[0],rid=mtsCommissionId_(record.id);
+  if(!rid||files.length===1&&String(files[0].id)!==rid)throw Error('ID записи в сессии и списке записей различаются.');
+  const fields=mtsRecSourceFields_(record);
+  // The documented file GET can supply duration and size omitted by /records.
+  if(!fields['Длительность записи, с']||!fields['Размер исходной записи, байт']){
+    try{
+      const info=mtsRoomsApi_('get','fileSystem/file/'+rid);
+      if(String(info?.id||'')===rid&&(info.eventSession?.id==null||String(info.eventSession.id)===sid)){
+        const extra=mtsRecSourceFields_(info);
+        for(const h of Object.keys(fields))if(!fields[h]&&extra[h])fields[h]=extra[h];
+      }
+    }catch(_){}
+  }
+  return {eid,sid,rid,owner,record,session,event,fields};
+}
+function mtsCommissionFill_(c,p){
+  const oldRid=c.get('ID записи'),oldSid=c.get('ID сессии');
+  if(oldRid&&oldRid!==p.rid||oldSid&&oldSid!==p.sid)
+    throw Error('Сохранённые ID отличаются от подтверждённых; данные не изменены.');
+  c.set('ID записи',p.rid);c.set('ID сессии',p.sid);
+  const values={'Дисциплина':p.session.name||p.event.name,
+    'Преподаватель':p.session.description??p.event.description,
+    'Аккаунт':p.owner.email,'Дата записи':p.record.createAt||p.record.createdAt,
+    'Название записи':p.record.name||p.session.name||p.event.name,
+    ...p.fields};
+  for(const [h,v] of Object.entries(values)){
+    if(v==null||v==='')continue;
+    if(h==='Аккаунт'||!c.get(h))c.set(h,typeof v==='string'?mtsArchiveText_(v):v);
+  }
+  c.set('Статус поиска записи','Найдена');
+  if(!c.get('Статус конвертации')&&!c.get('ID конвертации'))c.set('Статус конвертации','Найдена, не конвертирована');
+}
+function mtsCommissionBindingKey_(book,rid){return 'MTS_COMMISSION_CONVERSION_V1:'+book.getId()+':'+rid;}
+function mtsCommissionBinding_(book,rid){return PropertiesService.getScriptProperties().getProperty(mtsCommissionBindingKey_(book,rid))||'';}
+function mtsCommissionRemember_(book,rid,sid,id){
+  const key=mtsCommissionBindingKey_(book,rid),props=PropertiesService.getScriptProperties(),value=sid+':'+id;
+  const old=props.getProperty(key);
+  if(old&&old!==value)throw Error('Сохранена другая конвертация; требуется сверка.');
+  props.setProperty(key,value);
+}
+function mtsCommissionHistory_(history,rid,sid){
+  const rows=history.filter(x=>String(x.recordFile?.id||'')===rid);
+  if(rows.some(x=>String(x.recordFile?.eventSession?.id||'')!==sid||!mtsCommissionId_(x.id)))
+    throw Error('История МТС содержит неоднозначную принадлежность конвертации.');
+  const active=rows.filter(mtsArchiveExpActive_);
+  if(active.length>1)throw Error('У записи несколько активных конвертаций.');
+  return {rows,active};
+}
+function mtsCommissionCheck_(book,c,history){
+  const rid=mtsCommissionId_(c.get('ID записи')),sid=mtsCommissionId_(c.get('ID сессии')),
+    saved=mtsCommissionId_(c.get('ID конвертации'));
+  if(!rid||!sid)throw Error('Сначала необходимо найти запись.');
+  const exact=mtsCommissionHistory_(history,rid,sid);
+  const completed=exact.rows.filter(x=>String(x.state||'').toLowerCase()==='completed');
+  if(!saved&&!exact.active.length&&completed.length>1)throw Error('Найдено несколько готовых MP4; нужна ручная сверка.');
+  const item=saved?exact.rows.find(x=>String(x.id)===saved):exact.active[0]||completed[0];
+  if(saved&&exact.active.length&&String(exact.active[0].id)!==saved)
+    throw Error('МТС показывает другую активную конвертацию; требуется сверка.');
+  const id=saved||mtsCommissionId_(item?.id);
+  if(!id)return {kind:'missing',exact};
+  if(!item&&mtsCommissionBinding_(book,rid)!==sid+':'+id)
+    throw Error('ID конвертации не подтверждён доступной историей МТС.');
+  mtsCommissionRemember_(book,rid,sid,id);
+  if(!saved)c.set('ID конвертации',id);
+  if(item) mtsRecTimingFromRemote_(c,item);
+  const status=mtsRecRefresh_(c,item?new Map([[id,item]]):undefined);
+  return {kind:mtsCommissionTerminal_(status)?'terminal':'active',status,id,exact};
+}
+function mtsCommissionSubmit_(book,c,p,history){
+  const checked=mtsCommissionCheck_(book,c,history);
+  if(checked.kind!=='missing')return checked;
+  if(checked.exact.rows.length||!MTS_COMMISSION.pending.includes(c.get('Статус конвертации').toLowerCase())||
+    c.get('ID конвертации')||mtsCommissionBinding_(book,p.rid))
+    throw Error('Есть предыдущая или неопределённая попытка; повтор не отправляется.');
+  // Never compete with a different register for the same recording.
+  for(const name of ['МТС Записи','МТС Архив записей']){
+    const sh=book.getSheetByName(name);
+    if(sh&&mtsRecExistingIds_(sh).has(p.rid))throw Error('Запись уже есть в '+name+'; новый запуск оттуда безопаснее.');
+  }
+  const transfer=mtsArchiveExpState_();
+  if(transfer&&(transfer.rid===p.rid||transfer.sid===p.sid||transfer.eventId===p.eid))
+    throw Error('Для записи действует эксперимент переноса; запуск запрещён.');
+  // The session endpoint may return MP4s without source identities.
+  // Do not guess or repeat a historical conversion.
+  const converted=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+p.sid+'/converted-records'));
+  if(converted.some(x=>!mtsCommissionId_(x.recordFile?.id)||String(x.recordFile.id)===p.rid))
+    throw Error('У сессии есть MP4, принадлежность которого требует проверки.');
+  c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
+  const stamp=new Date().toISOString();
+  let result;
+  try{result=mtsRoomsApi_('post','records/'+p.rid+'/conversions',{quality:'720',view:'chat'},{retry429:false});}
+  catch(e){
+    const rejected=mtsRecPostRejection_(e,p.rid);
+    if(rejected.kind==='existing'){
+      mtsCommissionRemember_(book,p.rid,p.sid,rejected.id);
+      c.set('ID конвертации',rejected.id);c.set('Статус конвертации','Конвертация уже выполняется');
+      return {kind:'active',id:rejected.id};
+    }
+    if(['busy','organization','rate'].includes(rejected.kind)){
+      c.set('Статус конвертации',rejected.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
+      c.set('Комментарий',mtsRecRejectionNote_(rejected));SpreadsheetApp.flush();
+      return {kind:'deferred',reason:rejected.kind};
+    }
+    c.set('Статус конвертации','Ошибка запуска — проверить вручную');throw e;
+  }
+  const id=mtsCommissionId_(result?.id);
+  if(!id)throw Error('МТС не вернул ID конвертации. Повтор запрещён.');
+  mtsCommissionRemember_(book,p.rid,p.sid,id);
+  c.set('ID конвертации',id);c.set('Статус конвертации','waiting');
+  mtsRecTimingStart_(c,id,stamp);SpreadsheetApp.flush();
+  return {kind:'started',id};
+}
+function mtsCommissionState_(){
+  const raw=PropertiesService.getScriptProperties().getProperty(MTS_COMMISSION.key);
+  return raw?JSON.parse(raw):null;
+}
+function mtsCommissionSave_(s){PropertiesService.getScriptProperties().setProperty(MTS_COMMISSION.key,JSON.stringify(s));}
+function mtsCommissionTriggers_(){return ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()===MTS_COMMISSION.handler);}
+function mtsCommissionEnd_(){
+  PropertiesService.getScriptProperties().deleteProperty(MTS_COMMISSION.key);
+  for(const t of mtsCommissionTriggers_())ScriptApp.deleteTrigger(t);
+}
+function mtsCommissionPlan_(sh,scope){
+  if(sh.getName()!==MTS_COMMISSION.sheet)throw Error('Откройте «Комиссионные записи».');
+  const rows=[],errors=[],seen=new Set();
+  for(const row of mtsBulkRows_(sh,scope)){
+    if(row>sh.getLastRow())continue;
+    const c=mtsRecContext_(sh,row);
+    if(!c.get('МТС: исходная ссылка'))continue;
+    try{
+      const link=mtsCommissionSource_(c),key=mtsBulkCanonicalLink_(link);
+      if(seen.has(key)){errors.push('Строка '+row+': повтор исходной ссылки');continue;}
+      seen.add(key);rows.push({row,link});
+    }catch(e){errors.push('Строка '+row+': '+mtsArchiveMetaError_(e));}
+  }
+  if(rows.length>MTS_COMMISSION.maxRows)throw Error('Выберите не более '+MTS_COMMISSION.maxRows+' строк за запуск.');
+  return {rows,errors};
+}
+function mtsCommissionPass_(book,sh,rows,action){
+  const history=mtsArchiveExpRemote_(true),start=Date.now();
+  let members=null,block=false;
+  const retry=[],errors=[],stats={found:0,started:0,checked:0,deferred:0,terminal:0};
+  for(const item of rows){
+    if(Date.now()-start>MTS_COMMISSION.runMs){retry.push(item);continue;}
+    const c=mtsRecContext_(sh,item.row);
+    try{
+      if(mtsCommissionSource_(c)!==item.link)throw Error('Исходная ссылка изменилась.');
+      const status=c.get('Статус конвертации').toLowerCase(),saved=c.get('ID конвертации');
+      if(action==='convert'&&mtsCommissionTerminal_(status)){stats.terminal++;continue;}
+      let result;
+      if(action==='check'&&c.get('ID записи')&&c.get('ID сессии')||
+        action==='convert'&&saved){
+        result=mtsCommissionCheck_(book,c,history);stats.checked++;
+      }else{
+        if(!members)members=mtsRoomsListAll_('organization/members');
+        let p;
+        try{
+          p=mtsCommissionResolve_(item.link,members);
+          // Duplicate records in the same register must not create two jobs.
+          const ridCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('ID записи')];
+          const other=sh.getRange(2,ridCol,sh.getLastRow()-1,1).getDisplayValues()
+            .some((r,i)=>i+2!==item.row&&String(r[0]||'').trim()===p.rid);
+          if(other)throw Error('ID записи уже используется другой строкой комиссионного листа.');
+          mtsCommissionFill_(c,p);stats.found++;
+        }catch(e){c.set('Статус поиска записи','Требует проверки');throw e;}
+        if(action==='convert'&&!block)result=mtsCommissionSubmit_(book,c,p,history);
+        else if(action==='convert'){result={kind:'deferred',reason:'local'};}
+        else{result=mtsCommissionCheck_(book,c,history);stats.checked++;}
+      }
+      if(result.kind==='started')stats.started++;
+      if(result.kind==='deferred'){stats.deferred++;if(['organization','rate'].includes(result.reason))block=true;}
+      if(result.kind==='terminal')stats.terminal++;
+      if(action==='convert'&&['started','active','deferred'].includes(result.kind))retry.push(item);
+    }catch(e){
+      const note=mtsArchiveMetaError_(e);
+      c.set('Комментарий',mtsArchiveText_(note));
+      errors.push('Строка '+item.row+': '+note);
+      // A transport failure after a known ID must not re-submit; a later
+      // explicit check can recover it. Unknown POST outcome stays blocked.
+    }
+  }
+  return {stats,errors,retry};
+}
+function mtsCommissionMenu_(action,scope){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
+  const plan=mtsCommissionPlan_(sh,scope);
+  if(!plan.rows.length){ui.alert('Нет подходящих строк. '+plan.errors.join('\n'));return {found:0};}
+  if(action==='convert'&&ui.alert('Конвертация комиссионных записей',
+    'Найти данные по '+plan.rows.length+' ссылкам и запустить недостающие MP4 (720p, чат)?\n'+
+    'Ограничения МТС учитываются по ответам API; ожидающие лимита будут проверяться раз в 5 минут. Облако Mail не используется.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
+  let result;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))throw Error('Выполняется другая операция; повторите команду.');
+  try{
+    const s=mtsCommissionState_();
+    if(action==='convert'&&s)throw Error('Комиссионная очередь уже работает. Сначала остановите новые запуски или дождитесь завершения.');
+    result=mtsCommissionPass_(book,sh,plan.rows,action);
+    if(action==='convert'&&result.retry.length){
+      const state={bookId:book.getId(),sheetId:String(sh.getSheetId()),rows:result.retry};
+      if(JSON.stringify(state).length>7500)throw Error('Слишком большой объём состояния; автоматическое продолжение не включено.');
+      mtsCommissionSave_(state);
+      if(!mtsCommissionTriggers_().length)ScriptApp.newTrigger(MTS_COMMISSION.handler).timeBased().everyMinutes(5).create();
+    }
+  }finally{lock.releaseLock();}
+  const allErrors=plan.errors.concat(result.errors);
+  mtsBulkReport_('Комиссионные записи',{'Заполнено':result.stats.found,'Запущено':result.stats.started,
+    'Проверено':result.stats.checked,'Ожидают лимита':result.stats.deferred,'Завершённые':result.stats.terminal,
+    'Осталось':result.retry.length},allErrors,[]);
+  return result.stats;
+}
+function mtsCommissionTick(){
+  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))return;
+  try{
+    const s=mtsCommissionState_();if(!s)return;
+    const book=SpreadsheetApp.openById(s.bookId),sh=book.getSheetByName(MTS_COMMISSION.sheet);
+    if(!sh||String(sh.getSheetId())!==s.sheetId){mtsCommissionEnd_();throw Error('Лист комиссионных записей изменён.');}
+    const result=mtsCommissionPass_(book,sh,s.rows,'convert');
+    if(result.retry.length){s.rows=result.retry;mtsCommissionSave_(s);}else mtsCommissionEnd_();
+    return result.stats;
+  }finally{lock.releaseLock();}
+}
+function mtsCommissionStop(){
+  const ui=SpreadsheetApp.getUi();
+  if(ui.alert('Остановить очередь комиссионных записей','Новые запуски и автоматические проверки прекратятся. Уже принятые МТС задания не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Комиссионная очередь выполняется; повторите остановку.');
+  try{mtsCommissionEnd_();}finally{lock.releaseLock();}
+  ui.alert('Комиссионная очередь остановлена.');return {stopped:true};
+}

@@ -10,7 +10,8 @@ function mtsRecMenuDispatch_(action,scope){
   if(name==='МТС Очередь конвертаций')
     throw Error('Это диагностический лист. Для конвертации, проверки или загрузки откройте нужный реестр записей.');
   if(name==='Комиссионные записи'){
-    throw Error('Комиссионные записи: сначала нужен подтверждённый поиск ID записи, сессии и владельца по исходной ссылке. Автоматический обработчик и загрузка в Облако Mail ещё не подключены. Другой лист не изменён.');
+    if(action==='convert'||action==='check')return mtsCommissionMenu_(action,scope);
+    throw Error('Комиссионные записи: загрузка в Облако Mail ещё не подключена. Другой лист не изменён.');
   }
   if(name==='МТС Архив записей'){
     if(action==='convert')return scope==='selected'?mtsArchiveQueueStartSelected():mtsArchiveQueueStart();
