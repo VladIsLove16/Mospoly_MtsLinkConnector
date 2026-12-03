@@ -95,7 +95,6 @@ function onOpen(){
         'mtsLogged_mtsRecAccessApproveFromMenu')
       .addItem('Открыть план и статус выдачи прав',
         'mtsLogged_mtsRecAccessStatusFromMenu')
-      .addItem('Автовыдача прав новых записей — вкл. / выкл.', 'mtsLogged_mtsRecAccessAutoToggleFromMenu')
       .addItem('Продолжить / повторить ошибки выдачи прав',
         'mtsLogged_mtsRecAccessResumeFromMenu')
       .addItem('Остановить оставшиеся изменения прав',
@@ -604,5 +603,3 @@ function mtsLogged_mtsArchiveMetadataStatusFromMenu(){return mtsMenuAuditRun_('�
 function mtsLogged_mtsArchiveMetadataStopFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Остановить дозаполнение архива',()=>mtsArchiveMetadataStopFromMenu());}
 
 function mtsLogged_mtsRecordingDiscoveryTimesFromMenu(){return mtsMenuAuditRun_('Настройки','Время поиска новых записей',()=>mtsRecordingDiscoveryTimesFromMenu());}
-
-function mtsLogged_mtsRecAccessAutoToggleFromMenu(){return mtsMenuAuditRun_('Доступ к онлайн-записям','Автовыдача прав новых записей — вкл. / выкл.',()=>mtsRecAccessAutoToggleFromMenu());}

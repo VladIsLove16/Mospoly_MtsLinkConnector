@@ -536,7 +536,6 @@ function mtsRecAccessStatusFromMenu(){
       '\nПрименено: '+stats.applied+'\nНет записей: '+stats.empty+'\nОжидает: '+stats.pending+
       '\nНе подтверждено: '+(stats.blocked+stats.sent)+
       '\nАвтоматическое выполнение: '+(state.approved?'включено':'выключено')+
-      '\nАвтовыдача прав новых записей: '+(typeof mtsRecAccessAutoEnabled_==='function'?(mtsRecAccessAutoEnabled_()?'включена':'выключена'):'не настроена')+
       '\nВызовы МТС здесь не выполняются.',
       SpreadsheetApp.getUi().ButtonSet.OK);
     return stats;

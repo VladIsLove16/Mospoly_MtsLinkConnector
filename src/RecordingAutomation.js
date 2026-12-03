@@ -78,10 +78,6 @@ function mtsAutoDiscover_(ctx){
     previous.next:0;
   const sh=mtsRecSheet_(),seen=mtsRecExistingIds_(sh);
   let matched=0,added=0,remote=0,checked=0,next=start;
-  let access=null;
-  if(ctx.scheduled===true&&typeof mtsRecAccessAutoInit_==='function'){
-    try{access=mtsRecAccessAutoInit_(sh);}catch(e){Logger.log('Автоправа: '+String(e.message||e).slice(0,160));}
-  }
   for(let i=start;i<owners.length;i++){
     if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover)break;
     const owner=owners[i],sessions=groups.get(owner);
@@ -93,23 +89,18 @@ function mtsAutoDiscover_(ctx){
       if(Date.now()>ctx.deadline-10000||added>=MTS_AUTO.discover){exhausted=false;break;}
       const sessionId=String(item.eventSession&&item.eventSession.id||'');
       const row=sessions.get(sessionId),id=String(item.id||'');
-      if(!row||!id||[true,1,'true','1'].includes(item.isDeleted))continue;
+      if(!row||!id)continue;
       matched++;
-      if(seen.has(id)){
-        if(access)mtsRecAccessAutoSafely_(access,item,row,ctx.deadline);
-        continue;
-      }
+      if(seen.has(id))continue;
       mtsRecAppend_(sh,{
         'Дисциплина':row.title,'Преподаватель':row.teacher||'',
         'Аккаунт':row.account,'ID сессии':sessionId,
         'ID записи':id,'Дата записи':String(item.createAt||item.createdAt||''),
         'Название записи':String(item.name||row.title),
         'Статус конвертации':'Найдена, не конвертирована',
-        ...mtsRecSourceFields_(item),
-        ...(access?{[MTS_RECORD_ACCESS_AUTO.column]:MTS_RECORD_ACCESS_AUTO.pending}:{})
+        ...mtsRecSourceFields_(item)
       });
       seen.add(id);added++;
-      if(access){mtsRecAccessAutoRegister_(access,id,sessionId);mtsRecAccessAutoSafely_(access,item,row,ctx.deadline);}
     }
     if(!exhausted){next=i;prop.setProperty(key,JSON.stringify({signature,next:i}));break;}
     checked++;
@@ -118,8 +109,7 @@ function mtsAutoDiscover_(ctx){
     else prop.deleteProperty(key);
   }
   if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
-  return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length,
-    ...(access?{accessApplied:access.applied,accessFailed:access.failed}:{})};
+  return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
 }
 function mtsAutoRecordRows_(sh,filter,max,cursorKey){
   const result=[],n=sh.getLastRow()-1;
@@ -435,7 +425,7 @@ function mtsAutoRecordingsRun_(options){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(10000))throw Error('Записи: другой процесс уже работает.');
   try{
-    const ctx={index:mtsAutoIndex_(),scheduled:options.scheduled===true,deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
+    const ctx={index:mtsAutoIndex_(),deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
     const report={at:new Date().toISOString(),meetings:ctx.index.size};
     // Scheduled full cycle and independent poll share the SAME configured
     // slot. If the fallback already scanned this slot, do not scan again.
