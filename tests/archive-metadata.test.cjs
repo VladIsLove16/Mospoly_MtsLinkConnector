@@ -30,3 +30,67 @@ test('archive layout keeps conversion start visible before elapsed duration',()=
  assert.equal(visible.indexOf('Конвертация: начало UTC'),visible.indexOf('Время конвертации')-1);
  assert.ok(visible.includes('Конвертация: начало UTC'));
 });
+
+function jobFixture({errors=[],filledRows=[],count=3,advance=0}={}){
+ const values=Array.from({length:count},(_,i)=>({'ID записи':String(i+1),'ID сессии':String(i+100),
+   'Длительность записи, с':filledRows.includes(i+1)?60:'','Размер исходной записи, байт':filledRows.includes(i+1)?120:''}));
+ const props=new Map(),triggers=[],calls=[],alerts=[];
+ let seq=0,now=0,held=false,activeCalls=0,layoutIds=values.map(v=>v['ID записи']);
+ const cols={'ID записи':1,'ID сессии':2,'Длительность записи, с':3,'Размер исходной записи, байт':4,'Длительность записи':5,'Размер исходной записи, МБ':6};
+ const sh={getLastRow:()=>values.length+1,getSheetId:()=>77,getRange:(row,col,n)=>({
+   getDisplayValues:()=>Array.from({length:n},(_,i)=>[String(col===1?layoutIds[row+i-2]:values[row+i-2][Object.keys(cols)[col-1]]??'')]),
+   getValues:()=>Array.from({length:n},(_,i)=>[values[row+i-2][Object.keys(cols)[col-1]]??'']),
+   setNumberFormat:()=>{}})};
+ const book={getId:()=> 'book',setActiveSheet:()=>{}};
+ const ctx=vm.createContext({
+   Date:class extends Date{static now(){return now;}},
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)||null,setProperty:(k,v)=>props.set(k,v)})},
+   LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})},
+   ScriptApp:{getProjectTriggers:()=>triggers.slice(),deleteTrigger:t=>{triggers.splice(triggers.indexOf(t),1);},
+      newTrigger:handler=>({timeBased:()=>({everyMinutes:n=>({create:()=>{
+        assert.equal(n,5);const id=String(++seq),t={getUniqueId:()=>id,getHandlerFunction:()=>handler};triggers.push(t);return t;}})})})},
+   SpreadsheetApp:{openById:id=>{assert.equal(id,'book');return book;},flush:()=>{},getUi:()=>({alert:x=>alerts.push(x)})},
+   Utilities:{getUuid:()=> 'job-'+seq,DigestAlgorithm:{SHA_256:'sha'},computeDigest:(alg,s)=>s,base64EncodeWebSafe:s=>s},
+   Logger:{log:()=>{}},mtsArchiveExistingSheet_:()=>({book,sh}),mtsArchiveSheet_:()=>sh,
+   mtsRecColumns_:()=>cols,mtsRoomsNormalize_:x=>x,
+   mtsRecContext_:(sh,row)=>({get:k=>String(values[row-2][k]??''),set:(k,v)=>{values[row-2][k]=v;}}),
+   mtsRoomsApi_:(method,route)=>{assert.equal(method,'get');assert.ok(held);activeCalls++;now+=advance;
+     const id=route.split('/').pop();calls.push(id);
+     const err=errors.shift();if(err){const e=Error('API error');e.httpCode=err;throw e;}return {id,duration:60,size:120};},
+   mtsRecSourceFields_:r=>({'Длительность записи, с':r.duration,'Размер исходной записи, байт':r.size})
+ });
+ vm.runInContext(src,ctx);
+ // The real source declares mtsArchiveExistingSheet_, so inject only the
+ // sheet-opening adapter after evaluation.
+ ctx.mtsArchiveExistingSheet_=()=>({book,sh});
+ return {ctx,props,triggers,calls,values,alerts,setHeld:v=>{held=v;},reorder:()=>{layoutIds=layoutIds.slice().reverse();},state:()=>ctx.mtsArchiveMetaState_()};
+}
+test('automatic metadata job resumes after time slice, skips filled and removes its own trigger',()=>{
+ const f=jobFixture({count:4,filledRows:[1],advance:140000});
+ const other={getHandlerFunction:()=> 'ordinary',getUniqueId:()=> 'other'};f.triggers.push(other);
+ const s=f.ctx.mtsArchiveMetadataFromMenu();
+ assert.equal(s.status,'running');assert.equal(s.next,5);assert.deepEqual(f.calls,['2','3']);
+ assert.equal(f.triggers.length,2);
+ f.ctx.mtsArchiveMetadataFromMenu();assert.equal(f.triggers.length,2);assert.deepEqual(f.calls,['2','3']);
+ const uid=s.triggerUid;
+ const done=f.ctx.mtsArchiveMetadataTick({triggerUid:uid});
+ assert.equal(done.status,'completed');assert.deepEqual(f.calls,['2','3','4']);
+ assert.equal(done.summary.missingDuration,0);assert.equal(done.summary.missingSize,0);
+ assert.deepEqual(f.triggers,[other]);
+});
+test('job skips busy lock, retries 429 on next tick, and stops after bounded errors',()=>{
+ const f=jobFixture({errors:[429,429,429]});
+ const s=f.ctx.mtsArchiveMetadataFromMenu();assert.equal(s.next,2);assert.equal(s.rateRetries,1);
+ f.setHeld(true);assert.equal(f.ctx.mtsArchiveMetadataTick({triggerUid:s.triggerUid}).busy,true);f.setHeld(false);
+ f.ctx.mtsArchiveMetadataTick({triggerUid:s.triggerUid});
+ const done=f.ctx.mtsArchiveMetadataTick({triggerUid:s.triggerUid});
+ assert.equal(done.status,'error');assert.equal(done.next,2);assert.deepEqual(f.calls,['1','1','1']);assert.equal(f.triggers.length,0);
+});
+test('job stops safely on authentication errors, cancellation and changed row order',()=>{
+ const a=jobFixture({errors:[403]});assert.equal(a.ctx.mtsArchiveMetadataFromMenu().status,'error');assert.equal(a.triggers.length,0);
+ const b=jobFixture({advance:300000});const s=b.ctx.mtsArchiveMetadataFromMenu();assert.equal(s.status,'running');
+ b.setHeld(true);b.ctx.mtsArchiveMetadataStopFromMenu();b.setHeld(false);
+ assert.equal(b.ctx.mtsArchiveMetadataTick({triggerUid:s.triggerUid}).status,'stopped');assert.equal(b.calls.length,1);assert.equal(b.triggers.length,0);
+ const c=jobFixture({advance:300000});const q=c.ctx.mtsArchiveMetadataFromMenu();c.reorder();
+ assert.equal(c.ctx.mtsArchiveMetadataTick({triggerUid:q.triggerUid}).status,'error');assert.equal(c.calls.length,1);assert.equal(c.triggers.length,0);
+});

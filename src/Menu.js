@@ -79,7 +79,9 @@ function onOpen(){
       .addItem('Открыть архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
       .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
       .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
-      .addItem('Дозаполнить длительность и размер — весь лист (пакетами)', 'mtsLogged_mtsArchiveMetadataFromMenu')
+      .addItem('Дозаполнить длительность и размер — автоматически', 'mtsLogged_mtsArchiveMetadataFromMenu')
+      .addItem('Статус дозаполнения архива', 'mtsLogged_mtsArchiveMetadataStatusFromMenu')
+      .addItem('Остановить дозаполнение архива', 'mtsLogged_mtsArchiveMetadataStopFromMenu')
       .addSeparator()
       .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
       .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
@@ -584,7 +586,7 @@ function mtsLogged_mtsArchiveYdCheckFromMenu(){
 
 function mtsLogged_mtsArchiveLayoutFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Настроить вид архивного листа',()=>mtsArchiveLayoutFromMenu());}
 
-function mtsLogged_mtsArchiveMetadataFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Дозаполнить длительность и размер — весь лист (пакетами)',()=>mtsArchiveMetadataFromMenu());}
+function mtsLogged_mtsArchiveMetadataFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Дозаполнить длительность и размер — автоматически',()=>mtsArchiveMetadataFromMenu());}
 
 function mtsLogged_mtsArchiveExperimentInspect(){return mtsMenuAuditRun_('Архивная конвертация','Получить данные мероприятия — одна запись',()=>mtsArchiveExperimentInspect());}
 
@@ -595,3 +597,6 @@ function mtsLogged_mtsArchiveExperimentConvert(){return mtsMenuAuditRun_('Арх
 function mtsLogged_mtsArchiveExperimentCheck(){return mtsMenuAuditRun_('Архивная конвертация','Проверить конвертацию — одна запись',()=>mtsArchiveExperimentCheck());}
 
 function mtsLogged_mtsArchiveExperimentRestore(){return mtsMenuAuditRun_('Архивная конвертация','Вернуть исходного владельца — одна запись',()=>mtsArchiveExperimentRestore());}
+
+function mtsLogged_mtsArchiveMetadataStatusFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Статус дозаполнения архива',()=>mtsArchiveMetadataStatusFromMenu(),true);}
+function mtsLogged_mtsArchiveMetadataStopFromMenu(){return mtsMenuAuditRun_('Архивная конвертация','Остановить дозаполнение архива',()=>mtsArchiveMetadataStopFromMenu());}
