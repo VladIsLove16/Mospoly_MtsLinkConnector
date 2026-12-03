@@ -82,12 +82,15 @@ test('archive conversion identity, main queue overlap and unresolved transfer re
 });
 
 test('explicit POST rejection distinguishes same record, other record, API throttling and unknown failures',()=>{
- const ctx=vm.createContext({});vm.runInContext(src,ctx);
+ const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/MtsApi.js'),'utf8'),ctx);
  const err=(httpCode,message)=>Object.assign(Error(message),{httpCode});
  const pair='{"currentConversionID":900,"recordFileId":3}';
- assert.equal(ctx.mtsArchiveExpPostRejection_(err(409,pair),'3').kind,'existing');
- assert.equal(ctx.mtsArchiveExpPostRejection_(err(400,pair),'4').kind,'busy');
- assert.equal(ctx.mtsArchiveExpPostRejection_(err(429,'too many requests'),'3').kind,'rate');
- assert.equal(ctx.mtsArchiveExpPostRejection_(err(500,pair),'3').kind,'unknown');
- assert.equal(ctx.mtsArchiveExpPostRejection_(err(409,'generic conflict'),'3').kind,'unknown');
+ assert.equal(ctx.mtsRecPostRejection_(err(409,pair),'3').kind,'existing');
+ assert.equal(ctx.mtsRecPostRejection_(err(400,pair),'4').kind,'busy');
+ assert.equal(ctx.mtsRecPostRejection_(err(429,'too many requests'),'3').kind,'rate');
+ assert.equal(ctx.mtsRecPostRejection_(err(500,pair),'3').kind,'unknown');
+ assert.equal(ctx.mtsRecPostRejection_(err(409,'generic conflict'),'3').kind,'unknown');
+ const long=err(409,'truncated response');long.mtsConflictIds={conversionId:'900',recordId:'3'};
+ assert.equal(ctx.mtsRecPostRejection_(long,'4').kind,'busy');
+ assert.equal(ctx.mtsRecConflictIds_('{"recordFileId":3,"other":{"recordFileId":4}}').recordId,'');
 });

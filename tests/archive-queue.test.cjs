@@ -13,7 +13,7 @@ function fixture({initial=['Не проверена','Не проверена'],
  const state=()=>({version:1,id:'job',bookId:'book',sheetId:'7',hash:'snapshot',last:rows.length+1,next:2,
    status:'running',triggerUid:'trigger',started:0,completed:0,skipped:0,active:null,reason:''});
  const ctx=vm.createContext({
-   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)||null,setProperty:(k,v)=>props.set(k,v)})},
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)||null,setProperty:(k,v)=>props.set(k,v),deleteProperty:k=>props.delete(k)})},
    LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})},
    ScriptApp:{getProjectTriggers:()=>triggers.slice(),deleteTrigger:t=>{triggers.splice(triggers.indexOf(t),1);}},
    SpreadsheetApp:{openById:id=>{assert.equal(id,'book');return book;},flush:()=>{}},
@@ -100,4 +100,15 @@ test('server accepts another MP4 on the same owner while the previous job remain
  assert.equal(f.rows[0].status,'processing');
  assert.equal(f.rows[1].status,'waiting');
  assert.equal(f.state().started,2);
+});
+
+test('multiple accepted IDs remain trustworthy after disappearing from active history',()=>{
+ const f=fixture();f.run();
+ f.setRemote([{id:1001,state:'processing',recordFile:{id:100,eventSession:{id:500}}}]);
+ f.run();assert.equal(f.state().started,2);
+ f.setRemote([]);
+ assert.equal(f.run().status,'completed');
+ assert.equal(f.state().completed,2);
+ assert.equal(f.rows.every(r=>r.status==='completed'),true);
+ assert.equal([...f.props.keys()].filter(k=>k.startsWith('MTS_ARCHIVE_CONVERSION_V1:')).length,0);
 });

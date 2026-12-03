@@ -136,16 +136,15 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
 function mtsAutoConvert_(ctx){
   const sh=mtsRecSheet_();
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
-  // A candidate cap of convert*8 can starve other owners if the first
-  // hundreds of rows all belong to a busy owner. Scan the whole journal
-  // locally in a single Sheets read and retain only the first eligible
-  // record PER OWNER, beginning at the rotating cursor.
+  // One candidate per owner per pass preserves fairness and limits request
+  // rate. It does NOT limit the number of active MP4 jobs on that owner.
   const seenOwners=new Set();
   const candidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
     if(!owner||seenOwners.has(owner)||
-       !['Найдена, не конвертирована','Повтор конвертации']
+       !['Найдена, не конвертирована','Повтор конвертации','Ожидает лимита МТС','Ожидает API МТС']
          .includes(c.get('Статус конвертации'))||
+       (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
     seenOwners.add(owner);
     return true;
@@ -217,14 +216,14 @@ function mtsAutoConvert_(ctx){
           'Ранее выполненная конвертация обнаружена в МТС Линк');
       existing++;continue;
     }
-    if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+    if(!owner)continue;
     mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
     const requestedAt=new Date().toISOString();
     try{
       const result=mtsRoomsApi_('post','records/'+encodeURIComponent(id)+'/conversions',
-        {quality:'720',view:'chat'});
+        {quality:'720',view:'chat'},{retry429:false});
       if(!result||!result.id)throw Error('API не вернул ID конвертации.');
       c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
       if(typeof mtsRecTimingStart_==='function')
@@ -234,6 +233,21 @@ function mtsAutoConvert_(ctx){
         mtsRecordingAuditEvent_('Конвертация MP4',c,'запущено',
           'МТС принял запрос на создание MP4');
     }catch(e){
+      const refusal=typeof mtsRecPostRejection_==='function'?mtsRecPostRejection_(e,id):{kind:'unknown'};
+      if(refusal.kind==='existing'){
+        c.set('ID конвертации',refusal.id);
+        c.set('Статус конвертации','Конвертация уже выполняется');
+        c.set('Комментарий','МТС сообщил существующую конвертацию '+refusal.id+' этой записи.');
+        existing++;continue;
+      }
+      if(refusal.kind==='busy'||refusal.kind==='rate'){
+        c.set('Комментарий',refusal.kind==='busy'?'МТС отклонил запуск: другая запись '+refusal.recordId+
+          ', активная конвертация '+refusal.id+'. Повтор при следующем проходе.':'HTTP 429: ограничение частоты запросов к МТС.');
+        c.set('Статус конвертации',refusal.kind==='busy'?'Ожидает лимита МТС':'Ожидает API МТС');
+        SpreadsheetApp.flush();
+        if(refusal.kind==='rate')break;
+        continue;
+      }
       c.set('Статус конвертации','Ошибка запуска — проверить вручную');
       c.set('Комментарий',String(e.message||e).slice(0,300));
       if(typeof mtsRecDiagObserve_==='function')

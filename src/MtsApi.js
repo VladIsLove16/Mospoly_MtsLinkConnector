@@ -30,6 +30,7 @@ function mtsRoomsApi_(method, path, payload, options = {}) {
     if (status < 200 || status >= 300) {
       const err = new Error('API HTTP ' + status + ' [' + path + ']: ' + body.slice(0, 350));
       err.httpCode = status;
+      if(method==='post'&&/\/conversions$/.test(path))err.mtsConflictIds=mtsRecConflictIds_(body);
       throw err;
     }
     if (!body) return {};
@@ -77,3 +78,26 @@ function mtsRoomsError_(error) {
 }
 
 
+
+/** Only recognize a clear API response. Never use a generic HTTP error
+ * as proof of owner quota, and never retry an uncertain POST. */
+function mtsRecPostRejection_(err,rid){
+  const code=Number(err&&err.httpCode),msg=String(err&&err.message||err);
+  const fields=mtsRecConflictIds_(msg);
+  const cv=err?.mtsConflictIds?.conversionId||fields.conversionId;
+  const rf=err?.mtsConflictIds?.recordId||fields.recordId;
+  if([400,409,422].includes(code)&&cv&&rf)
+    return {kind:rf===String(rid)?'existing':'busy',id:cv,recordId:rf};
+  if(code===429)return {kind:'rate'};
+  return {kind:'unknown'};
+}
+/** Extract only unambiguous numeric IDs; the response body itself is not
+ * attached to the exception or persisted. */
+function mtsRecConflictIds_(body){
+  const unique=(key)=>{
+    const re=new RegExp(key+'["\\x27]?\\s*:\\s*["\\x27]?([1-9]\\d*)\\b','gi');
+    const ids=[...new Set(Array.from(String(body||'').matchAll(re),m=>m[1]))];
+    return ids.length===1?ids[0]:'';
+  };
+  return {conversionId:unique('currentConversionID'),recordId:unique('recordFileId')};
+}

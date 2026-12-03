@@ -3,9 +3,26 @@
  * All POSTs share the existing ScriptLock and write-ahead protection. */
 const MTS_ARCHIVE_QUEUE=Object.freeze({
   key:'MTS_ARCHIVE_QUEUE_V1',cancel:'MTS_ARCHIVE_QUEUE_CANCEL_V1',
-  handler:'mtsArchiveQueueTick',runMs:100000,maxCandidates:6
+  handler:'mtsArchiveQueueTick',runMs:100000,maxCandidates:6,maxPolls:6
 });
 function mtsArchiveQueueProps_(){return PropertiesService.getScriptProperties();}
+/** Exact POST/adoption binding persists separately per job, not in the
+ * 9 KB queue-state property. MTS status GET may contain only state. */
+function mtsArchiveQueueBindingKey_(sel){
+  return 'MTS_ARCHIVE_CONVERSION_V1:'+sel.bookId+':'+sel.rid;
+}
+function mtsArchiveQueueBinding_(sel){
+  return mtsArchiveQueueProps_().getProperty(mtsArchiveQueueBindingKey_(sel))||'';
+}
+function mtsArchiveQueueRemember_(sel,id){
+  const value=sel.sid+':'+id,previous=mtsArchiveQueueBinding_(sel);
+  if(previous&&previous!==value)throw Error('Сохранена другая конвертация записи '+sel.rid+'; требуется сверка.');
+  if(!previous)mtsArchiveQueueProps_().setProperty(mtsArchiveQueueBindingKey_(sel),value);
+}
+function mtsArchiveQueueForget_(sel,id){
+  if(mtsArchiveQueueBinding_(sel)===sel.sid+':'+id)
+    mtsArchiveQueueProps_().deleteProperty(mtsArchiveQueueBindingKey_(sel));
+}
 function mtsArchiveQueueState_(){
   const raw=mtsArchiveQueueProps_().getProperty(MTS_ARCHIVE_QUEUE.key);
   return raw?JSON.parse(raw):null;
@@ -85,6 +102,7 @@ function mtsArchiveQueueActive_(rows,history,s){
   for(const x of history.filter(mtsArchiveExpActive_)){
     const row=local.get(String(x.recordFile?.id||''));
     if(!row)continue;
+    if(mtsArchiveQueueTerminal_(row.status)&&row.id===String(x.id))continue;
     if(String(x.recordFile?.eventSession?.id||'')!==row.sid||!mtsArchiveExpId_(x.id))
       throw Error('Неоднозначная принадлежность активной конвертации архивной записи '+row.rid);
     candidates.set(row.rid,row);
@@ -105,20 +123,22 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
   const exact=mtsArchiveExpExact_(history,sel),active=exact.filter(mtsArchiveExpActive_);
   if(active.length>1)throw Error('Найдено несколько активных MP4 одной записи; требуется проверка.');
   const saved=mtsArchiveExpId_(row.id),own=s.active&&s.active.rid===row.rid&&s.active.id===saved;
-  const match=saved?exact.find(x=>String(x.id)===saved):
+  let match=saved?exact.find(x=>String(x.id)===saved):
     active[0]||exact.find(x=>String(x.state).toLowerCase()==='completed');
   if(saved&&active.length&&String(active[0].id)!==saved)
     throw Error('Активный ID на сервере отличается от сохранённого.');
-  if(!match&&!own){
+  const binding=mtsArchiveQueueBinding_(sel);
+  if(binding&&binding!==row.sid+':'+saved)
+    throw Error('ID сохранённой конвертации изменился в таблице: '+row.rid);
+  const known=!!saved&&(own||binding===row.sid+':'+saved);
+  if(!match&&!known){
     if(!saved)throw Error('Нет подтверждённой конвертации записи '+row.rid+' в истории МТС. Не повторяем запрос.');
-    // The list contains only unfinished jobs; completed jobs can disappear
-    // between ticks. Validate the exact saved job before refreshing it.
-    const info=mtsRoomsApi_('get','records/conversions/'+encodeURIComponent(saved));
-    const recordId=String(info?.recordFileId||info?.recordFile?.id||'');
-    if(recordId!==row.rid||(info.id!=null&&String(info.id)!==saved)||
-       (info.recordFile?.eventSession?.id!=null&&String(info.recordFile.eventSession.id)!==row.sid))
-      throw Error('API не подтвердил принадлежность сохранённой конвертации записи '+row.rid);
+    // A manually started job may finish before our first check. Look in
+    // completed history for an exact pair; a state-only GET is insufficient.
+    match=mtsArchiveExpExact_(mtsArchiveExpRemote_(true),sel).find(x=>String(x.id)===saved);
+    if(!match)throw Error('API не подтвердил принадлежность сохранённой конвертации записи '+row.rid);
   }
+  if(saved)mtsArchiveQueueRemember_(sel,saved);
   let status;
   if(match){
     // Retain original timing when polling the same ID; adoption checks exact binding.
@@ -127,6 +147,7 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
   }else status=mtsRecRefresh_(sel.c);
   const id=sel.c.get('ID конвертации');
   if(mtsArchiveQueueTerminal_(status)){
+    mtsArchiveQueueForget_(sel,id);
     if(status==='completed')s.completed++;
     else{s.skipped++;s.lastError='Запись '+row.rid+': '+status;}
     if(s.active&&s.active.rid===row.rid)s.active=null;
@@ -134,6 +155,7 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
     mtsArchiveQueueSave_(s);
     return true;
   }
+  mtsArchiveQueueRemember_(sel,id);
   // All other active jobs remain durable in their own sheet rows.
   s.reason='Активна запись '+row.rid+' ('+status+').';
   mtsArchiveQueueSave_(s);
@@ -157,9 +179,20 @@ function mtsArchiveQueueTick(e){
     if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
     const rows=mtsArchiveQueueRows_(sh),history=mtsArchiveExpRemote_();
     const active=mtsArchiveQueueActive_(rows,history,s).filter(row=>row.row<=s.last);
-    for(const row of active){
+    // Migrate the old single-job state before it can be replaced by a new job.
+    if(s.active){
+      const row=active.find(x=>x.rid===s.active.rid);
+      if(row)mtsArchiveQueueRemember_(mtsArchiveQueueSelection_(book,sh,row),s.active.id);
+    }
+    const pollFrom=s.pollNext||2;
+    const uncertain=active.filter(row=>!row.id);
+    const known=active.filter(row=>row.id);
+    const order=uncertain.concat(known.filter(row=>row.row>=pollFrom),known.filter(row=>row.row<pollFrom));
+    for(const row of order.slice(0,MTS_ARCHIVE_QUEUE.maxPolls)){
       const sel=mtsArchiveQueueSelection_(book,sh,row);
       mtsArchiveQueuePoll_(sel,row,history,s);
+      s.pollNext=row.row>=s.last?2:row.row+1;
+      mtsArchiveQueueSave_(s);
       if(Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)return s;
     }
     // Active jobs do not block dispatch of different records. The row cursor
@@ -199,8 +232,9 @@ function mtsArchiveQueueTick(e){
       if(plan.existing){
         const status=mtsArchiveExpAdopt_(sel,plan.existing);
         if(mtsArchiveQueueTerminal_(status)){
+          mtsArchiveQueueForget_(sel,String(plan.existing.id));
           if(status==='completed')s.completed++;else s.skipped++;
-        }
+        }else mtsArchiveQueueRemember_(sel,String(plan.existing.id));
         s.reason='Найдена существующая конвертация записи '+row.rid;
         mtsArchiveQueueSave_(s);continue;
       }
@@ -215,6 +249,7 @@ function mtsArchiveQueueTick(e){
         if(owner)blockedOwners.add(owner);
         continue;
       }
+      mtsArchiveQueueRemember_(sel,result.id);
       if(!result.adopted)s.started++;
       s.active={rid:row.rid,sid:row.sid,id:result.id};
       s.reason=(result.adopted?'Найдена конвертация записи ':'Запущена конвертация записи ')+row.rid;
