@@ -136,16 +136,15 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
 function mtsAutoConvert_(ctx){
   const sh=mtsRecSheet_();
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
-  // A candidate cap of convert*8 can starve other owners if the first
-  // hundreds of rows all belong to a busy owner. Scan the whole journal
-  // locally in a single Sheets read and retain only the first eligible
-  // record PER OWNER, beginning at the rotating cursor.
+  // Permanent-meeting accounts have the usual one-active-job limit.
+  // Keep fairness across owners, independently of the archive queue.
   const seenOwners=new Set();
   const candidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
     if(!owner||seenOwners.has(owner)||
-       !['Найдена, не конвертирована','Повтор конвертации']
+       !['Найдена, не конвертирована','Повтор конвертации','Ожидает лимита МТС','Ожидает API МТС']
          .includes(c.get('Статус конвертации'))||
+       (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
     seenOwners.add(owner);
     return true;
@@ -224,7 +223,7 @@ function mtsAutoConvert_(ctx){
     const requestedAt=new Date().toISOString();
     try{
       const result=mtsRoomsApi_('post','records/'+encodeURIComponent(id)+'/conversions',
-        {quality:'720',view:'chat'});
+        {quality:'720',view:'chat'},{retry429:false});
       if(!result||!result.id)throw Error('API не вернул ID конвертации.');
       c.set('ID конвертации',String(result.id));c.set('Статус конвертации','waiting');
       if(typeof mtsRecTimingStart_==='function')
@@ -234,11 +233,26 @@ function mtsAutoConvert_(ctx){
         mtsRecordingAuditEvent_('Конвертация MP4',c,'запущено',
           'МТС принял запрос на создание MP4');
     }catch(e){
+      const refusal=typeof mtsRecPostRejection_==='function'?mtsRecPostRejection_(e,id):{kind:'unknown'};
+      if(refusal.kind==='existing'){
+        c.set('ID конвертации',refusal.id);
+        c.set('Статус конвертации','Конвертация уже выполняется');
+        c.set('Комментарий','МТС сообщил существующую конвертацию '+refusal.id+' этой записи.');
+        existing++;continue;
+      }
+      if(['busy','organization','rate'].includes(refusal.kind)){
+        c.set('Комментарий',mtsRecRejectionNote_(refusal));
+        c.set('Статус конвертации',refusal.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
+        SpreadsheetApp.flush();
+        if(refusal.kind==='rate'||refusal.kind==='organization')break;
+        continue;
+      }
       c.set('Статус конвертации','Ошибка запуска — проверить вручную');
       c.set('Комментарий',String(e.message||e).slice(0,300));
       if(typeof mtsRecDiagObserve_==='function')
         try{mtsRecDiagObserve_(c,null,String(e.message||e));}
         catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
+      if([401,403].includes(Number(e&&e.httpCode)))break;
     }
   }return {started,existing};
 }

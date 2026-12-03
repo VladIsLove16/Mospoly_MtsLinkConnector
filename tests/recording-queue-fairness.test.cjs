@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const file=(name)=>fs.readFileSync(path.join(__dirname,'../src/'+name),'utf8');
 
-test('conversion scheduler scans past first ten recordings of a busy owner',()=>{
+test('conversion scheduler skips busy owner then scans past its first ten recordings',()=>{
   const props=new Map(),calls=[],rows=[],index=new Map(),busyOwner='501';
   for(let i=0;i<20;i++){
     const owner=i<10?busyOwner:String(600+i-10);
@@ -38,19 +38,27 @@ test('conversion scheduler scans past first ten recordings of a busy owner',()=>
     mtsRoomsApi_:(method,uri)=>{
       assert.equal(method,'post');
       calls.push(uri);
+      if(uri==='records/1000/conversions')throw Object.assign(Error('{"currentConversionID":900,"recordFileId":777}'),{httpCode:409});
       return {id:9000+calls.length};
     },
     SpreadsheetApp:{flush:()=>{}}
   });
+  const mock=ctx.mtsRoomsApi_;
+  vm.runInContext(file('MtsApi.js'),ctx);ctx.mtsRoomsApi_=mock;
   vm.runInContext(file('RecordingAutomation.js'),ctx);
   const report=ctx.mtsAutoConvert_({index,deadline:Date.now()+60000});
   assert.equal(report.started,10,'ten independent owners start despite blocked first ten rows');
   assert.equal(calls.length,10);
   assert.deepEqual(calls.map(uri=>Number(/records\/(\d+)\/conversions/.exec(uri)[1])),
     Array.from({length:10},(_,i)=>1010+i));
+  assert.equal(rows[0]['Статус конвертации'],'Найдена, не конвертирована');
   assert.equal(rows.slice(0,10).every(row=>row['ID конвертации']===''),true);
   assert.ok(Number(props.get('MTS_AUTO_CONVERT_CURSOR'))>0,
     'cursor moves to a new starting row for next invocation');
+  // A permanent-meeting owner stays blocked while MTS reports a busy job.
+  const second=ctx.mtsAutoConvert_({index,deadline:Date.now()+60000});
+  assert.equal(second.started,0);
+  assert.equal(rows[1]['Статус конвертации'],'Найдена, не конвертирована');
 });
 
 function checksFixture(total=63){

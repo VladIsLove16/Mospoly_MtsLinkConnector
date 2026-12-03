@@ -69,28 +69,15 @@ function onOpen(){
       .addItem('Удалить — весь лист', 'mtsLogged_mtsDeleteAll'));
 
   const recordings=ui.createMenu('Записи')
-    .addItem('Открыть журнал «МТС Записи»', 'mtsLogged_mtsRecOpenRegister')
+    .addSubMenu(ui.createMenu('Открыть лист')
+      .addItem('МТС Записи', 'mtsLogged_mtsRecOpenRegister')
+      .addItem('МТС Архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
+      .addItem('Комиссионные записи', 'mtsLogged_mtsCommissionOpen'))
     .addSubMenu(ui.createMenu('Поиск записей')
       .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
       .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
-      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu'))
-    .addSubMenu(ui.createMenu('Архивная конвертация')
-      .addItem('Найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
-      .addItem('Открыть архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
-      .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
-      .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
-      .addItem('Дозаполнить длительность и размер — автоматически', 'mtsLogged_mtsArchiveMetadataFromMenu')
-      .addItem('Статус дозаполнения архива', 'mtsLogged_mtsArchiveMetadataStatusFromMenu')
-      .addItem('Остановить дозаполнение архива', 'mtsLogged_mtsArchiveMetadataStopFromMenu')
-      .addSeparator()
-      .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
-      .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
-      .addItem('Конвертировать — одна запись', 'mtsLogged_mtsArchiveExperimentConvert')
-      .addItem('Конвертировать архив — автоматически', 'mtsLogged_mtsArchiveQueueStart')
-      .addItem('Статус очереди архива', 'mtsLogged_mtsArchiveQueueStatus')
-      .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
-      .addItem('Проверить конвертацию — одна запись', 'mtsLogged_mtsArchiveExperimentCheck')
-      .addItem('Вернуть исходного владельца — одна запись', 'mtsLogged_mtsArchiveExperimentRestore'))
+      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
+      .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -105,13 +92,19 @@ function onOpen(){
     .addSubMenu(ui.createMenu('Конвертация')
       .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
       .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
-      .addItem('Проверить конвертации — выделенные (до 10)', 'mtsLogged_mtsBulkCheckSelected')
-      .addItem('Проверить конвертации — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckAll')
+      .addItem('Проверить конвертации — выделенные', 'mtsLogged_mtsBulkCheckSelected')
+      .addItem('Проверить конвертации — весь лист', 'mtsLogged_mtsBulkCheckAll')
+      .addSeparator()
+      .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
+      .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
+      .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
+      .addSeparator()
       .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
       .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected')
       .addItem('Повторить все canceled — весь лист', 'mtsLogged_mtsRecRetryCanceledAll')
       .addItem('Остановить очередь повторов canceled', 'mtsLogged_mtsRecRetryCanceledAllStop'))
-    .addSubMenu(ui.createMenu('Архивирование — Яндекс Диск')
+    .addSubMenu(ui.createMenu('Загрузка и хранение')
+      .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
       .addItem('Загрузить — выделенные', 'mtsLogged_mtsBulkUploadSelected')
       .addItem('Загрузить — весь лист', 'mtsLogged_mtsBulkUploadAll')
       .addItem('Проверить загрузку — выделенные (до 10)', 'mtsLogged_mtsBulkCheckYandexSelected')
@@ -131,7 +124,14 @@ function onOpen(){
         'mtsLogged_mtsRecTimingBackfillFromMenu')
       .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
       .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
-      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
+      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected')
+      .addItem('Архив: дозаполнить длительность и размер — автоматически', 'mtsLogged_mtsArchiveMetadataFromMenu')
+      .addItem('Архив: статус дозаполнения', 'mtsLogged_mtsArchiveMetadataStatusFromMenu')
+      .addItem('Архив: остановить дозаполнение', 'mtsLogged_mtsArchiveMetadataStopFromMenu'))
+    .addSubMenu(ui.createMenu('Владельцы записей — архив')
+      .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
+      .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
+      .addItem('Вернуть исходного владельца — одна запись', 'mtsLogged_mtsArchiveExperimentRestore'))
     .addSubMenu(ui.createMenu('Удаление исходников — необратимо')
       .addItem('Удалить исходную запись МТС — одна строка', 'mtsLogged_mtsRecDeleteSelected'));
 
@@ -159,6 +159,7 @@ function onOpen(){
     .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu')
     .addSubMenu(ui.createMenu('Листы и отображение')
       .addItem('Настроить вид трёх листов записей', 'mtsLogged_mtsRecLayoutAllFromMenu')
+      .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
       .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
       .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets'))
     .addSubMenu(ui.createMenu('Аккаунты и комнаты')
@@ -443,28 +444,28 @@ function mtsLogged_mtsRecRetryCanceledAllStop(){
     "Остановить очередь повторов canceled",()=>mtsRecRetryCanceledAllStop());
 }
 function mtsLogged_mtsBulkConvertSelected(){
-  return mtsMenuAuditRun_("Записи","Конвертировать — выделенные",()=>mtsBulkConvertSelected());
+  return mtsMenuAuditRun_("Записи","Конвертировать — выделенные",()=>mtsRecMenuDispatch_('convert','selected'));
 }
 function mtsLogged_mtsBulkConvertAll(){
-  return mtsMenuAuditRun_("Записи","Конвертировать — весь лист",()=>mtsBulkConvertAll());
+  return mtsMenuAuditRun_("Записи","Конвертировать — весь лист",()=>mtsRecMenuDispatch_('convert','all'));
 }
 function mtsLogged_mtsBulkCheckSelected(){
-  return mtsMenuAuditRun_("Записи","Проверить конвертации — выделенные (до 10)",()=>mtsBulkCheckSelected());
+  return mtsMenuAuditRun_("Записи","Проверить конвертации — выделенные (до 10)",()=>mtsRecMenuDispatch_('check','selected'));
 }
 function mtsLogged_mtsBulkCheckAll(){
-  return mtsMenuAuditRun_("Записи","Проверить конвертации — весь лист (автопродолжение)",()=>mtsBulkCheckAll());
+  return mtsMenuAuditRun_("Записи","Проверить конвертации — весь лист (автопродолжение)",()=>mtsRecMenuDispatch_('check','all'));
 }
 function mtsLogged_mtsBulkUploadSelected(){
-  return mtsMenuAuditRun_("Яндекс Диск","Загрузить — выделенные",()=>mtsBulkUploadSelected());
+  return mtsMenuAuditRun_("Яндекс Диск","Загрузить — выделенные",()=>mtsRecMenuDispatch_('upload','selected'));
 }
 function mtsLogged_mtsBulkUploadAll(){
-  return mtsMenuAuditRun_("Яндекс Диск","Загрузить — весь лист",()=>mtsBulkUploadAll());
+  return mtsMenuAuditRun_("Яндекс Диск","Загрузить — весь лист",()=>mtsRecMenuDispatch_('upload','all'));
 }
 function mtsLogged_mtsBulkCheckYandexSelected(){
-  return mtsMenuAuditRun_("Яндекс Диск","Проверить загрузку — выделенные (до 10)",()=>mtsBulkCheckYandexSelected());
+  return mtsMenuAuditRun_("Яндекс Диск","Проверить загрузку — выделенные (до 10)",()=>mtsRecMenuDispatch_('storageCheck','selected'));
 }
 function mtsLogged_mtsBulkCheckYandexAll(){
-  return mtsMenuAuditRun_("Яндекс Диск","Проверить загрузку — весь лист (автопродолжение)",()=>mtsBulkCheckYandexAll());
+  return mtsMenuAuditRun_("Яндекс Диск","Проверить загрузку — весь лист (автопродолжение)",()=>mtsRecMenuDispatch_('storageCheck','all'));
 }
 function mtsLogged_mtsYdRetryFailedSelected(){
   return mtsMenuAuditRun_("Яндекс Диск","Повторить неудачную загрузку — одна запись",()=>mtsYdRetryFailedSelected());
@@ -625,3 +626,10 @@ function mtsLogged_mtsArchiveQueueStatus(){return mtsMenuAuditRun_('Архивн
 function mtsLogged_mtsArchiveQueueStop(){return mtsMenuAuditRun_('Архивная конвертация','Остановить очередь архива',()=>mtsArchiveQueueStop());}
 
 function mtsLogged_mtsRecLayoutAllFromMenu(){return mtsMenuAuditRun_('Настройки','Настроить вид трёх листов записей',()=>mtsRecLayoutAllFromMenu());}
+
+function mtsLogged_mtsArchiveQueueProbeSelected(){
+  return mtsMenuAuditRun_('Конвертация','Проверить лимит — до 25 выделенных',()=>mtsArchiveQueueProbeSelected());
+}
+function mtsLogged_mtsCommissionOpen(){
+  return mtsMenuAuditRun_('Записи','Комиссионные записи',()=>mtsRecCommissionOpen_(),true);
+}

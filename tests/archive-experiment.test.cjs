@@ -57,7 +57,7 @@ test('archive conversion supports recurring and permanent meetings without invok
    mtsRecSourceFields_:()=>({}),PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})}
  });
  vm.runInContext(src,ctx);
- const p=ctx.mtsArchiveExpConvertPlan_(sel);
+ const p=ctx.mtsArchiveExpConvertPlan_(sel,[{id:99,state:'waiting',fileSystem:{user:{id:42}},recordFile:{id:77,eventSession:{id:88}}}]);
  assert.equal(p.p.owner.id,'42');assert.equal(p.existing,null);assert.equal(p.p.conversionOnly,true);
  ctx.mtsArchiveExpWrite_(sel,p.p);
  assert.equal(values['Тип встречи'],'Постоянная');assert.ok(!writes.includes('Тип встречи'));
@@ -79,4 +79,61 @@ test('archive conversion identity, main queue overlap and unresolved transfer re
  assert.throws(()=>ctx.mtsArchiveExpConversionDetails_(sel,{bookId:'book',eventId:'1',sid:'2',rid:'3',phase:'move-sent'}),/незавершённый/);
  mp4=[{downloadUrl:'https://example.test/record.mp4'}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
  mp4=[{recordFile:{id:3}}];assert.throws(()=>ctx.mtsArchiveExpConvertPlan_(sel),/принадлежности/);
+});
+
+test('explicit POST rejection distinguishes same record, other record, API throttling and unknown failures',()=>{
+ const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/MtsApi.js'),'utf8'),ctx);
+ const err=(httpCode,message)=>Object.assign(Error(message),{httpCode});
+ const pair='{"currentConversionID":900,"recordFileId":3}';
+ assert.equal(ctx.mtsRecPostRejection_(err(409,pair),'3').kind,'existing');
+ assert.equal(ctx.mtsRecPostRejection_(err(409,pair),'4').kind,'busy');
+ assert.equal(ctx.mtsRecPostRejection_(err(400,pair),'4').kind,'unknown');
+ const quota='Simultaneous conversions quantity exceeded';
+ assert.equal(ctx.mtsRecPostRejection_(err(403,quota+' '+pair),'4').kind,'organization');
+ assert.equal(ctx.mtsRecPostRejection_(err(403,quota+' '+pair),'3').kind,'existing');
+ assert.equal(ctx.mtsRecPostRejection_(err(403,quota),'4').kind,'organization');
+ assert.equal(ctx.mtsRecPostRejection_(err(403,'permission denied'),'4').kind,'unknown');
+ assert.equal(ctx.mtsRecPostRejection_(err(429,'too many requests'),'3').kind,'rate');
+ assert.equal(ctx.mtsRecPostRejection_(err(500,pair),'3').kind,'unknown');
+ assert.equal(ctx.mtsRecPostRejection_(err(409,'generic conflict'),'3').kind,'busy');
+ const long=err(409,'truncated response');long.mtsConflictIds={conversionId:'900',recordId:'3'};
+ assert.equal(ctx.mtsRecPostRejection_(long,'4').kind,'busy');
+ const ambiguous=err(409,pair);ambiguous.mtsConflictIds={conversionId:'900',recordId:''};
+ assert.equal(ctx.mtsRecPostRejection_(ambiguous,'3').kind,'busy');
+ assert.equal(ctx.mtsRecConflictIds_('{"recordFileId":3,"other":{"recordFileId":4}}').recordId,'');
+});
+
+test('archive submit handles real documented API rejection without marking unrelated ID or repeating POST',()=>{
+ const apiSource=fs.readFileSync(path.join(__dirname,'../src/MtsApi.js'),'utf8');
+ for(const [code,message,expected] of [
+   [409,'{"currentConversionID":"900","recordFileId":"8"}','Ожидает лимита МТС'],
+   [403,'Simultaneous conversions quantity exceeded','Ожидает лимита МТС'],
+   [429,'too many requests','Ожидает API МТС'],
+   [409,'{"currentConversionID":"900","recordFileId":"3"}','Конвертация уже выполняется'],
+   [403,'permission denied','Ошибка запуска — проверить вручную'],
+   [502,'bad gateway','Ошибка запуска — проверить вручную']
+ ]){
+   const values={'ID записи':'3','ID сессии':'2','ID конвертации':''};
+   const sel={rid:'3',sid:'2',c:{get:n=>values[n]||'',set:(n,v)=>{values[n]=v;}}};
+   let posts=0,flushes=0;
+   const ctx=vm.createContext({SpreadsheetApp:{flush:()=>{flushes++;}},mtsArchiveMetaError_:e=>e.message});
+   vm.runInContext(apiSource,ctx);vm.runInContext(src,ctx);
+   ctx.mtsArchiveExpWrite_=()=>{};
+   ctx.mtsRoomsApi_=(method,path,payload,options)=>{
+     assert.equal(method,'post');assert.equal(path,'records/3/conversions');
+     assert.equal(options.retry429,false);
+     assert.equal(values['Статус конвертации'],'Запрос отправлен — проверить');
+     posts++;throw Object.assign(Error(message),{httpCode:code});
+   };
+   if(expected==='Ошибка запуска — проверить вручную')
+     assert.throws(()=>ctx.mtsArchiveExpSubmit_(sel,{p:{}}));
+   else{
+     const r=ctx.mtsArchiveExpSubmit_(sel,{p:{}});
+     assert.equal(!!r.adopted,expected==='Конвертация уже выполняется');
+     assert.equal(!!r.deferred,expected!=='Конвертация уже выполняется');
+   }
+   assert.equal(values['Статус конвертации'],expected);
+   assert.equal(values['ID конвертации'],expected==='Конвертация уже выполняется'?'900':'');
+   assert.equal(posts,1);assert.ok(flushes>=1);
+ }
 });

@@ -14,7 +14,7 @@ function fixture(){
   SpreadsheetApp:{getUi:()=>({
     createMenu(name){
       const menu={
-        name,addItem(label,handler){items.push({label,handler});return menu;},
+        name,addItem(label,handler){items.push({label,handler,menu:name});return menu;},
         addSubMenu(child){return menu;},addSeparator(){return menu;},
         addToUi(){return menu;}
       };menus.push(menu);return menu;
@@ -68,10 +68,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 117 commands are routed through declared static journal wrappers',()=>{
+test('all 116 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,117);
+ assert.equal(f.items.length,116);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -393,4 +393,13 @@ test('manual owner change is exposed only for selected meetings and uses existin
  f.ctx.mtsLogged_mtsTransferOwnerManualSelected();
  assert.deepEqual(f.calls.map(x=>x[0]),['transfer-manual']);
  assert.equal(f.audits.length,2);
+});
+
+test('recording conversion has one menu home; archive setup is under settings',()=>{
+ const f=fixture();f.ctx.onOpen();
+ for(const handler of ['mtsLogged_mtsBulkConvertSelected','mtsLogged_mtsBulkConvertAll','mtsLogged_mtsBulkCheckSelected','mtsLogged_mtsBulkCheckAll','mtsLogged_mtsArchiveQueueProbeSelected','mtsLogged_mtsArchiveQueueStop'])
+   assert.equal(f.items.find(i=>i.handler===handler).menu,'Конвертация');
+ assert.ok(!f.menus.some(m=>m.name==='Архивная конвертация'));
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveLayoutFromMenu').menu,'Листы и отображение');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveDiscoverFromMenu').menu,'Поиск записей');
 });

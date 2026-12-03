@@ -10,7 +10,7 @@ function mtsRoomsToken_(required = true) {
   if (required && !token) throw new Error('Не задан MTS_TOKEN в Свойствах скрипта.');
   return token || '';
 }
-function mtsRoomsApi_(method, path, payload) {
+function mtsRoomsApi_(method, path, payload, options = {}) {
   const opts = {
     method,
     headers: { 'x-auth-token': mtsRoomsToken_() },
@@ -26,10 +26,14 @@ function mtsRoomsApi_(method, path, payload) {
     const response = UrlFetchApp.fetch(MTS_ROOMS.api + path, opts);
     const status = response.getResponseCode();
     const body = response.getContentText();
-    if (status === 429 && attempt < 2) { Utilities.sleep(2000 * (attempt + 1)); continue; }
+    if (status === 429 && attempt < 2 && options.retry429 !== false) { Utilities.sleep(2000 * (attempt + 1)); continue; }
     if (status < 200 || status >= 300) {
       const err = new Error('API HTTP ' + status + ' [' + path + ']: ' + body.slice(0, 350));
       err.httpCode = status;
+      if(method==='post'&&/\/conversions$/.test(path)){
+        err.mtsConflictIds=mtsRecConflictIds_(body);
+        err.mtsConversionQuota=/Simultaneous conversions quantity exceeded/i.test(body);
+      }
       throw err;
     }
     if (!body) return {};
@@ -77,3 +81,38 @@ function mtsRoomsError_(error) {
 }
 
 
+
+/** Only recognize a clear API response. Never use a generic HTTP error
+ * as proof of owner quota, and never retry an uncertain POST. */
+function mtsRecPostRejection_(err,rid){
+  const code=Number(err&&err.httpCode),msg=String(err&&err.message||err);
+  const fields=err?.mtsConflictIds||mtsRecConflictIds_(msg);
+  const cv=fields.conversionId,rf=fields.recordId;
+  const quota=err?.mtsConversionQuota===true||/Simultaneous conversions quantity exceeded/i.test(msg);
+  // Official MTS docs: HTTP 409 is an owner conflict; 403 with this exact
+  // message is the organization-wide simultaneous-conversion quota.
+  if(code===409||(code===403&&quota)){
+    if(cv&&rf===String(rid))return {kind:'existing',id:cv,recordId:rf};
+    return {kind:code===403?'organization':'busy',id:cv,recordId:rf};
+  }
+  if(code===429)return {kind:'rate'};
+  return {kind:'unknown'};
+}
+/** Extract only unambiguous numeric IDs; the response body itself is not
+ * attached to the exception or persisted. */
+function mtsRecConflictIds_(body){
+  const unique=(key)=>{
+    const re=new RegExp(key+'["\\x27]?\\s*:\\s*["\\x27]?([1-9]\\d*)\\b','gi');
+    const ids=[...new Set(Array.from(String(body||'').matchAll(re),m=>m[1]))];
+    return ids.length===1?ids[0]:'';
+  };
+  return {conversionId:unique('currentConversionID'),recordId:unique('recordFileId')};
+}
+
+function mtsRecRejectionNote_(refusal){
+  if(refusal.kind==='rate')return 'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
+  const scope=refusal.kind==='organization'?'МТС HTTP 403: исчерпан общий лимит одновременных конвертаций организации.':
+    'МТС HTTP 409: у владельца уже идёт конвертация.';
+  return scope+(refusal.recordId?' Запись '+refusal.recordId+'.':'')+
+    (refusal.id?' ID конвертации '+refusal.id+'.':'')+' Повтор при следующем проходе.';
+}
