@@ -104,3 +104,16 @@ test('selected mode immediately restores without submitting new commission jobs'
  ctx.mtsPriorityRun_(book,s);
  assert.deepEqual(events,['cancel','restore','done']);
 });
+
+test('priority commission dispatch tries remaining records after organization quota, without prematurely restoring displaced jobs',()=>{
+ const f=fixture(),ctx=f.ctx,attempts=[];
+ const s={run:'priority',phase:'commission',commission:[{rid:'101'},{rid:'102'},{rid:'103'}]};
+ ctx.mtsArchiveExpRemote_=()=>[];
+ ctx.mtsPriorityCommissionContext_=(_sh,item)=>item;
+ ctx.mtsCommissionCheck_=()=>({kind:'missing'});
+ ctx.mtsRecRetryVerifySource_=()=>{};
+ ctx.mtsCommissionSubmit_=(_book,_c,item)=>{attempts.push(item.rid);return item.rid==='101'?{kind:'deferred',reason:'organization'}:{kind:'started',id:item.rid+'9'};};
+ ctx.mtsPrioritySubmitCommission_({}, {},s,Date.now()+10000);
+ assert.deepEqual(attempts,['101','102','103']);assert.equal(s.phase,'commission');
+ assert.equal(s.commission.filter(x=>x.phase==='accepted').length,2);
+});

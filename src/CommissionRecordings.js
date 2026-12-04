@@ -376,6 +376,7 @@ function mtsCommissionSubmit_(book,c,p,history){
   if(!id)throw Error('МТС не вернул ID конвертации. Повтор запрещён.');
   mtsCommissionRemember_(book,p.rid,p.sid,id);
   c.set('ID конвертации',id);c.set('Статус конвертации','waiting');
+  if(/^МТС HTTP (?:403|409|429):/i.test(c.get('Комментарий')))c.set('Комментарий','');
   mtsRecTimingStart_(c,id,stamp);SpreadsheetApp.flush();
   return {kind:'started',id};
 }
@@ -405,9 +406,33 @@ function mtsCommissionPlan_(sh,scope){
   if(rows.length>MTS_COMMISSION.maxRows)throw Error('Выберите не более '+MTS_COMMISSION.maxRows+' строк за запуск.');
   return {rows,errors};
 }
+/** Preserve the original selected scope when a second manual command adds
+ * records to an existing queue. Never silently replace a changed source link. */
+function mtsCommissionMergeRows_(oldRows,newRows){
+  const merged=new Map(),links=new Map();
+  for(const item of [...oldRows,...newRows]){
+    if(merged.has(item.row)&&merged.get(item.row).link!==item.link)
+      throw Error('Исходная ссылка строки '+item.row+' изменилась; сначала сверить очередь.');
+    const key=mtsBulkCanonicalLink_(item.link);
+    if(!key||links.has(key)&&links.get(key)!==item.row)
+      throw Error('Повтор исходной ссылки в очереди; требуется сверка.');
+    merged.set(item.row,item);links.set(key,item.row);
+  }
+  return [...merged.values()];
+}
 function mtsCommissionPass_(book,sh,rows,action){
   const history=mtsArchiveExpRemote_(true),start=Date.now();
   let members=null,block=false;
+  // Spend the execution budget on known unsubmitted records before a
+  // potentially expensive historical search. Existing active jobs are
+  // still polled. No local active-job or owner-count gate.
+  if(action==='convert'){
+    rows=rows.map((item,index)=>{
+      const c=mtsRecContext_(sh,item.row);
+      const rank=c.get('ID конвертации')?1:c.get('ID записи')&&c.get('ID сессии')?0:2;
+      return {item,index,rank};
+    }).sort((a,b)=>a.rank-b.rank||a.index-b.index).map(x=>x.item);
+  }
   const retry=[],errors=[],stats={found:0,started:0,checked:0,deferred:0,terminal:0};
   for(const item of rows){
     if(Date.now()-start>MTS_COMMISSION.runMs){retry.push(item);continue;}
@@ -437,7 +462,10 @@ function mtsCommissionPass_(book,sh,rows,action){
         else{result=mtsCommissionCheck_(book,c,history);stats.checked++;}
       }
       if(result.kind==='started')stats.started++;
-      if(result.kind==='deferred'){stats.deferred++;if(['organization','rate'].includes(result.reason))block=true;}
+      // A server-side 403/409 applies to this request. Attempt every
+      // distinct eligible record once per pass even after these responses.
+      // A real HTTP 429 remains a backoff signal for the entire API.
+      if(result.kind==='deferred'){stats.deferred++;if(result.reason==='rate')block=true;}
       if(result.kind==='terminal')stats.terminal++;
       if(action==='convert'&&['started','active','deferred'].includes(result.kind))retry.push(item);
     }catch(e){
@@ -457,7 +485,7 @@ function mtsCommissionMenu_(action,scope){
   if(!plan.rows.length){ui.alert('Нет подходящих строк. '+plan.errors.join('\n'));return {found:0};}
   if(action==='convert'&&ui.alert('Конвертация комиссионных записей',
     'Найти данные по '+plan.rows.length+' ссылкам и запустить недостающие MP4 (720p, чат)?\n'+
-    'Ограничения МТС учитываются по ответам API; ожидающие лимита будут проверяться раз в 5 минут. Облако Mail не используется.',
+    'Все подходящие записи будут отправляться без локального лимита активных конвертаций. Отказы МТС не обходятся; ожидающие лимита проверяются раз в 5 минут. Облако Mail не используется.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   let result;
   const lock=LockService.getScriptLock();
@@ -465,13 +493,22 @@ function mtsCommissionMenu_(action,scope){
   try{
     if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const s=mtsCommissionState_();
-    if(action==='convert'&&s)throw Error('Комиссионная очередь уже работает. Сначала остановите новые запуски или дождитесь завершения.');
-    result=mtsCommissionPass_(book,sh,plan.rows,action);
-    if(action==='convert'&&result.retry.length){
-      const state={bookId:book.getId(),sheetId:String(sh.getSheetId()),rows:result.retry};
-      if(JSON.stringify(state).length>7500)throw Error('Слишком большой объём состояния; автоматическое продолжение не включено.');
+    let rows=plan.rows;
+    if(action==='convert'){
+      const bookId=book.getId(),sheetId=String(sh.getSheetId());
+      if(s&&(s.bookId!==bookId||s.sheetId!==sheetId))throw Error('Сохранена очередь другой таблицы; требуется сверка.');
+      rows=mtsCommissionMergeRows_(s?.rows||[],rows);
+      const state={bookId,sheetId,rows};
+      if(JSON.stringify(state).length>7500)throw Error('Слишком большой объём состояния; новые запросы не отправлены.');
+      // Save selection before any POST. A stopped execution can resume
+      // without losing the selected rows or resending an uncertain attempt.
       mtsCommissionSave_(state);
       if(!mtsCommissionTriggers_().length)ScriptApp.newTrigger(MTS_COMMISSION.handler).timeBased().everyMinutes(5).create();
+    }
+    result=mtsCommissionPass_(book,sh,rows,action);
+    if(action==='convert'){
+      if(result.retry.length)mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows:result.retry});
+      else mtsCommissionEnd_();
     }
   }finally{lock.releaseLock();}
   const allErrors=plan.errors.concat(result.errors);
