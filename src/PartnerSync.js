@@ -88,6 +88,14 @@ function mtsPartnerEmails_(value){
 /** Before a link exists only the partner, teacher, subject and FIRST teacher
  * email identify an interchangeable group. Do not use master row positions.
  */
+/** Short stable fingerprint for an expected-data exception. A changed
+ * teacher, subject, email or meeting invalidates a prior permanent decision. */
+function mtsPartnerIssueIdentity_(r,h){
+  const data=JSON.stringify(['преподаватель','дисциплина','почта преподавателя','ссылка'].map(k=>mtsPartnerNorm_(mtsPartnerGet_(r,h,k))));
+  if(typeof Utilities==='undefined'||typeof Utilities.computeDigest!=='function')return '';
+  const digest=Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,data,Utilities.Charset.UTF_8);
+  return ' [код строки: '+digest.map(b=>((b+256)%256).toString(16).padStart(2,'0')).join('')+']';
+}
 function mtsPartnerSignature_(r,h){
   const key=mtsPartnerKey_(r,h);
   if(!key)return '';
@@ -724,7 +732,11 @@ function mtsPartnerPlan_(opts){
         continue;
       }
       if(!raw){
-        if(!r.key)continue; // An intentionally incomplete partner row is normal.
+        if(!r.key){
+          if(all&&mtsPartnerGet_(r,h,'дисциплина')&&!mtsPartnerGet_(r,h,'преподаватель'))
+            warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+': преподаватель не указан.'+mtsPartnerIssueIdentity_(r,h));
+          continue;
+        }
         const signature=mtsPartnerSignature_(r,h);
         const candidates=bySignature.get(
           mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
@@ -742,7 +754,7 @@ function mtsPartnerPlan_(opts){
           m=candidates[0];
         }else{
           warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
-            ': у партнёра нет ссылки; '+
+            ': у партнёра нет ссылки;'+mtsPartnerIssueIdentity_(r,h)+' '+
             (candidates.length>1?'найдено несколько основных строк с такими данными.':
              candidates.length===1?'основная строка '+candidates[0].row+
                ' не имеет проверенной привязки к встрече.':
@@ -856,7 +868,10 @@ function mtsPartnerPlan_(opts){
           if(email&&email!==dest)ops.push({side:'master',field,value:email});
           else if(!email&&ref.mapping&&ref.mapping[field])
             warnings.push(ref.partnerName+', строка '+p.row+
-              ': email преподавателя не найден; сохранено старое значение.');
+              (mtsPartnerGet_(p,ph,'преподаватель')?
+                ': email преподавателя не найден; преподаватель указан.':
+                ': преподаватель не указан; email отсутствует.')+
+              mtsPartnerIssueIdentity_(p,ph)+' Сохранено старое значение.');
           continue;
         }
         // Empty partner values cannot erase master data.

@@ -31,6 +31,8 @@ function onOpen(){
     .addSeparator()
     .addItem('Допустимое исключение — выбранная проблема',
       'mtsLogged_mtsExceptionAllowSelectedFromMenu')
+    .addItem('Игнорировать постоянно — выбранная проблема',
+      'mtsLogged_mtsExceptionPermanentSelectedFromMenu')
     .addItem('Ожидает до даты — выбранная проблема',
       'mtsLogged_mtsExceptionWaitSelectedFromMenu')
     .addItem('Вернуть в работу — из «МТС Исключения»',
@@ -661,3 +663,7 @@ function mtsLogged_mtsPriorityContinue(){return mtsMenuAuditRun_('Конверт
 function mtsLogged_mtsPriorityRestore(){return mtsMenuAuditRun_('Конвертация','Приоритет — восстановить без приоритета',()=>mtsPriorityRestore());}
 
 function mtsLogged_mtsRecoverySelected(){return mtsMenuAuditRun_('Мониторинг','Исправить — выделенные проблемы',()=>mtsRecoverySelected());}
+
+function mtsLogged_mtsExceptionPermanentSelectedFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг','Игнорировать постоянно — выбранная проблема',()=>mtsExceptionPermanentSelectedFromMenu());
+}

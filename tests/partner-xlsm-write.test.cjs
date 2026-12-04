@@ -159,3 +159,18 @@ test('relationship-only repair preserves visible text and every other ZIP part',
  assert.match(row.linkMeta[3].text,/очно/);
  assert.equal(ctx.mtsXlsmMismatch_(row.linkMeta[3]),null);
 });
+
+test('shared hyperlink repair splits only selected relationship without changing other target',()=>{
+ const f=fixture({sharedRelation:true}),ctx=f.context;
+ const part=f.state.files.find(x=>x.getName()==='xl/sharedStrings.xml');
+ const strings=JSON.parse(part.getDataAsString());
+ const next='https://my.mts-link.ru/j/333/444/session/555',old='https://my.mts-link.ru/j/111/222/session/111';
+ strings.kids[7].kids[0].value=next+' очно';
+ const rel=f.state.files.find(x=>x.getName()==='xl/worksheets/_rels/sheet1.xml.rels');
+ const rels=JSON.parse(rel.getDataAsString());rels.kids[0].attrs.Target=old;
+ f.state.files=f.state.files.map(x=>x===part?blob(x.getName(),JSON.stringify(strings)):x===rel?blob(x.getName(),JSON.stringify(rels)):x);
+ const result=ctx.mtsXlsmRewriteLink_(f.state.files,'Лист1',2,4,old,next,true);
+ const rows=ctx.mtsXlsmMatrix_(result.items,'Лист1');
+ assert.equal(rows.find(x=>x.row===2).linkMeta[3].target,next);
+ assert.equal(rows.find(x=>x.row===3).values[3],old);
+});

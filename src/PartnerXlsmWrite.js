@@ -82,19 +82,27 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink,repairOnl
     XmlService.createDocument(XmlService.createElement('Relationships',
       XmlService.getNamespace(MTS_XLSM_WRITE.rel)));
   const relRoot=relDoc.getRootElement(),relNs=relRoot.getNamespace();
-  let relation;
+  let relation,changedSheet=false;
   if(hyperlink){
     const relId=mtsXlsmAttr_(hyperlink,'id',relationNs);
     if(!relId||mtsXlsmAttr_(hyperlink,'location'))
       throw Error('Неподдерживаемая внутренняя гиперссылка Excel: '+targetRef);
     const all=links.getChildren('hyperlink',ns).filter(x=>
       mtsXlsmAttr_(x,'id',relationNs)===relId);
-    if(all.length!==1)throw Error('Гиперссылка используется несколькими ячейками.');
+    if(all.length!==1&&!repairOnly)throw Error('Гиперссылка используется несколькими ячейками.');
     relation=relRoot.getChildren('Relationship',relNs).find(x=>
       mtsXlsmAttr_(x,'Id')===relId);
     if(!relation||mtsXlsmAttr_(relation,'TargetMode')!=='External'||
        mtsXlsmAttr_(relation,'Type')!==MTS_XLSM_WRITE.hyperlink)
       throw Error('Не подтверждена внешняя гиперссылка '+targetRef);
+    if(all.length!==1){
+      const used=new Set(relRoot.getChildren('Relationship',relNs).map(x=>mtsXlsmAttr_(x,'Id')));
+      let number=1;while(used.has('rId'+number))number++;
+      const newId='rId'+number;
+      relation=XmlService.createElement('Relationship',relNs).setAttribute('Id',newId)
+        .setAttribute('Type',MTS_XLSM_WRITE.hyperlink).setAttribute('TargetMode','External');
+      relRoot.addContent(relation);hyperlink.setAttribute('id',newId,relationNs);changedSheet=true;
+    }
   }else{
     if(repairOnly)throw Error('Не найдена прежняя гиперссылка для исправления.');
     const used=new Set(relRoot.getChildren('Relationship',relNs).map(x=>mtsXlsmAttr_(x,'Id')));
@@ -117,7 +125,7 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink,repairOnl
       .setAttribute('id',relId,relationNs));
   }
   relation.setAttribute('Target',newLink);
-  if(!repairOnly)files.set(path,mtsXlsmXmlBlob_(doc,path));
+  if(!repairOnly||changedSheet)files.set(path,mtsXlsmXmlBlob_(doc,path));
   files.set(relPath,mtsXlsmXmlBlob_(relDoc,relPath));
   const changed=[...files.values()];
   const check=mtsXlsmMatrix_(changed,sheetName).find(x=>x.row===row);

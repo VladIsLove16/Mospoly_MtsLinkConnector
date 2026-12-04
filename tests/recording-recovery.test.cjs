@@ -41,3 +41,11 @@ test('quota refusal remains pending, no successful retry budget consumed',()=>{
  f.ctx.mtsRecPostRejection_=()=>({kind:'organization'});
  assert.equal(f.run(true).deferred,true);assert.equal(f.ctx.mtsRecoveryState_(f.book,'100').phase,'observed');assert.equal(f.values['Статус конвертации'],'canceled');
 });
+
+test('manual recovery cannot resend an uncertain request even after a previous known refusal',()=>{
+ const f=fixture('Ошибка запуска — проверить вручную','API HTTP 403 [records/100/conversions]: {"message":"Record File is not ready yet"}');
+ f.ctx.mtsRoomsApi_=(method,p)=>{if(method==='post'){f.posts.push(p);throw Error('timeout');}return p==='eventsessions/200'?{id:200}:[];};
+ assert.equal(f.run(true).scheduled,true);
+ f.due();assert.equal(f.run(true).manual,true);
+ assert.equal(f.run(true).manual,true);assert.equal(f.posts.length,1);
+});

@@ -291,3 +291,19 @@ test('same ID prefixes and different partner duplicates remain distinct issues',
    'Таблицы партнёров','—','Сопоставление','Конфликт сопоставления',
    'строка 60','', '', '']));
 });
+
+test('permanent exception is restricted to identified incomplete partner data and stays hidden until changed',()=>{
+ const f=fixture();
+ f.snapshot.warnings=['РТК ИТ, строка 2: email преподавателя не найден; преподаватель указан. [код строки: 0123456789abcdef0123456789abcdef]'];
+ f.props.set('MTS_MONITOR_PARTNER_V1',JSON.stringify(f.snapshot));f.refresh();
+ f.activate(f.monitor());f.setSelection(f.findControl('email преподавателя не найден'));
+ f.answers.push('Для данной строки почта не предусмотрена');
+ const r=f.ctx.mtsExceptionPermanentSelectedFromMenu();
+ assert.equal(r.status,'Допустимо постоянно');assert.equal(r.until,'');
+ assert.equal(f.findControl('email преподавателя не найден'),0);
+ f.setDay('2027-05-01');f.refresh();
+ assert.equal(f.findControl('email преподавателя не найден'),0);
+ f.snapshot.warnings[0]=f.snapshot.warnings[0].replace('0123456789abcdef0123456789abcdef','11111111111111111111111111111111');
+ f.props.set('MTS_MONITOR_PARTNER_V1',JSON.stringify(f.snapshot));f.refresh();
+ assert.ok(f.findControl('email преподавателя не найден')>4);
+});
