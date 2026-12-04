@@ -323,7 +323,7 @@ function mtsPrioritySubmitCommission_(book,sh,s,deadline){
       item.id=r.id;item.phase='accepted';item.note=r.status||'МТС принял задание';mtsPrioritySave_(s);
     }else if(r.kind==='deferred'){
       item.note='Ожидает лимита: '+r.reason;mtsPrioritySave_(s);
-      if(['organization','rate'].includes(r.reason))return;
+      if(r.reason==='rate')return;
     }else throw Error('Комиссионное задание '+item.rid+' не принято: '+(r.status||r.kind));
   }
   if(s.commission.every(x=>x.phase==='accepted')){

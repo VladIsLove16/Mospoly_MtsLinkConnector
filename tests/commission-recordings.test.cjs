@@ -190,3 +190,44 @@ test('404/406 empty attachments fall back, other HTTP errors never silently trig
  f.ctx.mtsRoomsApi_=()=>{const e=Error('Forbidden');e.httpCode=403;throw e;};
  assert.throws(()=>f.ctx.mtsCommissionResolve_('https://my.mts-link.ru/j/5/10',[]),/Forbidden/);
 });
+
+function passFixture(reasons){
+ const f=fixture(),attempts=[],resolved=[],cells=new Map();
+ const rows=Array.from({length:14},(_,i)=>({row:i+2,link:'https://my.mts-link.ru/j/5/'+(100+i)}));
+ for(const item of rows)cells.set(item.row,{'МТС: исходная ссылка':item.link,'ID записи':String(item.row+1000),'ID сессии':String(item.row+2000),'Статус конвертации':'Найдена, не конвертирована'});
+ f.ctx.mtsRecContext_=(_sh,row)=>({row,get:k=>cells.get(row)[k]||'',set:(k,v)=>{cells.get(row)[k]=v;}});
+ f.ctx.mtsArchiveExpRemote_=()=>[];
+ f.ctx.mtsRoomsListAll_=()=>[];
+ f.ctx.mtsCommissionResolve_=link=>{const row=rows.find(x=>x.link===link).row;resolved.push(row);return {rid:String(row+1000),sid:String(row+2000)};};
+ f.ctx.mtsRecColumns_=()=>({'ID записи':1});
+ f.ctx.mtsRoomsNormalize_=x=>x;
+ f.ctx.mtsCommissionFill_=()=>{};
+ f.ctx.mtsCommissionSubmit_=(_book,c)=>{attempts.push(c.row);const reason=reasons[c.row];return reason?{kind:'deferred',reason}:{kind:'started',id:String(c.row+3000)};};
+ f.ctx.mtsArchiveMetaError_=e=>e.message;
+ const sh={getLastRow:()=>15,getRange:()=>({getDisplayValues:()=>rows.map(x=>[String(x.row+1000)])})};
+ return {f,rows,sh,attempts,resolved,cells};
+}
+test('commission submits all 14 distinct records in one pass despite explicit organization and owner quota responses',()=>{
+ const x=passFixture({2:'organization',3:'busy',8:'organization'});
+ const r=x.f.ctx.mtsCommissionPass_({},x.sh,x.rows,'convert');
+ assert.equal(x.attempts.length,14);
+ assert.equal(r.stats.started,11);assert.equal(r.stats.deferred,3);assert.equal(r.retry.length,14);
+});
+test('HTTP 429 stops further POSTs but keeps all deferred rows for the next pass',()=>{
+ const x=passFixture({3:'rate'});
+ const r=x.f.ctx.mtsCommissionPass_({},x.sh,x.rows,'convert');
+ assert.deepEqual(x.attempts,[2,3]);assert.equal(r.retry.length,14);assert.equal(r.stats.deferred,13);
+});
+test('already identified records get first dispatch opportunity before costly unresolved links',()=>{
+ const x=passFixture({});
+ x.cells.get(2)['ID записи']='';x.cells.get(2)['ID сессии']='';
+ x.f.ctx.mtsCommissionPass_({},x.sh,x.rows,'convert');
+ assert.equal(x.attempts[0],3);assert.equal(x.attempts.at(-1),2);
+});
+test('manual conversion merges running selection without duplicate or changed links',()=>{
+ const f=fixture();f.ctx.mtsBulkCanonicalLink_=x=>x;
+ const a={row:2,link:'a'},b={row:3,link:'b'};
+ assert.deepEqual(Array.from(f.ctx.mtsCommissionMergeRows_([a],[a,b])),[a,b]);
+ assert.throws(()=>f.ctx.mtsCommissionMergeRows_([a],[{row:2,link:'changed'}]),/изменилась/);
+ assert.throws(()=>f.ctx.mtsCommissionMergeRows_([a],[{row:3,link:'a'}]),/Повтор/);
+});
