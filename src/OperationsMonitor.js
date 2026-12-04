@@ -117,18 +117,19 @@ function mtsMonitorCollect_(book){
       const id=v('id'),ref='строка '+(i+2)+(id?' / ID '+id:''),
         title=v('title')||v('teacher')||'Запись '+(id||i+2);
       const status=v('conv'),y=v('yd');
-      const state=mtsMonitorClassifyConversion_(status);
+      let state=mtsMonitorClassifyConversion_(status);
+      const recovery=typeof mtsRecoveryMonitor_==='function'?mtsRecoveryMonitor_(book,id,status,v('diag'),item[idx('Комментарий')],item[idx('ID конвертации')],item[idx('ID сессии')]):null;
+      if(recovery)state=recovery.type;
       if(state){
         const action=state==='Проблема'?
           /cancell?ed/i.test(status)?'Конвертация → Повторить все canceled (вручную)':
           'Конвертация → Диагностировать ошибки':
           /повтор конвертации/i.test(status)?'Автоматическая повторная конвертация':
           'Автоматическая конвертация';
-        push(state,'Конвертация','МТС Записи',ref,title,status,
-          /повтор конвертации/i.test(status)?'Ожидает безопасного повтора. '+
-            (col.action>=0&&v('action')?'':'')+(v('diag')||''):
-            (v('diag')||'Текущее состояние МТС Линк'),
-          /повтор конвертации/i.test(status)?action:(v('action')||action),
+        push(state,'Конвертация','МТС Записи',ref,title,recovery?.status||status,
+          recovery?.detail||(/повтор конвертации/i.test(status)?'Ожидает безопасного повтора. '+(v('diag')||''):
+            (v('diag')||'Текущее состояние МТС Линк')),
+          recovery?.action||(/повтор конвертации/i.test(status)?action:(v('action')||action)),
           v('account'));
       }
       const yState=mtsMonitorClassifyYandex_(y);

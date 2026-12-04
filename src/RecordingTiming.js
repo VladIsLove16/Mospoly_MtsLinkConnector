@@ -222,3 +222,14 @@ function mtsRecTimingBackfillFromMenu(){
     return report;
   }catch(e){mtsRoomsError_(e);}
 }
+
+/** Rename in place, keeping legacy internal key via mtsRecColumns_ alias. */
+function mtsRecTimingRenameHeaders_(book){
+  for(const name of ['МТС Записи','МТС Архив записей','Комиссионные записи']){
+    const sh=book.getSheetByName(name);if(!sh||!sh.getLastColumn())continue;
+    const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
+    const old=h.indexOf('Конвертация: начало МСК'),current=h.indexOf('Время запроса, МСК');
+    if(old>=0&&current<0&&h.filter(x=>x==='Конвертация: начало МСК').length===1)
+      sh.getRange(1,old+1).setValue('Время запроса, МСК');
+  }
+}

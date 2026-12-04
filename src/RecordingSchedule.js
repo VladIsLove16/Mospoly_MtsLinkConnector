@@ -187,7 +187,9 @@ function mtsRecordingSchedulePending_(allowed){
     const state=at(status).toLowerCase();
     if(allowed.check&&id&&at(id)&&
        !['completed','failed','canceled','cancelled','повтор конвертации'].includes(state))return true;
-    if(allowed.convert&&['найдена, не конвертирована','повтор конвертации'].includes(state)&&
+    if(allowed.convert&&typeof mtsRecoveryDue_==='function'&&
+       mtsRecoveryDue_(SpreadsheetApp.getActiveSpreadsheet(),at(recordId),at(sessionId),state,at(key('Комментарий')),at(id)))return true;
+    if(allowed.convert&&['найдена, не конвертирована','повтор конвертации','ожидает лимита мтс','ожидает api мтс'].includes(state)&&
        /^\d+$/.test(at(recordId))&&at(sessionId))
       return true; // other owner's slot may become free
     if(allowed.uploadCheck&&ypath&&at(ypath)&&ystatus&&

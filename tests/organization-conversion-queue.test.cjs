@@ -6,7 +6,7 @@ const source=fs.readFileSync(path.join(__dirname,'../src/OrganizationConversionQ
 const item=(id,state,owner=42,progress=0)=>({id,state,progress,fileSystem:{createAt:'2026-12-03T10:00:00+03:00',user:{id:owner,email:'account'+owner+'@example.test'}},recordFile:{id:1000+id,eventSession:{id:2000+id,name:'=notAFormula'}}});
 function fixture(){
  const ctx=vm.createContext({mtsRecTimingIso_:v=>v?new Date(v).toISOString():'',
-   mtsRecTimingMoscow_:()=> '10:00:00',Utilities:{formatDate:()=> '03.12.2026 10:00:00'}});
+   mtsRecTimingMoscow_:()=> '10:00:00',mtsRecTimingText_:ms=>ms===10800000?'03:00:00':'',Utilities:{formatDate:()=> '03.12.2026 10:00:00'}});
  vm.runInContext(source,ctx);return ctx;
 }
 test('queue counts real statuses, deduplicates conversion IDs and groups all API users',()=>{
@@ -18,7 +18,7 @@ test('queue counts real statuses, deduplicates conversion IDs and groups all API
  const grid=ctx.mtsOrgQueueGrid_(m,'2026-12-03T10:00:00Z',4,'2026-09-05');
  assert.equal(grid[1][1],2);assert.equal(grid[1][3],1);assert.equal(grid[1][9],4);
  assert.equal(grid[6][1],"'=notAFormula");
- assert.equal(grid[6][7],30);
+ assert.equal(grid[6][7],30);assert.equal(grid[6][10],'03:00:00');
  assert.equal(grid[6][0],'account42@example.test');
  assert.equal(grid[6][16],'2');
  assert.throws(()=>ctx.mtsOrgQueueModel_([item(1,'waiting'),item(1,'processing')]),/изменился/);

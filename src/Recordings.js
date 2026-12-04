@@ -469,7 +469,8 @@ function mtsRecSheet_() {
       ? sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0]
       : [];
     for (const heading of MTS_REC.headers) {
-      if (!existing.some(h => mtsRoomsNormalize_(h) === mtsRoomsNormalize_(heading))) {
+      if (!existing.some(h => mtsRoomsNormalize_(h) === mtsRoomsNormalize_(heading)||
+        heading==='Конвертация: начало МСК'&&h==='Время запроса, МСК')) {
         const pos = Math.max(1, sh.getLastColumn() + 1);
         if (pos > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
         sh.getRange(1, pos).setValue(heading);
@@ -530,6 +531,9 @@ function mtsRecColumns_(sh) {
   const headings = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
   const map = {};
   headings.forEach((t, i) => {map[mtsRoomsNormalize_(t)] = i + 1;});
+  const old=mtsRoomsNormalize_('Конвертация: начало МСК'),current=mtsRoomsNormalize_('Время запроса, МСК');
+  if(map[current]&&!map[old])map[old]=map[current];
+  if(map[old]&&!map[current])map[current]=map[old];
   return map;
 }
 function mtsRecContext_(sh, row) {

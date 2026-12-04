@@ -26,6 +26,7 @@ function onOpen(){
 
   const monitoring=ui.createMenu('Мониторинг')
     .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
+    .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
     .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
     .addSeparator()
     .addItem('Допустимое исключение — выбранная проблема',
@@ -658,3 +659,5 @@ function mtsLogged_mtsCommissionStop(){return mtsMenuAuditRun_('Конверта
 function mtsLogged_mtsPriorityStart(){return mtsMenuAuditRun_('Конвертация','Повысить приоритет — выделенные записи',()=>mtsPriorityStart());}
 function mtsLogged_mtsPriorityContinue(){return mtsMenuAuditRun_('Конвертация','Приоритет — статус / продолжить',()=>mtsPriorityContinue());}
 function mtsLogged_mtsPriorityRestore(){return mtsMenuAuditRun_('Конвертация','Приоритет — восстановить без приоритета',()=>mtsPriorityRestore());}
+
+function mtsLogged_mtsRecoverySelected(){return mtsMenuAuditRun_('Мониторинг','Исправить — выделенные проблемы',()=>mtsRecoverySelected());}
