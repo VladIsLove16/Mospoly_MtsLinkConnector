@@ -46,7 +46,7 @@ function mtsRecoveryMonitor_(book,id,status,diag,note,cv,sid){
   if(mtsRecoveryIntentional_(note))
     return {type:'Проблема',status:'Отменено оператором',detail:diag||String(note||''),action:'Исправить — выделенные проблемы (по желанию)'};
   if(s&&s.sid===sid&&(s.phase==='manual'||s.phase==='accepted'&&String(s.newId)===String(cv)))
-    return {type:'Проблема',status:'Повтор не устранил ошибку — ручная проверка',detail:'Первая ошибка: '+s.first+'; '+(s.detail||status)+'; текущее состояние: '+status,action:'Исправить — выделенные проблемы'};
+    return {type:'Проблема',status:s.uncertain?'Неизвестен результат запроса — нужна сверка':'Повтор не устранил ошибку — ручная проверка',detail:'Первая ошибка: '+s.first+'; '+(s.detail||status)+'; текущее состояние: '+status,action:'Исправить — выделенные проблемы'};
   return {type:'В работе',status:s?.phase==='sent'?'Повтор: сверка результата':'Ошибка — ожидает автоматического восстановления',detail:(s?.first||status)+'; '+(s?.detail||diag||String(note||'')),action:'Автоматическая сверка / Исправить — выделенные проблемы'};
 }
 function mtsRecoveryGuardLocal_(book,c,id,sid,old){
@@ -72,7 +72,7 @@ function mtsRecoverySync_(c,s,x){
   SpreadsheetApp.flush();
 }
 function mtsRecoveryAccept_(book,c,s,x){
-  s.phase='accepted';s.newId=String(x.id);s.newState=String(x.state).toLowerCase();
+  s.phase='accepted';s.uncertain=false;s.newId=String(x.id);s.newState=String(x.state).toLowerCase();
   mtsRecoveryNote_(s,'МТС подтвердил конвертацию '+s.newId);mtsRecoverySave_(book,c.get('ID записи'),s);
   mtsRecoverySync_(c,s,x);
   mtsRecoveryAudit_(c,'запущено',s.detail);
@@ -97,14 +97,14 @@ function mtsRecoveryOne_(book,c,ctx,manual,history){
     }
   }
   if(s?.phase==='manual'&&!manual)return {manual:true};
-  if(!s||manual&&s.phase!=='sent'){
+  if(!s||manual&&s.phase!=='sent'&&!s.uncertain){
     s={sid,oldId:old,first:status+(note?' — '+note.slice(0,180):''),originalStatus:status,
-      knownRejected:mtsRecoveryNotReady_(note),phase:'observed',nextAt:Date.now()+(manual?0:MTS_REC_RECOVERY.delay)};
+      knownRejected:/^ошибка запуска/i.test(status)&&mtsRecoveryNotReady_(note),phase:'observed',nextAt:Date.now()+(manual?0:MTS_REC_RECOVERY.delay)};
     mtsRecoverySave_(book,id,s);mtsRecoveryAudit_(c,'ожидает',s.first);
     if(!manual)return {scheduled:true};
   }
   if(!manual&&Date.now()<s.nextAt)return {scheduled:true};
-  if(s.phase!=='sent'&&old!==s.oldId)throw Error('Изменился ID конвертации; автоматический повтор остановлен.');
+  if(s.phase!=='sent'&&!s.uncertain&&old!==s.oldId)throw Error('Изменился ID конвертации; автоматический повтор остановлен.');
   try{
     mtsRecoveryGuardLocal_(book,c,id,sid,old);
     const owner=[...ctx.index.values()].find(x=>x.sessionId===sid)?.ownerId;
@@ -121,8 +121,8 @@ function mtsRecoveryOne_(book,c,ctx,manual,history){
       if(!['waiting','processing','completed'].includes(String(live[0].state).toLowerCase()))throw Error('Неизвестный статус МТС.');
       mtsRecoveryAccept_(book,c,s,live[0]);return {adopted:true};
     }
-    if(s.phase==='sent'||!s.knownRejected&&!terminal.test(s.originalStatus)){
-      s.phase='manual';mtsRecoveryNote_(s,'В истории нет подтверждённого результата прежнего запроса. Повторный POST без доказательства отказа запрещён.');
+    if(s.phase==='sent'||s.uncertain||!s.knownRejected&&!terminal.test(s.originalStatus)){
+      s.phase='manual';s.uncertain=true;mtsRecoveryNote_(s,'В истории нет подтверждённого результата прежнего запроса. Повторный POST без доказательства отказа запрещён.');
       mtsRecoverySave_(book,id,s);return {manual:true};
     }
     mtsRecRetryVerifySource_(c,id,sid);
@@ -145,7 +145,7 @@ function mtsRecoveryOne_(book,c,ctx,manual,history){
       s.nextAt=Date.now()+MTS_REC_RECOVERY.delay;mtsRecoveryNote_(s,'Владелец занят, ожидаем освобождения.');
       mtsRecoverySave_(book,id,s);return {deferred:true};
     }
-    s.phase='sent';s.requestedAt=new Date().toISOString();
+    s.phase='sent';s.uncertain=true;s.requestedAt=new Date().toISOString();
     mtsRecoveryNote_(s,'Повторный запрос подготовлен; результат пока неизвестен.');
     mtsRecoverySave_(book,id,s);
     c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
@@ -157,13 +157,13 @@ function mtsRecoveryOne_(book,c,ctx,manual,history){
         mtsRecoveryAccept_(book,c,s,{id:rejected.id,state:'waiting'});return {adopted:true};
       }
       if(['busy','organization','rate'].includes(rejected.kind)){
-        s.phase='observed';s.nextAt=Date.now()+MTS_REC_RECOVERY.delay;
+        s.phase='observed';s.uncertain=false;s.nextAt=Date.now()+MTS_REC_RECOVERY.delay;
         c.set('Статус конвертации',s.originalStatus);
         mtsRecoveryNote_(s,mtsRecRejectionNote_(rejected));mtsRecoverySave_(book,id,s);
         return {deferred:true,reason:rejected.kind};
       }
       if(mtsRecoveryNotReady_(e.message)){
-        s.phase='manual';c.set('Статус конвертации','Ошибка запуска — проверить вручную');
+        s.phase='manual';s.uncertain=false;c.set('Статус конвертации','Ошибка запуска — проверить вручную');
         c.set('Комментарий',String(e.message).slice(0,300));
         mtsRecoveryNote_(s,'Повторный отказ: Record File is not ready yet.');mtsRecoverySave_(book,id,s);
         mtsRecoveryAudit_(c,'требует проверки',s.detail);return {manual:true};

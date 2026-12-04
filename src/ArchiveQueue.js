@@ -3,7 +3,7 @@
  * All POSTs share the existing ScriptLock and write-ahead protection. */
 const MTS_ARCHIVE_QUEUE=Object.freeze({
   key:'MTS_ARCHIVE_QUEUE_V1',cancel:'MTS_ARCHIVE_QUEUE_CANCEL_V1',
-  handler:'mtsArchiveQueueTick',runMs:220000,maxCandidates:25,maxPolls:6,maxActive:25
+  handler:'mtsArchiveQueueTick',runMs:220000,maxCandidates:25,maxPolls:10,maxActive:10
 });
 function mtsArchiveQueueProps_(){return PropertiesService.getScriptProperties();}
 /** Exact POST/adoption binding persists separately per job, not in the
@@ -136,9 +136,11 @@ function mtsArchiveQueueReport_(s){
     '\nНовых запусков: '+s.started+'\nЗавершённых при проверке: '+s.completed+
     '\nПропущено: '+s.skipped+
     (s.warnings&&s.warnings.count?'\nПредупреждения: пропущено строк '+s.warnings.count+'\n'+s.warnings.examples.join('\n'):'')+
-    (s.activeCount!=null?'\nАктивных/неопределённых: '+s.activeCount:'')+'\nСледующая строка: '+s.next+' из '+s.last+
+    (s.activeCount!=null?'\nАктивных/неопределённых в выбранном диапазоне: '+s.activeCount:'')+
+    (s.occupied!=null?'\nАрхив всего: '+s.occupied+' / '+MTS_ARCHIVE_QUEUE.maxActive:'')+
+    (s.pendingCount!=null?'\nЛокально ждут отправки: '+s.pendingCount:'')+'\nСледующая строка: '+s.next+' из '+s.last+
     (s.active?'\nПоследний запуск: '+s.active.rid:'')+(s.reason?'\n'+s.reason:'')+
-    (s.probe?'\nТест лимита: принятых новых POST '+s.probe.ids.length+' из 25'+
+    (s.probe?'\nТест лимита: принятых новых POST '+s.probe.ids.length+' из 10'+
       '\nМаксимум подтверждённых одновременно активных заданий теста: '+s.probe.peak+
       '\nИз них одновременно processing: '+s.probe.processingPeak+
       (s.probe.owner?'\nID проверяемого аккаунта: '+s.probe.owner:''):'')+
@@ -261,11 +263,12 @@ function mtsArchiveQueueTick(e){
     const pending=current.filter(row=>mtsArchiveQueuePending_(row.status)&&!row.id);
     s.activeCount=mtsArchiveQueueSummary_(current,s.last).active;
     let occupied=mtsArchiveQueueCapacity_(allCurrent,history);
+    s.occupied=occupied;s.limit=MTS_ARCHIVE_QUEUE.maxActive;s.pendingCount=pending.length;
     if(s.probe)mtsArchiveQueueProbeObserve_(s);
     if(s.probe&&(s.probe.ids.length>=MTS_ARCHIVE_QUEUE.maxActive||!pending.length))
       return mtsArchiveQueueProbeFinish_(s,'Тест запуска завершён.');
     if(occupied>=MTS_ARCHIVE_QUEUE.maxActive){
-      s.reason='Достигнут локальный предел: '+occupied+' активных/неопределённых архивных заданий (максимум 25).';
+      s.reason='Достигнут локальный предел: '+occupied+' активных/неопределённых архивных заданий (максимум 10).';
       return s.probe?mtsArchiveQueueProbeFinish_(s,s.reason):mtsArchiveQueueSave_(s);
     }
     if(!pending.length){
@@ -303,7 +306,7 @@ function mtsArchiveQueueTick(e){
         if(mtsArchiveQueueTerminal_(status)){
           mtsArchiveQueueForget_(sel,String(plan.existing.id));
           if(status==='completed')s.completed++;else s.skipped++;
-        }else{mtsArchiveQueueRemember_(sel,String(plan.existing.id));s.activeCount++;occupied++;}
+        }else{mtsArchiveQueueRemember_(sel,String(plan.existing.id));s.activeCount++;occupied++;s.occupied=occupied;s.pendingCount=Math.max(0,s.pendingCount-1);}
         s.reason='Найдена существующая конвертация записи '+row.rid;
         mtsArchiveQueueSave_(s);continue;
       }
@@ -330,17 +333,17 @@ function mtsArchiveQueueTick(e){
         s.started++;
         if(s.probe)s.probe.ids.push(result.id);
       }
-      s.activeCount++;occupied++;
+      s.activeCount++;occupied++;s.occupied=occupied;s.pendingCount=Math.max(0,s.pendingCount-1);
       s.active={rid:row.rid,sid:row.sid,id:result.id};
       s.reason=(result.adopted?'Найдена конвертация записи ':'Запущена конвертация записи ')+row.rid;
       mtsArchiveQueueSave_(s);
       if(s.probe&&s.probe.ids.length>=MTS_ARCHIVE_QUEUE.maxActive)
-        return mtsArchiveQueueProbeFinish_(s,'Приняты 25 новых заданий; больше не запускаем.');
+        return mtsArchiveQueueProbeFinish_(s,'Приняты 10 новых заданий; больше не запускаем.');
     
     }
     if(s.probe){
       mtsArchiveQueueProbeObserve_(s);
-      if(occupied>=MTS_ARCHIVE_QUEUE.maxActive)return mtsArchiveQueueProbeFinish_(s,'Достигнут локальный предел 25 активных/неопределённых заданий.');
+      if(occupied>=MTS_ARCHIVE_QUEUE.maxActive)return mtsArchiveQueueProbeFinish_(s,'Достигнут локальный предел 10 активных/неопределённых заданий.');
     }
     s.reason=s.reason||'Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
   }catch(err){
@@ -369,12 +372,12 @@ function mtsArchiveQueueStartScope_(scope,probe){
     });
     if(!pre.summary.pending&&!pre.summary.active){ui.alert('Нет новых или активных архивных конвертаций.'+mtsArchiveWarningText_(pre.warnings));return {started:false,warnings:pre.warnings};}
     if(probe&&!pre.summary.pending){ui.alert('Для теста выберите ещё не конвертированные записи одного аккаунта.');return {started:false};}
-    if(ui.alert(probe?'Проверить лимит — до 25 новых MP4':'Поток архивной конвертации',
+    if(ui.alert(probe?'Проверить лимит — до 10 новых MP4':'Поток архивной конвертации',
       'Новых записей: '+pre.summary.pending+'\nАктивных/неопределённых: '+pre.summary.active+
       mtsArchiveWarningText_(pre.warnings)+
-      '\n720p, чат; до 25 одновременно активных заданий по доступным данным МТС. '+
+      '\n720p, чат; до 10 одновременно активных заданий по доступным данным МТС. '+
       (probe?'Реальные конвертации, один владелец, остановка при первом отказе лимита. Это расходует квоту. ':
-        'Новые задания запускаются, не дожидаясь предыдущих. ')+
+        'Автоматически пополняем до 10 незавершённых (waiting + processing) по мере освобождения мест. ')+
       'Владельцы, права и загрузки не меняются. Запустить '+(scope==='selected'?'выделенные записи':'весь архив')+'?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const s=mtsArchiveExpLock_(()=>{
       mtsArchiveQueueAssertIdle_();

@@ -465,7 +465,6 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const wanted=mtsPartnerSignature_(main,h);
   const candidates=partner.rows.filter(p=>
     !mtsPartnerGet_(p,ph,'ссылка')&&mtsPartnerSignature_(p,ph)===wanted);
-  if(candidates.length>1&&!matches.length)throw Error('Несколько строк партнёра совпадают по преподавателю, дисциплине и email.');
   const p=matches[0]||candidates[0];
   if(p&&mtsPartnerSignature_(p,ph)!==wanted)throw Error('Ссылка соответствует другому преподавателю или дисциплине. Передача запрещена.');
   if(!p)throw Error('У '+name+' нет свободной строки с совпадающими '+

@@ -125,11 +125,11 @@ test('selected scope sends only selected rows, including disjoint selections',()
  f.run();assert.deepEqual(f.calls.filter(x=>x.startsWith('post:')),['post:101','post:103','post:104']);
  assert.equal(f.rows[0].status,'Не проверена');assert.equal(f.rows[2].status,'Не проверена');
 });
-test('25-job cap allows 25 concurrent submissions, not 26',()=>{
+test('10-job cap allows 10 concurrent submissions, not 11',()=>{
  const f=fixture({initial:Array(30).fill('Не проверена')});
- f.run();assert.equal(f.state().started,25);
- assert.equal(f.rows.filter(r=>r.status==='waiting').length,25);
- assert.equal(f.rows[25].status,'Не проверена');
+ f.run();assert.equal(f.state().started,10);
+ assert.equal(f.rows.filter(r=>r.status==='waiting').length,10);
+ assert.equal(f.rows[10].status,'Не проверена');
 });
 test('existing server conversions outside archive do not consume its local cap',()=>{
  const history=Array.from({length:24},(_,i)=>({id:2000+i,state:'waiting',recordFile:{id:3000+i,eventSession:{id:4000+i}}}));
@@ -143,14 +143,14 @@ test('probe stops at first explicit refusal instead of trying additional rows',(
  assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,1);
 });
 
-test('probe confirms peak 25 distinct active IDs from live-history mock',()=>{
+test('probe confirms peak 10 distinct active IDs from live-history mock',()=>{
  const f=fixture({initial:Array(30).fill('Не проверена'),echoAccepted:true});
  const s=f.state();s.probe={owner:'',ids:[],peak:0,processingPeak:0};f.ctx.mtsArchiveQueueSave_(s);
  assert.equal(f.run().status,'completed');
- assert.equal(f.state().probe.ids.length,25);
- assert.equal(f.state().probe.peak,25);
- assert.equal(f.state().probe.processingPeak,25);
- assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,25);
+ assert.equal(f.state().probe.ids.length,10);
+ assert.equal(f.state().probe.peak,10);
+ assert.equal(f.state().probe.processingPeak,10);
+ assert.equal(f.calls.filter(x=>x.startsWith('post:')).length,10);
 });
 
 test('bad rows do not block healthy rows and are never submitted',()=>{
@@ -164,4 +164,20 @@ test('bad rows do not block healthy rows and are never submitted',()=>{
  assert.equal(f.state().warnings.count,4);
  assert.equal(f.rows[1].status,'Не проверена');
  assert.equal(f.run().status,'completed');
+});
+
+test('350 local archive records fill 10 places, then replenish five finished jobs',()=>{
+ const f=fixture({initial:Array(350).fill('Не проверена'),echoAccepted:true});
+ f.run();assert.equal(f.state().started,10);
+ f.setRemote(f.rows.slice(5,10).map(r=>({id:r.id,state:'waiting',recordFile:{id:r.rid,eventSession:{id:r.sid}}})));
+ f.run();assert.equal(f.state().started,15);
+ assert.equal(f.rows.filter(r=>r.status==='waiting').length,10);
+ assert.equal(f.rows.filter(r=>r.status==='completed').length,5);
+ assert.equal(f.rows.filter(r=>r.status==='Не проверена').length,335);
+});
+test('existing over-cap archive queue drains without canceling or submitting',()=>{
+ const f=fixture({initial:Array(12).fill('waiting').concat('Не проверена')});
+ f.setRemote(f.rows.slice(0,12).map(r=>({id:r.id,state:'waiting',recordFile:{id:r.rid,eventSession:{id:r.sid}}})));
+ f.run();assert.equal(f.state().started,0);assert.equal(f.state().occupied,12);
+ assert.equal(f.rows[12].status,'Не проверена');
 });

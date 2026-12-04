@@ -103,7 +103,7 @@ function onOpen(){
       .addItem('Отменить waiting — выделенные', 'mtsLogged_mtsOrgCancelWaiting')
       .addItem('Прервать processing — выделенные', 'mtsLogged_mtsOrgCancelProcessing')
       .addSeparator()
-      .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
+      .addItem('Проверить лимит — до 10 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
       .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
@@ -640,7 +640,7 @@ function mtsLogged_mtsArchiveQueueStop(){return mtsMenuAuditRun_('Архивна
 function mtsLogged_mtsRecLayoutAllFromMenu(){return mtsMenuAuditRun_('Настройки','Настроить вид трёх листов записей',()=>mtsRecLayoutAllFromMenu());}
 
 function mtsLogged_mtsArchiveQueueProbeSelected(){
-  return mtsMenuAuditRun_('Конвертация','Проверить лимит — до 25 выделенных',()=>mtsArchiveQueueProbeSelected());
+  return mtsMenuAuditRun_('Конвертация','Проверить лимит — до 10 выделенных',()=>mtsArchiveQueueProbeSelected());
 }
 function mtsLogged_mtsCommissionOpen(){
   return mtsMenuAuditRun_('Записи','Комиссионные записи',()=>mtsRecCommissionOpen_(),true);
