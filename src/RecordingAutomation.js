@@ -136,6 +136,7 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
 function mtsAutoConvert_(ctx){
   if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {started:0,existing:0,priorityPaused:true};
   const sh=mtsRecSheet_();
+  const recovery=typeof mtsRecoveryRun_==='function'?mtsRecoveryRun_(sh,ctx):null;
   const owners=new Map([...ctx.index.values()].filter(x=>x.ownerId).map(x=>[x.sessionId,String(x.ownerId)]));
   // Permanent-meeting accounts have the usual one-active-job limit.
   // Keep fairness across owners, independently of the archive queue.
@@ -150,7 +151,7 @@ function mtsAutoConvert_(ctx){
     seenOwners.add(owner);
     return true;
   },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
-  if(!candidates.length)return {started:0,existing:0};
+  if(!candidates.length)return {started:recovery?.started||0,existing:recovery?.adopted||0,recovery};
   // Advance fairness even when a complete scan returns to the same cursor.
   // Otherwise a blocked owner's earliest recording can monopolize future passes.
   const n=Math.max(1,sh.getLastRow()-1);
@@ -158,7 +159,7 @@ function mtsAutoConvert_(ctx){
   const selected={sh,rows:candidates.map(c=>c.row)};
   // Any error accessing remote conversions aborts to prevent duplicate jobs.
   const remote=mtsBulkRemoteConversions_(selected,owners);
-  let started=0,existing=0;const usedOwners=new Set();
+  let started=recovery?.started||0,existing=recovery?.adopted||0;const usedOwners=new Set();
   for(const c of candidates){
     if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
     const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
@@ -255,7 +256,7 @@ function mtsAutoConvert_(ctx){
         catch(diagError){Logger.log('Диагностика: '+String(diagError.message||diagError));}
       if([401,403].includes(Number(e&&e.httpCode)))break;
     }
-  }return {started,existing};
+  }return {started,existing,recovery};
 }
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;

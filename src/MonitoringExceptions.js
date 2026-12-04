@@ -10,6 +10,7 @@ const MTS_EXCEPTIONS=Object.freeze({
   headers:['Время','Код проблемы','Решение','Причина','До даты',
     'Кто','Этап','Источник','Объект','Описание'],
   allowed:'Допустимо',
+  permanent:'Допустимо постоянно',
   waiting:'Ожидает',
   open:'Открыто',
   resolved:'Решено',
@@ -115,8 +116,8 @@ function mtsExceptionFilter_(book,summary){
     if(row[0]!=='Проблема')return true;
     const entry=latest.get(mtsExceptionKey_(row));
     return !(entry&&
-      [MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(entry.status)&&
-      entry.until>now);
+      [MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent].includes(entry.status)&&
+      (entry.status===MTS_EXCEPTIONS.permanent||entry.until>now));
   });
   return {...summary,rows:visible,
     problems:visible.filter(row=>row[0]==='Проблема').length,
@@ -153,7 +154,7 @@ function mtsExceptionReconcile_(book,rows){
     // Bound sheet writes during a short 10-minute monitoring tick.
     // Remaining cases will be reconciled by subsequent invocations.
     if(resolved+review>=MTS_EXCEPTIONS.maxReconcileEvents)break;
-    if(![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,
+    if(![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent,
       MTS_EXCEPTIONS.open].includes(entry.status))continue;
     if(!keys.has(entry.key)){
       if(entry.stage==='Сверка партнёров'&&!goodPartner)continue;
@@ -167,8 +168,8 @@ function mtsExceptionReconcile_(book,rows){
         MTS_EXCEPTIONS.resolved,'Больше не обнаружено при полной сверке',
         '', 'система');
       resolved++;
-    }else if([MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting]
-        .includes(entry.status)&&entry.until<=now){
+    }else if([MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent]
+        .includes(entry.status)&&entry.status!==MTS_EXCEPTIONS.permanent&&entry.until<=now){
       mtsExceptionAppend_(book,mtsExceptionRowFromKey_(entry.key),
         MTS_EXCEPTIONS.review,'Истёк срок согласованного исключения',
         '', 'система');
@@ -204,8 +205,8 @@ function mtsExceptionSelectedControl_(book){
   if(!current)throw Error('Проблема изменилась после обновления. '+
     'Обновите «МТС Контроль» и выберите актуальную строку.');
   const active=mtsExceptionLatest_(book).get(key);
-  if(active&&[MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(active.status)&&
-     active.until>mtsExceptionToday_())
+  if(active&&[MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent].includes(active.status)&&
+     (active.status===MTS_EXCEPTIONS.permanent||active.until>mtsExceptionToday_()))
     throw Error('Для этой проблемы уже есть действующее решение.');
   return current;
 }
@@ -226,7 +227,7 @@ function mtsExceptionPromptReason_(ui,mode){
 function mtsExceptionFromControl_(status){
   try{
     const ui=SpreadsheetApp.getUi();
-    if(![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(status))
+    if(![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent].includes(status))
       throw Error('Неизвестное действие с исключением.');
     const book=SpreadsheetApp.getActiveSpreadsheet();
     // Interactive dialogs BEFORE lock: avoid holding long Apps Script locks
@@ -238,9 +239,11 @@ function mtsExceptionFromControl_(status){
       .getDisplayValues()[0];
     if(original[0]!=='Проблема'||original[1]!=='Сверка партнёров')
       throw Error('Действие доступно только для замечаний партнёров.');
+    if(status===MTS_EXCEPTIONS.permanent&&!mtsExceptionPermanentEligible_(original))
+      throw Error('Постоянное исключение только для ожидаемых пустых данных партнёра с актуальным кодом строки. Сначала обновите сверку.');
     const reason=mtsExceptionPromptReason_(ui,status);
     if(reason===null)return {canceled:true};
-    let until=mtsExceptionDefaultReview_();
+    let until=status===MTS_EXCEPTIONS.permanent?'':mtsExceptionDefaultReview_();
     if(status===MTS_EXCEPTIONS.waiting){
       const date=ui.prompt('Дата пересмотра (ГГГГ-ММ-ДД)',
         'Когда вернуть проблему на проверку? Не позднее '+
@@ -252,7 +255,7 @@ function mtsExceptionFromControl_(status){
     if(ui.alert('Подтвердить решение',
       'Проблема: '+String(original[6]||'').slice(0,180)+'\n'+
       'Решение: '+status+'\nПричина: '+reason+
-      '\nПересмотр: '+until+'\n'+
+      '\nПересмотр: '+(until||'при изменении данных или вручную')+'\n'+
       'Исходные таблицы и проверки безопасности не изменятся.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
     const event=mtsExceptionLock_(()=>{
@@ -275,7 +278,7 @@ function mtsExceptionFromControl_(status){
     });
     // Never hold the global ScriptLock across a modal UI dialog.
     ui.alert('Решение сохранено в «МТС Исключения». '+
-      'Проблема убрана из активного списка до '+until+'.');
+      'Проблема убрана из активного списка '+(until?'до '+until:'до изменения данных или ручного возврата')+'.');
     return event;
   }catch(e){mtsRoomsError_(e);}
 }
@@ -306,7 +309,7 @@ function mtsExceptionReopenSelectedFromMenu(){
       .getDisplayValues()[0],key=String(row[1]||'');
     const latest=mtsExceptionLatest_(book).get(key);
     if(!latest||latest.row!==range.getRow()||
-       ![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting].includes(latest.status))
+       ![MTS_EXCEPTIONS.allowed,MTS_EXCEPTIONS.waiting,MTS_EXCEPTIONS.permanent].includes(latest.status))
       throw Error('Выберите последнюю действующую запись исключения.');
     if(ui.alert('Вернуть проблему в контроль',
       'Отменить согласованное исключение? Решение сохранится в истории; '+
@@ -326,4 +329,14 @@ function mtsExceptionReopenSelectedFromMenu(){
     ui.alert('Исключение отозвано. История сохранена.');
     return event;
   }catch(e){mtsRoomsError_(e);}
+}
+
+function mtsExceptionPermanentEligible_(row){
+  const detail=String(row[6]||'');
+  return row[0]==='Проблема'&&row[1]==='Сверка партнёров'&&row[4]==='Проверка данных'&&
+    /\[код строки: [a-f0-9]{32}\]/.test(detail)&&
+    /(?:у партнёра нет ссылки|email преподавателя не найден|преподаватель не указан)/i.test(detail);
+}
+function mtsExceptionPermanentSelectedFromMenu(){
+  return mtsExceptionFromControl_(MTS_EXCEPTIONS.permanent);
 }

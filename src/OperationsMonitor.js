@@ -78,7 +78,7 @@ function mtsMonitorClassifyConversion_(status){
      /^ошибка|^запрос отправлен/i.test(s))
     return 'Проблема';
   if(['waiting','processing','конвертация уже выполняется',
-    'найдена, не конвертирована','повтор конвертации'].includes(s))
+    'найдена, не конвертирована','повтор конвертации','ожидает лимита мтс','ожидает api мтс'].includes(s))
     return 'В работе';
   return '';
 }
@@ -117,18 +117,19 @@ function mtsMonitorCollect_(book){
       const id=v('id'),ref='строка '+(i+2)+(id?' / ID '+id:''),
         title=v('title')||v('teacher')||'Запись '+(id||i+2);
       const status=v('conv'),y=v('yd');
-      const state=mtsMonitorClassifyConversion_(status);
+      let state=mtsMonitorClassifyConversion_(status);
+      const recovery=typeof mtsRecoveryMonitor_==='function'?mtsRecoveryMonitor_(book,id,status,v('diag'),item[idx('Комментарий')],item[idx('ID конвертации')],item[idx('ID сессии')]):null;
+      if(recovery)state=recovery.type;
       if(state){
         const action=state==='Проблема'?
           /cancell?ed/i.test(status)?'Конвертация → Повторить все canceled (вручную)':
           'Конвертация → Диагностировать ошибки':
           /повтор конвертации/i.test(status)?'Автоматическая повторная конвертация':
           'Автоматическая конвертация';
-        push(state,'Конвертация','МТС Записи',ref,title,status,
-          /повтор конвертации/i.test(status)?'Ожидает безопасного повтора. '+
-            (col.action>=0&&v('action')?'':'')+(v('diag')||''):
-            (v('diag')||'Текущее состояние МТС Линк'),
-          /повтор конвертации/i.test(status)?action:(v('action')||action),
+        push(state,'Конвертация','МТС Записи',ref,title,recovery?.status||(/повтор конвертации/i.test(status)?'Ожидает автоматического повторного запуска':status),
+          recovery?.detail||(/повтор конвертации/i.test(status)?'Повтор уже разрешён. Скрипт отправит запрос при свободном лимите; вручную запускать не нужно. '+(v('diag')||''):
+            (v('diag')||'Текущее состояние МТС Линк')),
+          recovery?.action||(/повтор конвертации/i.test(status)?action:(v('action')||action)),
           v('account'));
       }
       const yState=mtsMonitorClassifyYandex_(y);
@@ -196,10 +197,10 @@ function mtsMonitorCollect_(book){
         'Требует внимания',message,'Проверить исходные данные партнёра');
     const extra=Math.max(0,snapshot.conflictCount-snapshot.conflicts.length)+
       Math.max(0,snapshot.warningCount-snapshot.warnings.length);
-    if(extra)push('Проблема','Сверка партнёров','Таблицы партнёров','—','Дополнительные замечания',
-      'Есть ещё '+extra+' сообщений',
-      'В мониторинге показана только первая часть проблем; для полного списка выполните «Сверить — все строки».',
-      'Партнёры → Синхронизация → Сверить — все строки');
+    if(extra)push('В работе','Сверка партнёров','Таблицы партнёров','—','Дополнительные замечания',
+      'Справочно: ещё '+extra+' сообщений',
+      'Отчёт ограничен по объёму. Это не отдельная ошибка. Сверка всех строк только читает данные, не меняет встречи или таблицы партнёров.',
+      'Партнёры → Синхронизация → Сверить — все строки (без изменений)');
   }
   let cycle=null;
   try{cycle=JSON.parse(mtsMonitorProps_().getProperty('MTS_CYCLE_STATE_V1')||'null');}catch(_){}

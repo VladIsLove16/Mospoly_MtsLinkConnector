@@ -58,7 +58,8 @@ function mtsRecLayoutArrange_(sh) {
   const known=new Set(wantedKeys);
   if(known.size!==wantedKeys.length)
     throw new Error('Ошибка конфигурации порядка: повторяющийся столбец.');
-  const original=headings.map(mtsRoomsNormalize_);
+  const layoutKey=h=>mtsRoomsNormalize_(h==='Время запроса, МСК'?'Конвертация: начало МСК':h);
+  const original=headings.map(layoutKey);
   const missing=wanted.filter((name,i)=>!original.includes(wantedKeys[i]));
   if(missing.length)throw new Error('Отсутствуют столбцы: '+missing.join(', '));
   // Keep all user-added columns intact at the right, even if they have no heading.
@@ -79,7 +80,7 @@ function mtsRecLayoutArrange_(sh) {
       current.splice(i,0,current.splice(from,1)[0]);
       moved++;
     }
-    const actual=mtsRecLayoutHeadings_(sh).map(mtsRoomsNormalize_);
+    const actual=mtsRecLayoutHeadings_(sh).map(layoutKey);
     if(actual.length!==target.length||actual.some((key,i)=>key!==target[i]))
       throw new Error('Google Таблицы не подтвердили новый порядок столбцов. '+
         'Данные не очищались; повторите команду после проверки.');
@@ -171,7 +172,8 @@ function mtsRecLayoutAllFromMenu(){
         const headings=mtsRecLayoutHeadings_(sh);
         mtsRecLayoutCheckHeadings_(headings);
         const layout=mtsRecLayoutForSheet_(sh);
-        const missing=layout.visible.concat(layout.hidden).filter(h=>!headings.includes(h));
+        const missing=layout.visible.concat(layout.hidden).filter(h=>!headings.includes(h)&&
+          !(h==='Конвертация: начало МСК'&&headings.includes('Время запроса, МСК')));
         if(missing.length)throw Error(sh.getName()+': отсутствуют столбцы '+missing.join(', '));
       }
       for(const sh of sheets){

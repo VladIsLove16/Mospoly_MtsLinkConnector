@@ -8,7 +8,7 @@ const MTS_ORG_QUEUE=Object.freeze({
   key:'MTS_ORG_QUEUE_V1',handler:'mtsOrgQueueTick',days:89,
   headers:['Аккаунт','Дисциплина','Преподаватель','ID записи','Дата записи',
     'МТС: просмотр записи','Статус конвертации','Прогресс конвертации, %',
-    'Длительность записи','Конвертация: начало МСК','Время конвертации',
+    'Длительность записи','Время запроса, МСК','Время конвертации',
     'Размер исходной записи, МБ','Размер MP4, МБ','Название записи','ID аккаунта',
     'ID сессии','ID конвертации','Дата и время запроса, МСК','Комментарий']
 });
@@ -187,7 +187,7 @@ function mtsOrgQueueGrid_(m,at,peak,from){
   put(1,8,'Наблюдаемый пик processing');put(1,9,peak);
   put(2,0,'Обновлено МСК');put(2,1,mtsOrgQueueDate_(at));put(2,4,'Данные доступны токену; период с '+from);
   put(3,0,'Состояние');put(3,1,'Актуально на время снимка');
-  put(4,0,'Начало МСК — время запроса, не начало processing. Пик — наблюдение, не установленный лимит.');
+  put(4,0,'Время конвертации — с запроса до момента снимка, включая waiting. Пик — наблюдение, не установленный лимит.');
   if(m.duplicates)put(4,offset,'Повторные ID API исключены: '+m.duplicates);
   h.forEach((v,i)=>put(5,i,v));
   ['Аккаунт','ID аккаунта','Processing','Waiting','Другие','Всего'].forEach((v,i)=>put(5,offset+i,v));
@@ -196,7 +196,8 @@ function mtsOrgQueueGrid_(m,at,peak,from){
       'ID записи':r.rid,'Название записи':r.title,'Статус конвертации':r.state,
       'Дата записи':r.date,'МТС: просмотр записи':r.link,'Длительность записи':r.duration,
       'Размер исходной записи, МБ':r.size,'Дисциплина':r.subject,'Преподаватель':r.teacher,
-      'Прогресс конвертации, %':r.progress,'Конвертация: начало МСК':r.started?mtsRecTimingMoscow_(r.started):'',
+      'Прогресс конвертации, %':r.progress,'Время запроса, МСК':r.started?mtsRecTimingMoscow_(r.started):'',
+      'Время конвертации':r.started&&['waiting','processing'].includes(r.state)?mtsRecTimingText_(Date.parse(at)-Date.parse(r.started)):'',
       'Аккаунт':r.owner,'ID аккаунта':r.ownerId,'ID сессии':r.sid,'ID конвертации':r.id,
       'Дата и время запроса, МСК':mtsOrgQueueDate_(r.started),
       'Комментарий':[r.registry,r.note,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')

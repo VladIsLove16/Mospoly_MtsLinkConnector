@@ -26,10 +26,13 @@ function onOpen(){
 
   const monitoring=ui.createMenu('Мониторинг')
     .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
+    .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
     .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
     .addSeparator()
     .addItem('Допустимое исключение — выбранная проблема',
       'mtsLogged_mtsExceptionAllowSelectedFromMenu')
+    .addItem('Игнорировать постоянно — выбранная проблема',
+      'mtsLogged_mtsExceptionPermanentSelectedFromMenu')
     .addItem('Ожидает до даты — выбранная проблема',
       'mtsLogged_mtsExceptionWaitSelectedFromMenu')
     .addItem('Вернуть в работу — из «МТС Исключения»',
@@ -102,7 +105,7 @@ function onOpen(){
       .addItem('Отменить waiting — выделенные', 'mtsLogged_mtsOrgCancelWaiting')
       .addItem('Прервать processing — выделенные', 'mtsLogged_mtsOrgCancelProcessing')
       .addSeparator()
-      .addItem('Проверить лимит — до 25 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
+      .addItem('Проверить лимит — до 10 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
       .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
@@ -639,7 +642,7 @@ function mtsLogged_mtsArchiveQueueStop(){return mtsMenuAuditRun_('Архивна
 function mtsLogged_mtsRecLayoutAllFromMenu(){return mtsMenuAuditRun_('Настройки','Настроить вид трёх листов записей',()=>mtsRecLayoutAllFromMenu());}
 
 function mtsLogged_mtsArchiveQueueProbeSelected(){
-  return mtsMenuAuditRun_('Конвертация','Проверить лимит — до 25 выделенных',()=>mtsArchiveQueueProbeSelected());
+  return mtsMenuAuditRun_('Конвертация','Проверить лимит — до 10 выделенных',()=>mtsArchiveQueueProbeSelected());
 }
 function mtsLogged_mtsCommissionOpen(){
   return mtsMenuAuditRun_('Записи','Комиссионные записи',()=>mtsRecCommissionOpen_(),true);
@@ -658,3 +661,9 @@ function mtsLogged_mtsCommissionStop(){return mtsMenuAuditRun_('Конверта
 function mtsLogged_mtsPriorityStart(){return mtsMenuAuditRun_('Конвертация','Повысить приоритет — выделенные записи',()=>mtsPriorityStart());}
 function mtsLogged_mtsPriorityContinue(){return mtsMenuAuditRun_('Конвертация','Приоритет — статус / продолжить',()=>mtsPriorityContinue());}
 function mtsLogged_mtsPriorityRestore(){return mtsMenuAuditRun_('Конвертация','Приоритет — восстановить без приоритета',()=>mtsPriorityRestore());}
+
+function mtsLogged_mtsRecoverySelected(){return mtsMenuAuditRun_('Мониторинг','Исправить — выделенные проблемы',()=>mtsRecoverySelected());}
+
+function mtsLogged_mtsExceptionPermanentSelectedFromMenu(){
+  return mtsMenuAuditRun_('Мониторинг','Игнорировать постоянно — выбранная проблема',()=>mtsExceptionPermanentSelectedFromMenu());
+}

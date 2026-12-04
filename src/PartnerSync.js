@@ -88,6 +88,14 @@ function mtsPartnerEmails_(value){
 /** Before a link exists only the partner, teacher, subject and FIRST teacher
  * email identify an interchangeable group. Do not use master row positions.
  */
+/** Short stable fingerprint for an expected-data exception. A changed
+ * teacher, subject, email or meeting invalidates a prior permanent decision. */
+function mtsPartnerIssueIdentity_(r,h){
+  const data=JSON.stringify(['преподаватель','дисциплина','почта преподавателя','ссылка'].map(k=>mtsPartnerNorm_(mtsPartnerGet_(r,h,k))));
+  if(typeof Utilities==='undefined'||typeof Utilities.computeDigest!=='function')return '';
+  const digest=Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,data,Utilities.Charset.UTF_8);
+  return ' [код строки: '+digest.map(b=>((b+256)%256).toString(16).padStart(2,'0')).join('')+']';
+}
 function mtsPartnerSignature_(r,h){
   const key=mtsPartnerKey_(r,h);
   if(!key)return '';
@@ -244,7 +252,9 @@ function mtsPartnerMappedSource_(ref,headers,records,sh,readOnly){
     ?mtsXlsmExpandMergedColumns_(records,mergeCols):0;
   const rows=records.map(source=>{
     const values=resolved.map(col=>col?String(source.values[col-1]||'').trim():'');
-    const item={sh,row:source.row,values,key:'',link:''};
+    const item={sh,row:source.row,values,key:'',link:'',
+      linkMismatch:readOnly&&columnMap['ссылка']&&typeof mtsXlsmMismatch_==='function'?
+        mtsXlsmMismatch_(source.linkMeta?.[columnMap['ссылка']-1]):null};
     if(readOnly){
       const col=h['почта преподавателя'];
       item.contactEmails=mtsXlsmEmails_(col?values[col-1]:'');
@@ -271,7 +281,7 @@ function mtsPartnerSource_(ref){
     const h={'дисциплина':1,'преподаватель':2,'почта преподавателя':3,'ссылка':4};
     const rows=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName).map(x=>{
       const values=[x.title,x.teacher,x.emails[0]||'',x.link];
-      const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails};
+      const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails,linkMismatch:x.linkMismatch};
       r.key=mtsPartnerKey_(r,h);return r;
     });
     return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h,
@@ -452,6 +462,7 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const partner=mtsPartnerSource_(ref),ph=partner.h;
   if(!ph['ссылка']||!partner.columnMap['ссылка'])
     throw Error('У партнёра не настроен доступный столбец «ссылка».');
+  if(partner.rows.some(p=>p.linkMismatch))throw Error('У партнёра есть рассогласованные гиперссылки Excel. Сначала исправьте их через «МТС Контроль».');
   const matches=partner.rows.filter(p=>{
     const value=mtsPartnerGet_(p,ph,'ссылка');
     if(!value)return false;
@@ -463,6 +474,7 @@ function mtsPartnerPushLinkForRow_(sh,row){
   const candidates=partner.rows.filter(p=>
     !mtsPartnerGet_(p,ph,'ссылка')&&mtsPartnerSignature_(p,ph)===wanted);
   const p=matches[0]||candidates[0];
+  if(p&&mtsPartnerSignature_(p,ph)!==wanted)throw Error('Ссылка соответствует другому преподавателю или дисциплине. Передача запрещена.');
   if(!p)throw Error('У '+name+' нет свободной строки с совпадающими '+
     'преподавателем, дисциплиной и почтами. Ссылка не передана.');
   const cell=partner.readOnly?null:partner.sh.getRange(p.row,partner.columnMap['ссылка']);
@@ -508,6 +520,7 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   // canonical meeting keys are equal. In that case match the exact old URL.
   const sameKey=oldKey===newKey;
   const oldMatches=[],newMatches=[];
+  if(source.rows.some(p=>p.linkMismatch))throw Error('Сначала исправьте рассогласованные гиперссылки Excel через «МТС Контроль».');
   for(const p of source.rows){
     const value=mtsPartnerGet_(p,ph,'ссылка').trim();
     if(!value)continue;
@@ -713,8 +726,17 @@ function mtsPartnerPlan_(opts){
       const raw=mtsPartnerGet_(r,h,'ссылка');
       let link='',m=null;
       const unique=ref.partnerId+'|'+r.row;
+      if(r.linkMismatch){
+        if(all||masters.some(x=>selected.has(x.row)&&mtsPartnerSignature_(x,mh)===mtsPartnerSignature_(r,h)))
+          conflicts.push('Партнёр «'+ref.partnerName+'», строка '+r.row+': текст ссылки Excel не совпадает с фактическим переходом. Исправить — выделенные проблемы.');
+        continue;
+      }
       if(!raw){
-        if(!r.key)continue; // An intentionally incomplete partner row is normal.
+        if(!r.key){
+          if(all&&mtsPartnerGet_(r,h,'дисциплина')&&!mtsPartnerGet_(r,h,'преподаватель'))
+            warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+': преподаватель не указан.'+mtsPartnerIssueIdentity_(r,h));
+          continue;
+        }
         const signature=mtsPartnerSignature_(r,h);
         const candidates=bySignature.get(
           mtsPartnerNorm_(ref.partnerName)+'|'+signature)||[];
@@ -732,7 +754,7 @@ function mtsPartnerPlan_(opts){
           m=candidates[0];
         }else{
           warnings.push('Партнёр «'+ref.partnerName+'», строка '+r.row+
-            ': у партнёра нет ссылки; '+
+            ': у партнёра нет ссылки;'+mtsPartnerIssueIdentity_(r,h)+' '+
             (candidates.length>1?'найдено несколько основных строк с такими данными.':
              candidates.length===1?'основная строка '+candidates[0].row+
                ' не имеет проверенной привязки к встрече.':
@@ -846,7 +868,10 @@ function mtsPartnerPlan_(opts){
           if(email&&email!==dest)ops.push({side:'master',field,value:email});
           else if(!email&&ref.mapping&&ref.mapping[field])
             warnings.push(ref.partnerName+', строка '+p.row+
-              ': email преподавателя не найден; сохранено старое значение.');
+              (mtsPartnerGet_(p,ph,'преподаватель')?
+                ': email преподавателя не найден; преподаватель указан.':
+                ': преподаватель не указан; email отсутствует.')+
+              mtsPartnerIssueIdentity_(p,ph)+' Сохранено старое значение.');
           continue;
         }
         // Empty partner values cannot erase master data.
@@ -997,4 +1022,37 @@ function mtsPartnersApplyAll(){
   if(ui.alert('Синхронизация','Применить изменения порции? '+pre.planned+' объектов.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   const result=mtsPartnerRun_({dryRun:false,scope:'all',deliverMissingLinks:true});
   Logger.log(JSON.stringify(result));ui.alert(mtsPartnerShow_(result));
+}
+
+/** Repair only a relationship whose displayed URL is independently bound
+ * to exactly one master row with the same partner, teacher, subject AND email.
+ * Never create a room or change the visible Excel cell text. */
+function mtsPartnerFixExcelLink_(book,partnerName,row){
+  const refs=mtsPartnerEntries_(book).filter(r=>mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(partnerName));
+  if(refs.length!==1||refs[0].sourceType!=='xlsm')throw Error('Не подтверждён Excel-файл партнёра.');
+  const ref=refs[0],source=mtsPartnerSource_(ref),ph=source.h;
+  const p=source.rows.find(r=>r.row===row),diff=p?.linkMismatch;
+  if(!diff)return {updated:false};
+  if(diff.formula)throw Error('Ссылка Excel находится в формуле.');
+  const signature=mtsPartnerSignature_(p,ph);
+  if(!signature||!(p.contactEmails||mtsPartnerEmails_(mtsPartnerGet_(p,ph,'почта преподавателя'))).length)
+    throw Error('Нет подтверждённых данных преподавателя.');
+  const main=book.getSheetByName(PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET'));
+  const mh=mtsPartnerHeader_(main),all=mtsPartnerRows_(main,mh);
+  const same=all.filter(m=>mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName))===mtsPartnerNorm_(partnerName)&&
+    mtsPartnerSignature_(m,mh)===signature);
+  if(same.length!==1)throw Error('Не найдена единственная основная строка по преподавателю, дисциплине и email.');
+  const master=same[0],url=mtsPartnerGet_(master,mh,'ссылка');
+  master.link=mtsPartnerLink_(url);
+  const sid=mtsPartnerMtsSession_(url);
+  if(!sid||url!==diff.visible||!mtsPartnerVerifiedMasterLink_(master,main,mh)||
+    all.filter(x=>mtsPartnerMtsSession_(mtsPartnerGet_(x,mh,'ссылка'))===sid).length!==1)
+    throw Error('Видимый URL Excel не подтверждён уникальной основной встречей.');
+  if(source.rows.some(x=>x.row!==row&&
+    (mtsPartnerMtsSession_(mtsPartnerGet_(x,ph,'ссылка'))===sid||mtsPartnerMtsSession_(x.linkMismatch?.visible)===sid)))
+    throw Error('Исправленная ссылка уже указана в другой строке партнёра.');
+  const result=mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,row,source.columnMap['ссылка'],diff.target,url,true);
+  if(result.updated)mtsPartnerJournal_('Исправление гиперссылки','готово',partnerName,row,
+    'Внутренний адрес Excel исправлен; видимый текст сохранён; резервная копия создана.');
+  return result;
 }

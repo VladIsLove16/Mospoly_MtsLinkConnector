@@ -114,7 +114,7 @@ function mtsXlsmMatrix_(blobs,sheetName){
     const number=Number(mtsXlsmAttr_(item,'r'));
     if(!Number.isInteger(number)||number<1||number>MTS_XLSM.maxRows)
       throw Error('Некорректный/слишком большой номер строки в Excel.');
-    const values=[];
+    const values=[],linkMeta={};
     for(const cell of item.getChildren('c',ns)){
       const ref=mtsXlsmAttr_(cell,'r'),col=mtsXlsmColumn_(ref);
       if(col<0||col>250)continue;
@@ -122,9 +122,11 @@ function mtsXlsmMatrix_(blobs,sheetName){
       const raw=cell.getChild('v',ns),inline=cell.getChild('is',ns);
       const text=kind==='s'?(shared[Number(raw&&raw.getText())]||''):
         inline?mtsXlsmText_(inline):raw?raw.getText():'';
-      values[col]=hyperlinks.get(ref)||text;
+      const target=hyperlinks.get(ref);
+      if(target)linkMeta[col]={text,target,formula:!!cell.getChild('f',ns)};
+      values[col]=target||text;
     }
-    rows.push({row:number,values});
+    rows.push({row:number,values,linkMeta});
   }
   const merged=root.getChild('mergeCells',ns);
   const ranges=merged?merged.getChildren('mergeCell',ns):[];
@@ -170,8 +172,23 @@ function mtsPartnerXlsmRows_(fileId,sheetName){
     title:String(r.values[subject]||'').trim(),
     teacher:String(r.values[teacher]||'').trim(),
     emails:mtsXlsmEmails_(r.values[contact]),
-    link:String(r.values[link]||'').trim()
+    link:String(r.values[link]||'').trim(),
+    linkMismatch:mtsXlsmMismatch_(r.linkMeta?.[link])
   })).filter(r=>r.title||r.teacher||r.link);
   result.mergedValuesExpanded=expanded;
   return result;
+}
+
+/** A human-readable label is allowed, but a visible complete MTS session
+ * URL must agree with the actual hyperlink. Ignore prose following URL. */
+function mtsXlsmVisibleMeeting_(text){
+  const m=/^\s*(https:\/\/(?:my\.mts-link\.ru|events\.webinar\.ru)\/(?:j\/)?[^/\s?#]+\/\d+\/session\/\d+)(?=[/?#\s]|$)/i.exec(String(text||''));
+  return m?m[1]:'';
+}
+function mtsXlsmMismatch_(meta){
+  if(!meta)return null;
+  const visible=mtsXlsmVisibleMeeting_(meta.text);
+  if(!visible)return null;
+  const target=mtsXlsmVisibleMeeting_(meta.target);
+  return !target||visible.toLowerCase()!==target.toLowerCase()?{visible,target:meta.target,formula:meta.formula}:null;
 }

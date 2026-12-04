@@ -43,7 +43,7 @@ function fixture(options={}){
       E('sheetData',{},[
         E('row',{r:'1'},[vCell('A1',0),vCell('B1',1),vCell('C1',2),vCell('D1',3)]),
         E('row',{r:'2'},[vCell('A2',4),vCell('B2',5),vCell('C2',6),vCell('D2',7)]),
-        E('row',{r:'3'},[vCell('A3',4),vCell('B3',5),vCell('C3',6)])
+        E('row',{r:'3'},[vCell('A3',4),vCell('B3',5),vCell('C3',6),...(options.sharedRelation?[vCell('D3',7)]:[])])
       ]),
       E('hyperlinks',{},[
         E('hyperlink',{ref:'D2',id:'rId2'}),
@@ -136,4 +136,41 @@ test('signed Excel is never repacked or written',()=>{
   assert.throws(()=>f.context.mtsPartnerXlsmUpdateLink_('excel-id','Лист1',2,4,oldUrl,newUrl),
     /подписан электронной подписью/);
   assert.equal(f.state.uploaded,0);
+});
+
+test('relationship-only repair preserves visible text and every other ZIP part',()=>{
+ const f=fixture(),ctx=f.context||f.ctx;
+ const original=f.state.files;
+ const part=original.find(x=>x.getName()==='xl/sharedStrings.xml');
+ const strings=JSON.parse(part.getDataAsString());
+ strings.kids[7].kids[0].value='https://my.mts-link.ru/j/333/444/session/555 очно, аудитория';
+ const old='https://my.mts-link.ru/j/111/222/session/111',next='https://my.mts-link.ru/j/333/444/session/555';
+ const rel=original.find(x=>x.getName()==='xl/worksheets/_rels/sheet1.xml.rels');
+ const rels=JSON.parse(rel.getDataAsString());rels.kids[0].attrs.Target=old;
+ f.state.files=original.map(x=>x===part?blob(x.getName(),JSON.stringify(strings)):x===rel?blob(x.getName(),JSON.stringify(rels)):x);
+ const before=f.state.files;
+ const result=ctx.mtsXlsmRewriteLink_(before,'Лист1',2,4,old,next,true);
+ assert.ok(result);
+ const after=result.items;
+ for(const x of before)if(x.getName()!=='xl/worksheets/_rels/sheet1.xml.rels')
+   assert.equal(after.find(y=>y.getName()===x.getName()).getDataAsString(),x.getDataAsString());
+ const row=ctx.mtsXlsmMatrix_(after,'Лист1').find(x=>x.row===2);
+ assert.equal(row.linkMeta[3].target,next);
+ assert.match(row.linkMeta[3].text,/очно/);
+ assert.equal(ctx.mtsXlsmMismatch_(row.linkMeta[3]),null);
+});
+
+test('shared hyperlink repair splits only selected relationship without changing other target',()=>{
+ const f=fixture({sharedRelation:true}),ctx=f.context;
+ const part=f.state.files.find(x=>x.getName()==='xl/sharedStrings.xml');
+ const strings=JSON.parse(part.getDataAsString());
+ const next='https://my.mts-link.ru/j/333/444/session/555',old='https://my.mts-link.ru/j/111/222/session/111';
+ strings.kids[7].kids[0].value=next+' очно';
+ const rel=f.state.files.find(x=>x.getName()==='xl/worksheets/_rels/sheet1.xml.rels');
+ const rels=JSON.parse(rel.getDataAsString());rels.kids[0].attrs.Target=old;
+ f.state.files=f.state.files.map(x=>x===part?blob(x.getName(),JSON.stringify(strings)):x===rel?blob(x.getName(),JSON.stringify(rels)):x);
+ const result=ctx.mtsXlsmRewriteLink_(f.state.files,'Лист1',2,4,old,next,true);
+ const rows=ctx.mtsXlsmMatrix_(result.items,'Лист1');
+ assert.equal(rows.find(x=>x.row===2).linkMeta[3].target,next);
+ assert.equal(rows.find(x=>x.row===3).values[3],old);
 });

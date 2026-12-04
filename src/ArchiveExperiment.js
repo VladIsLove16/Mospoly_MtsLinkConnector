@@ -347,6 +347,9 @@ function mtsArchiveExperimentConvert(){return mtsArchiveExpMenu_(()=>{
     if(plan.p.eventId!==pre.p.eventId||plan.p.owner.id!==pre.p.owner.id)throw Error('Мероприятие изменилось после подтверждения.');
     if(plan.existing)return {status:mtsArchiveExpAdopt_(sel,plan.existing),adopted:true};
     if(pre.existing)throw Error('Существующая конвертация исчезла; новый запрос не отправлен.');
+    if(typeof mtsArchiveQueueCapacity_==='function'&&
+      mtsArchiveQueueCapacity_(mtsArchiveQueueRows_(sel.sh),mtsArchiveExpRemote_())>=MTS_ARCHIVE_QUEUE.maxActive)
+      throw Error('Архив уже достиг предела '+MTS_ARCHIVE_QUEUE.maxActive+' незавершённых заданий.');
     return mtsArchiveExpSubmit_(sel,plan);
   });
   ui.alert('Статус: '+result.status+(result.id?'\nID конвертации: '+result.id:''));return result;
