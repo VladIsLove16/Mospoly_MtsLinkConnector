@@ -335,6 +335,48 @@ function mtsCommissionCheck_(book,c,history){
   const status=mtsRecRefresh_(c,item?new Map([[id,item]]):undefined);
   return {kind:mtsCommissionTerminal_(status)?'terminal':'active',status,id,exact};
 }
+/** Select one documented endpoint BEFORE the POST. A session endpoint
+ * cannot target a specific record inside a multi-record session, so only
+ * use it after checking the complete owner/date inventory. Quota errors
+ * never cause a second POST through another endpoint. */
+function mtsCommissionConversionRoute_(p){
+  const rid=mtsCommissionId_(p.rid),sid=mtsCommissionId_(p.sid);
+  if(!rid||!sid)throw Error('Не подтверждены ID записи и сессии.');
+  const direct={path:'records/'+rid+'/conversions',label:'recordID'};
+  let session=p.session;
+  // Priority mode stores IDs and owner email rather than the full session.
+  if(!session&&typeof p.owner==='string'&&p.owner){
+    try{session=mtsRoomsApi_('get','eventsessions/'+sid);}
+    catch(e){if(mtsCommissionLookupMiss_(e))return direct;throw e;}
+  }
+  if(!session||session.status==null||String(session.status).toUpperCase()!=='STOP')return direct;
+  if(String(session.id||'')!==sid)throw Error('ID сессии изменился перед запуском.');
+  if(!session.startsAt)return direct;
+  const ownerId=mtsArchiveExpOwner_(session);
+  if(!mtsCommissionId_(ownerId))return direct;
+  if(p.owner?.id!=null&&String(p.owner.id)!==ownerId)throw Error('Владелец сессии изменился.');
+  if(typeof p.owner==='string'&&p.owner){
+    const email=String(session.createUser?.email||session.createdByUser?.email||'').trim().toLowerCase();
+    if(!email||email!==p.owner.trim().toLowerCase())return direct;
+  }
+  const from=mtsArchiveExpDay_(session.startsAt,-1),
+    to=mtsArchiveExpDay_(session.endsAt||session.startsAt,1);
+  if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||
+     Date.parse(to)<Date.parse(from)||Date.parse(to)-Date.parse(from)>14*86400000)return direct;
+  const recordDay=String(p.record?.createAt||p.record?.createdAt||'').slice(0,10);
+  if(recordDay&&(recordDay<from||recordDay>to))return direct;
+  const records=mtsArchiveSearch_({id:ownerId},from,to)
+    .filter(r=>String(r.eventSession?.id||'')===sid);
+  if(records.length!==1||String(records[0].id)!==rid)return direct;
+  // Check attached original record identities as an independent guard.
+  // Empty or unavailable file lists do not prove a single recording.
+  const files=mtsCommissionAttachmentGet_('eventsessions/'+sid+'/files');
+  if(files.length!==1||String(files[0].id)!==rid)return direct;
+  return {path:'eventsessions/'+sid+'/records/conversions',label:'eventsessionID'};
+}
+function mtsCommissionAttemptNote_(route,note){
+  return String(note||'')+' | Метод: '+route.label+' | UTC: '+new Date().toISOString();
+}
 function mtsCommissionSubmit_(book,c,p,history){
   const checked=mtsCommissionCheck_(book,c,history);
   if(checked.kind!=='missing')return checked;
@@ -354,20 +396,25 @@ function mtsCommissionSubmit_(book,c,p,history){
   const converted=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+p.sid+'/converted-records'));
   if(converted.some(x=>!mtsCommissionId_(x.recordFile?.id)||String(x.recordFile.id)===p.rid))
     throw Error('У сессии есть MP4, принадлежность которого требует проверки.');
-  c.set('Статус конвертации','Запрос отправлен — проверить');SpreadsheetApp.flush();
+  const route=mtsCommissionConversionRoute_(p);
+  c.set('Статус конвертации','Запрос отправлен — проверить');
+  c.set('Комментарий',mtsCommissionAttemptNote_(route,'Отправка запроса на конвертацию; результат пока неизвестен.'));
+  SpreadsheetApp.flush();
   const stamp=new Date().toISOString();
   let result;
-  try{result=mtsRoomsApi_('post','records/'+p.rid+'/conversions',{quality:'720',view:'chat'},{retry429:false});}
+  try{result=mtsRoomsApi_('post',route.path,{quality:'720',view:'chat'},{retry429:false});}
   catch(e){
     const rejected=mtsRecPostRejection_(e,p.rid);
     if(rejected.kind==='existing'){
       mtsCommissionRemember_(book,p.rid,p.sid,rejected.id);
       c.set('ID конвертации',rejected.id);c.set('Статус конвертации','Конвертация уже выполняется');
+      c.set('Комментарий',mtsCommissionAttemptNote_(route,'МТС подтвердил существующий ID '+rejected.id));
+      SpreadsheetApp.flush();
       return {kind:'active',id:rejected.id};
     }
     if(['busy','organization','rate'].includes(rejected.kind)){
       c.set('Статус конвертации',rejected.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
-      c.set('Комментарий',mtsRecRejectionNote_(rejected));SpreadsheetApp.flush();
+      c.set('Комментарий',mtsCommissionAttemptNote_(route,mtsRecRejectionNote_(rejected)));SpreadsheetApp.flush();
       return {kind:'deferred',reason:rejected.kind};
     }
     c.set('Статус конвертации','Ошибка запуска — проверить вручную');throw e;
@@ -376,7 +423,7 @@ function mtsCommissionSubmit_(book,c,p,history){
   if(!id)throw Error('МТС не вернул ID конвертации. Повтор запрещён.');
   mtsCommissionRemember_(book,p.rid,p.sid,id);
   c.set('ID конвертации',id);c.set('Статус конвертации','waiting');
-  if(/^МТС HTTP (?:403|409|429):/i.test(c.get('Комментарий')))c.set('Комментарий','');
+  c.set('Комментарий',mtsCommissionAttemptNote_(route,'МТС принял запрос; ID '+id));
   mtsRecTimingStart_(c,id,stamp);SpreadsheetApp.flush();
   return {kind:'started',id};
 }

@@ -231,3 +231,36 @@ test('manual conversion merges running selection without duplicate or changed li
  assert.throws(()=>f.ctx.mtsCommissionMergeRows_([a],[{row:2,link:'changed'}]),/изменилась/);
  assert.throws(()=>f.ctx.mtsCommissionMergeRows_([a],[{row:3,link:'a'}]),/Повтор/);
 });
+
+test('session conversion route requires one exact source in complete date inventory and attached files',()=>{
+ const f=fixture();
+ const p={rid:'30',sid:'20',owner:{id:'5'},session:{id:20,status:'STOP',createUserId:5,startsAt:'2024-01-03',endsAt:'2024-01-03'},record:{createAt:'2024-01-03'}};
+ f.ctx.mtsCommissionAttachmentGet_=()=>[{id:30}];
+ assert.equal(f.ctx.mtsCommissionConversionRoute_(p).path,'eventsessions/20/records/conversions');
+ f.ctx.mtsArchiveSearch_=()=>[{id:30,eventSession:{id:20}},{id:31,eventSession:{id:20}}];
+ assert.equal(f.ctx.mtsCommissionConversionRoute_(p).path,'records/30/conversions');
+ f.ctx.mtsArchiveSearch_=()=>[{id:30,eventSession:{id:20}}];
+ f.ctx.mtsCommissionAttachmentGet_=()=>[];
+ assert.equal(f.ctx.mtsCommissionConversionRoute_(p).path,'records/30/conversions');
+ assert.throws(()=>f.ctx.mtsCommissionConversionRoute_({...p,session:{...p.session,id:21}}),/ID сессии изменился/);
+});
+test('one POST per attempt, no fallback on quota denial; diagnostic identifies endpoint',()=>{
+ const f=fixture(),calls=[],cells={'Статус конвертации':'Найдена, не конвертирована'},props=new Map();
+ const c={get:k=>cells[k]||'',set:(k,v)=>{cells[k]=v;}},book={getId:()=> 'book',getSheetByName:()=>null};
+ const p={rid:'30',sid:'20',owner:{id:'5'},session:{id:20,status:'STOP',createUserId:5,startsAt:'2024-01-03',endsAt:'2024-01-03'}};
+ f.ctx.PropertiesService={getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v)})};
+ f.ctx.mtsCommissionCheck_=()=>({kind:'missing',exact:{rows:[]}});
+ f.ctx.mtsArchiveExpState_=()=>null;
+ f.ctx.mtsRoomsItems_=v=>v;
+ f.ctx.SpreadsheetApp={flush(){}};
+ f.ctx.mtsRecTimingStart_=()=>{};
+ f.ctx.mtsCommissionAttachmentGet_=()=>[{id:30}];
+ f.ctx.mtsRoomsApi_=(method,path)=>{if(method==='get')return [];calls.push(path);throw Error('quota');};
+ f.ctx.mtsRecPostRejection_=()=>({kind:'organization'});
+ f.ctx.mtsRecRejectionNote_=()=> 'МТС HTTP 403: лимит организации';
+ const r=f.ctx.mtsCommissionSubmit_(book,c,p,[]);
+ assert.equal(r.kind,'deferred');
+ assert.deepEqual(calls,['eventsessions/20/records/conversions']);
+ assert.match(cells['Комментарий'],/HTTP 403.*eventsessionID/);
+ assert.equal(cells['ID конвертации'],undefined);
+});
