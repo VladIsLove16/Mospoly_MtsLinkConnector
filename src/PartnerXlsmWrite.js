@@ -36,7 +36,7 @@ function mtsXlsmXmlBlob_(doc,name){
   return Utilities.newBlob(XmlService.getRawFormat().format(doc),'application/xml',name);
 }
 /** Build a new ZIP in memory; no Drive writes occur here. */
-function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
+function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink,repairOnly){
   const targetRef=mtsXlsmCellRef_(col,row);
   const files=mtsXlsmZipMap_(archive);
   const before=mtsXlsmMatrix_(archive,sheetName);
@@ -46,6 +46,11 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
   if(existing!==oldLink)
     throw Error('Ссылка в Excel изменилась: '+targetRef+'. Повторите проверку.');
   if(oldLink===newLink)return null;
+  if(repairOnly){
+    const mismatch=mtsXlsmMismatch_(source.linkMeta?.[col-1]);
+    if(!mismatch||mismatch.formula||mismatch.visible!==newLink||mismatch.target!==oldLink)
+      throw Error('Видимый текст и прежняя гиперссылка Excel не подтвердились: '+targetRef);
+  }
   const path=mtsXlsmSheetPath_(files,sheetName);
   const doc=XmlService.parse(files.get(path).getDataAsString('UTF-8'));
   const root=doc.getRootElement(),ns=root.getNamespace();
@@ -60,10 +65,12 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
       x.getName()==='c'&&mtsXlsmColumn_(mtsXlsmAttr_(x,'r'))>col-1);
     if(after<0)line.addContent(cell);else line.addContent(after,cell);
   }
-  cell.removeContent();
-  cell.setAttribute('t','inlineStr');
-  cell.addContent(XmlService.createElement('is',ns)
-    .addContent(XmlService.createElement('t',ns).setText(newLink)));
+  if(!repairOnly){
+    cell.removeContent();
+    cell.setAttribute('t','inlineStr');
+    cell.addContent(XmlService.createElement('is',ns)
+      .addContent(XmlService.createElement('t',ns).setText(newLink)));
+  }
   const relationNs=XmlService.getNamespace('r',
     'http://schemas.openxmlformats.org/officeDocument/2006/relationships');
   let links=root.getChild('hyperlinks',ns);
@@ -89,6 +96,7 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
        mtsXlsmAttr_(relation,'Type')!==MTS_XLSM_WRITE.hyperlink)
       throw Error('Не подтверждена внешняя гиперссылка '+targetRef);
   }else{
+    if(repairOnly)throw Error('Не найдена прежняя гиперссылка для исправления.');
     const used=new Set(relRoot.getChildren('Relationship',relNs).map(x=>mtsXlsmAttr_(x,'Id')));
     let number=1;while(used.has('rId'+number))number++;
     const relId='rId'+number;
@@ -109,11 +117,12 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
       .setAttribute('id',relId,relationNs));
   }
   relation.setAttribute('Target',newLink);
-  files.set(path,mtsXlsmXmlBlob_(doc,path));
+  if(!repairOnly)files.set(path,mtsXlsmXmlBlob_(doc,path));
   files.set(relPath,mtsXlsmXmlBlob_(relDoc,relPath));
   const changed=[...files.values()];
   const check=mtsXlsmMatrix_(changed,sheetName).find(x=>x.row===row);
-  if(!check||String(check.values[col-1]||'')!==newLink)
+  if(!check||String(check.values[col-1]||'')!==newLink||
+    repairOnly&&(check.linkMeta?.[col-1]?.text!==source.linkMeta[col-1].text||mtsXlsmMismatch_(check.linkMeta[col-1])))
     throw Error('Проверка нового Excel перед загрузкой не пройдена.');
   const zipped=Utilities.zip(changed,'partner-link-update.zip');
   if(zipped.getBytes().length>MTS_XLSM_WRITE.maxBytes)
@@ -126,7 +135,7 @@ function mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink){
 }
 
 /** Replaces precisely one old link in the ORIGINAL Excel Drive file. */
-function mtsPartnerXlsmUpdateLink_(fileId,sheetName,row,col,oldLink,newLink){
+function mtsPartnerXlsmUpdateLink_(fileId,sheetName,row,col,oldLink,newLink,repairOnly){
   if(!mtsPartnerLink_(newLink)||(oldLink&&!mtsPartnerLink_(oldLink)))
     throw Error('Некорректная ссылка для обновления Excel.');
   const file=DriveApp.getFileById(fileId),name=file.getName();
@@ -137,7 +146,7 @@ function mtsPartnerXlsmUpdateLink_(fileId,sheetName,row,col,oldLink,newLink){
   if(file.getSize()>MTS_XLSM_WRITE.maxBytes)throw Error('Excel больше 8 МБ.');
   const lastUpdated=file.getLastUpdated().getTime();
   const archive=Utilities.unzip(file.getBlob().setContentType('application/zip'));
-  const changed=mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink);
+  const changed=mtsXlsmRewriteLink_(archive,sheetName,row,col,oldLink,newLink,repairOnly);
   if(!changed)return {updated:false,backup:''};
   if(DriveApp.getFileById(fileId).getLastUpdated().getTime()!==lastUpdated)
     throw Error('Партнёр изменил Excel во время подготовки. Повторите операцию.');
@@ -160,7 +169,8 @@ function mtsPartnerXlsmUpdateLink_(fileId,sheetName,row,col,oldLink,newLink){
       '. Оригинал: '+backupUrl);
   const rows=mtsPartnerXlsmMatrixRows_(fileId,sheetName);
   const verified=rows.find(x=>x.row===row);
-  if(!verified||String(verified.values[col-1]||'')!==newLink)
+  if(!verified||String(verified.values[col-1]||'')!==newLink||
+    repairOnly&&mtsXlsmMismatch_(verified.linkMeta?.[col-1]))
     throw Error('Excel записан, но новая ссылка не подтверждена. Резервная копия: '+backupUrl);
   return {updated:true,backup:backupUrl};
 }

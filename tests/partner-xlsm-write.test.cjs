@@ -137,3 +137,25 @@ test('signed Excel is never repacked or written',()=>{
     /подписан электронной подписью/);
   assert.equal(f.state.uploaded,0);
 });
+
+test('relationship-only repair preserves visible text and every other ZIP part',()=>{
+ const f=fixture(),ctx=f.context||f.ctx;
+ const original=f.state.files;
+ const part=original.find(x=>x.getName()==='xl/sharedStrings.xml');
+ const strings=JSON.parse(part.getDataAsString());
+ strings.kids[7].kids[0].value='https://my.mts-link.ru/j/333/444/session/555 очно, аудитория';
+ const old='https://my.mts-link.ru/j/111/222/session/111',next='https://my.mts-link.ru/j/333/444/session/555';
+ const rel=original.find(x=>x.getName()==='xl/worksheets/_rels/sheet1.xml.rels');
+ const rels=JSON.parse(rel.getDataAsString());rels.kids[0].attrs.Target=old;
+ f.state.files=original.map(x=>x===part?blob(x.getName(),JSON.stringify(strings)):x===rel?blob(x.getName(),JSON.stringify(rels)):x);
+ const before=f.state.files;
+ const result=ctx.mtsXlsmRewriteLink_(before,'Лист1',2,4,old,next,true);
+ assert.ok(result);
+ const after=result.items;
+ for(const x of before)if(x.getName()!=='xl/worksheets/_rels/sheet1.xml.rels')
+   assert.equal(after.find(y=>y.getName()===x.getName()).getDataAsString(),x.getDataAsString());
+ const row=ctx.mtsXlsmMatrix_(after,'Лист1').find(x=>x.row===2);
+ assert.equal(row.linkMeta[3].target,next);
+ assert.match(row.linkMeta[3].text,/очно/);
+ assert.equal(ctx.mtsXlsmMismatch_(row.linkMeta[3]),null);
+});
