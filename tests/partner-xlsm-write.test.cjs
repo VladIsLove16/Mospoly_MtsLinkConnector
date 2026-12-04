@@ -43,7 +43,7 @@ function fixture(options={}){
       E('sheetData',{},[
         E('row',{r:'1'},[vCell('A1',0),vCell('B1',1),vCell('C1',2),vCell('D1',3)]),
         E('row',{r:'2'},[vCell('A2',4),vCell('B2',5),vCell('C2',6),vCell('D2',7)]),
-        E('row',{r:'3'},[vCell('A3',4),vCell('B3',5),vCell('C3',6)])
+        E('row',{r:'3'},[vCell('A3',4),vCell('B3',5),vCell('C3',6),...(options.sharedRelation?[vCell('D3',7)]:[])])
       ]),
       E('hyperlinks',{},[
         E('hyperlink',{ref:'D2',id:'rId2'}),
