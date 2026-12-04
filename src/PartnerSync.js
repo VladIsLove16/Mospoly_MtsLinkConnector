@@ -1027,12 +1027,12 @@ function mtsPartnersApplyAll(){
 /** Repair only a relationship whose displayed URL is independently bound
  * to exactly one master row with the same partner, teacher, subject AND email.
  * Never create a room or change the visible Excel cell text. */
-function mtsPartnerFixExcelLink_(book,partnerName,row){
+function mtsPartnerFixExcelLinkPlan_(book,partnerName,row){
   const refs=mtsPartnerEntries_(book).filter(r=>mtsPartnerNorm_(r.partnerName)===mtsPartnerNorm_(partnerName));
   if(refs.length!==1||refs[0].sourceType!=='xlsm')throw Error('Не подтверждён Excel-файл партнёра.');
   const ref=refs[0],source=mtsPartnerSource_(ref),ph=source.h;
   const p=source.rows.find(r=>r.row===row),diff=p?.linkMismatch;
-  if(!diff)return {updated:false};
+  if(!diff)return null;
   if(diff.formula)throw Error('Ссылка Excel находится в формуле.');
   const signature=mtsPartnerSignature_(p,ph);
   if(!signature||!(p.contactEmails||mtsPartnerEmails_(mtsPartnerGet_(p,ph,'почта преподавателя'))).length)
@@ -1051,7 +1051,12 @@ function mtsPartnerFixExcelLink_(book,partnerName,row){
   if(source.rows.some(x=>x.row!==row&&
     (mtsPartnerMtsSession_(mtsPartnerGet_(x,ph,'ссылка'))===sid||mtsPartnerMtsSession_(x.linkMismatch?.visible)===sid)))
     throw Error('Исправленная ссылка уже указана в другой строке партнёра.');
-  const result=mtsPartnerXlsmUpdateLink_(ref.tableId,ref.sheetName,row,source.columnMap['ссылка'],diff.target,url,true);
+  return {fileId:ref.tableId,sheetName:ref.sheetName,row,col:source.columnMap['ссылка'],oldLink:diff.target,newLink:url};
+}
+function mtsPartnerFixExcelLink_(book,partnerName,row){
+  const plan=mtsPartnerFixExcelLinkPlan_(book,partnerName,row);
+  if(!plan)return {updated:false};
+  const result=mtsPartnerXlsmUpdateLink_(plan.fileId,plan.sheetName,plan.row,plan.col,plan.oldLink,plan.newLink,true);
   if(result.updated)mtsPartnerJournal_('Исправление гиперссылки','готово',partnerName,row,
     'Внутренний адрес Excel исправлен; видимый текст сохранён; резервная копия создана.');
   return result;

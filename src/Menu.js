@@ -27,6 +27,7 @@ function onOpen(){
   const monitoring=ui.createMenu('Мониторинг')
     .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
     .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
+    .addItem('Самопроверка — проверить реальные данные','mtsLogged_mtsSelfCheck')
     .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
     .addSeparator()
     .addItem('Допустимое исключение — выбранная проблема',
@@ -667,3 +668,5 @@ function mtsLogged_mtsRecoverySelected(){return mtsMenuAuditRun_('Монитор
 function mtsLogged_mtsExceptionPermanentSelectedFromMenu(){
   return mtsMenuAuditRun_('Мониторинг','Игнорировать постоянно — выбранная проблема',()=>mtsExceptionPermanentSelectedFromMenu());
 }
+
+function mtsLogged_mtsSelfCheck(){return mtsMenuAuditRun_('Мониторинг','Самопроверка — проверить реальные данные',()=>mtsSelfCheck());}
