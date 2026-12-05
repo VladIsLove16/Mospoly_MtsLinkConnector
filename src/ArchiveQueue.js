@@ -215,7 +215,7 @@ function mtsArchiveQueuePoll_(sel,row,history,s){
   return false;
 }
 function mtsArchiveQueueTick(e){
-  const uid=String(e&&e.triggerUid||''),lock=LockService.getScriptLock();
+  const uid=String(e&&e.triggerUid||''),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Архивная очередь / триггер'):LockService.getScriptLock();
   if(!lock.tryLock(1000))return {busy:true};
   let s;
   try{
@@ -250,8 +250,18 @@ function mtsArchiveQueueTick(e){
     const known=active.filter(row=>row.id);
     const order=uncertain.concat(known.filter(row=>row.row>=pollFrom),known.filter(row=>row.row<pollFrom));
     for(const row of order.slice(0,MTS_ARCHIVE_QUEUE.maxPolls)){
-      const sel=mtsArchiveQueueSelection_(book,sh,row);
-      mtsArchiveQueuePoll_(sel,row,history,s);
+      try{
+        const sel=mtsArchiveQueueSelection_(book,sh,row);
+        mtsArchiveQueuePoll_(sel,row,history,s);
+      }catch(e){
+        const code=Number(e?.httpCode)||0;
+        s.lastError='Строка '+row.row+': '+mtsArchiveMetaError_(e);
+        s.reason='Не удалось проверить одну конвертацию; сохранены ID и статус.';
+        if(code===401||code===403||code===429||code>=500){mtsArchiveQueueSave_(s);return s;}
+        // Identity failures stay visible and occupy a conservative capacity
+        // slot; continue polling the other verified records.
+        try{mtsRecContext_(sh,row.row).set('Комментарий',s.lastError);}catch(_){}
+      }
       s.pollNext=row.row>=s.last?2:row.row+1;
       mtsArchiveQueueSave_(s);
       if(Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)return s;
