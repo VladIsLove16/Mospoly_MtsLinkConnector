@@ -438,8 +438,8 @@ function mtsAutoReconcile_(ctx){
 }
 function mtsAutoRecordingsRun_(options){
   options=options||{};
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(10000))throw Error('Записи: другой процесс уже работает.');
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Записи: полный цикл'):LockService.getScriptLock();
+  if(!lock.tryLock(10000))throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Записи: другой процесс уже работает.');
   try{
     const ctx={index:mtsAutoIndex_(),deadline:options.deadline||Date.now()+MTS_AUTO.minutes*60000};
     const report={at:new Date().toISOString(),meetings:ctx.index.size};
