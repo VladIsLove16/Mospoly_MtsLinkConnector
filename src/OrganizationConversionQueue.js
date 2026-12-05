@@ -254,8 +254,8 @@ function mtsOrgQueueRefresh_(book,sh,s){
   }
 }
 function mtsOrgQueueOpen(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),lock=LockService.getScriptLock();
-  if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Повторите обновление.');
+  const book=SpreadsheetApp.getActiveSpreadsheet(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Очередь организации / меню'):LockService.getScriptLock();
+  if(!lock.tryLock(1000))throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая операция выполняется. Повторите обновление.');
   try{
     let s=mtsOrgQueueState_();
     if(s&&s.bookId!==book.getId())throw Error('Мониторинг привязан к другой таблице.');
@@ -274,7 +274,7 @@ function mtsOrgQueueOpen(){
   }finally{lock.releaseLock();}
 }
 function mtsOrgQueueTick(e){
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Очередь организации / триггер'):LockService.getScriptLock();
   if(!lock.tryLock(1000))return {busy:true};
   try{
     const s=mtsOrgQueueState_();
