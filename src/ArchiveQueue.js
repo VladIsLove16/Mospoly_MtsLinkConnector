@@ -249,6 +249,7 @@ function mtsArchiveQueueTick(e){
     const uncertain=active.filter(row=>!row.id);
     const known=active.filter(row=>row.id);
     const order=uncertain.concat(known.filter(row=>row.row>=pollFrom),known.filter(row=>row.row<pollFrom));
+    let pollFailure='';
     for(const row of order.slice(0,MTS_ARCHIVE_QUEUE.maxPolls)){
       try{
         const sel=mtsArchiveQueueSelection_(book,sh,row);
@@ -259,6 +260,7 @@ function mtsArchiveQueueTick(e){
         s.reason='Не удалось проверить одну конвертацию; сохранены ID и статус.';
         if(code===401||code===403)throw e;
         if(code===429||code>=500){mtsArchiveQueueSave_(s);return s;}
+        pollFailure=s.lastError;
         // Identity failures stay visible and occupy a conservative capacity
         // slot; continue polling the other verified records.
         try{const current=mtsRecContext_(sh,row.row);if(current.get('ID записи')===row.rid&&current.get('ID сессии')===row.sid&&current.get('ID конвертации')===row.id)current.set('Комментарий',s.lastError);}catch(_){}
@@ -267,6 +269,7 @@ function mtsArchiveQueueTick(e){
       mtsArchiveQueueSave_(s);
       if(Date.now()-began>=MTS_ARCHIVE_QUEUE.runMs)return s;
     }
+    if(pollFailure)throw Error(pollFailure+'; новые POST запрещены до сверки.');
     // Active jobs do not block dispatch of different records. The row cursor
     // rotates after an explicit server refusal, so another owner can proceed.
     const allCurrent=mtsArchiveQueueRows_(sh);
