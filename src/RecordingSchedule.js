@@ -252,9 +252,9 @@ function mtsRecordingScheduleRun_(mode){
     return {skipped:true,reason:'Нет нового окна поиска'};
   if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_(allowed))
     return {skipped:true,reason:'Нет активных задач и нового окна поиска'};
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Записи: '+(mode==='poll'?'проверка 10 мин':'поиск по расписанию')):LockService.getScriptLock();
   if(!lock.tryLock(1000)){
-    log('пропущено','Другая обработка записей выполняется');
+    log('пропущено',typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая обработка записей выполняется');
     return {skipped:true,reason:'Другая обработка записей выполняется'};
   }
   const previous=typeof mtsAuditRun_==='function'?mtsAuditRun_(runId):'';
