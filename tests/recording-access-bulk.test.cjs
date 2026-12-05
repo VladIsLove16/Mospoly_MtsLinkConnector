@@ -433,12 +433,13 @@ test('a throwing state reader excludes only that meeting',()=>{
  assert.equal(f.ctx.mtsRecAccessApproveFromMenu().applied,1);
  assert.deepEqual(f.api.filter(x=>x.method==='put').map(x=>x.route),['eventsessions/7002/records']);
 });
-test('monitor shows failed PUT but not completed session',()=>{
+test('monitor shows failed PUT and aggregate accepted-but-unverified rights',()=>{
  const f=fixture({putFails:2});f.addMeeting(7002);
  f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
  const rows=f.ctx.mtsRecAccessMonitorRows_(f.book);
- assert.equal(rows.length,1);assert.equal(rows[0].ref,'ID сессии 7002');
+ assert.equal(rows.length,2);assert.equal(rows[0].ref,'ID сессии 7002');
  assert.match(rows[0].detail,/Forbidden/);
+ assert.match(rows[1].status,/права не проверены/);
 });
 
 test('approval waits for the shared script lock and a timeout cannot approve or send PUT',()=>{
@@ -513,4 +514,13 @@ test('no-record row can be checked again after recording appears',()=>{
  f.ctx.mtsRecAccessPrepareFromMenu();assert.equal(f.ctx.mtsRecAccessApproveFromMenu().empty,1);
  opts.emptyFiles=false;
  assert.equal(f.ctx.mtsRecAccessResumeFromMenu().applied,1);
+});
+
+test('accepted PUT is not represented as verified access',()=>{
+ const f=fixture();f.ctx.mtsRecAccessPrepareFromMenu();f.ctx.mtsRecAccessApproveFromMenu();
+ const sh=f.book.getSheetByName('МТС Доступ к записям');
+ assert.match(sh.getRange(2,6).getDisplayValues()[0][0],/права не проверены/);
+ sh.getRange(2,6).setValue('Применено');
+ assert.equal(f.ctx.mtsRecAccessStatusFromMenu().applied,1);
+ assert.match(f.ctx.mtsRecAccessMonitorRows_(f.book)[0].detail,/не подтверждает viewAccess/);
 });
