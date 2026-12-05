@@ -24,7 +24,8 @@ const MTS_RECORD_ACCESS=Object.freeze({
     'Состояние','Когда','Результат'],
   pending:'Ожидает',
   sent:'Отправлено — проверить',
-  applied:'Применено',
+  applied:'Принято МТС — права не проверены',
+  legacyApplied:'Применено',
   blocked:'Ошибка — проверить вручную',
   empty:'Нет записей',
   excluded:'Пропущено — проверить данные',
@@ -85,7 +86,8 @@ function mtsRecAccessSummary_(rows){
   return {total:rows.length,sessions:rows.filter(r=>r[0]==='Встреча').length,
     recordings:rows.filter(r=>r[0]==='Запись').length,statuses,
     pending:statuses[MTS_RECORD_ACCESS.pending]||0,
-    applied:statuses[MTS_RECORD_ACCESS.applied]||0,
+    applied:(statuses[MTS_RECORD_ACCESS.applied]||0)+(statuses[MTS_RECORD_ACCESS.legacyApplied]||0),
+    canceled:statuses[MTS_RECORD_ACCESS.canceled]||0,
     blocked:statuses[MTS_RECORD_ACCESS.blocked]||0,
     sent:statuses[MTS_RECORD_ACCESS.sent]||0,
     excluded:statuses[MTS_RECORD_ACCESS.excluded]||0,
@@ -292,7 +294,7 @@ function mtsRecAccessAudit_(state,id,status,detail){
 function mtsRecAccessMonitorRows_(book){
   if(!mtsRecAccessPlanState_())return [];
   const {rows}=mtsRecAccessEnsure_(book);
-  return rows.flatMap((r,i)=>{
+  const items=rows.flatMap((r,i)=>{
     const status=r[5];
     if(![MTS_RECORD_ACCESS.excluded,MTS_RECORD_ACCESS.blocked,MTS_RECORD_ACCESS.sent].includes(status))
       return [];
@@ -428,14 +430,17 @@ function mtsRecAccessRunBatch_(){
           {isViewable:'true',viewAccess:MTS_RECORD_ACCESS.policy});
         plan.sh.getRange(i+2,6,1,3)
           .setValues([[MTS_RECORD_ACCESS.applied,mtsRecAccessTime_(),
-            'МТС принял PUT: memberships (ответ без чтения прав)']]);
-        mtsRecAccessAudit_(plan.state,id,'применено','memberships');
+            'МТС принял PUT: memberships; фактические права не подтверждены']]);
+        mtsRecAccessAudit_(plan.state,id,'PUT принят','memberships; права не проверены');
         report.applied++;
       }catch(e){
         const message=String(e&&e.message||e).replace(/https?:\/\/\S+/gi,'[URL]')
           .slice(0,220);
+        const code=Number(e?.httpCode)||0;
+        // Transport/5xx errors and malformed replies do not prove rejection.
+        const rejected=code>=400&&code<500&&code!==408;
         plan.sh.getRange(i+2,6,1,3)
-          .setValues([[MTS_RECORD_ACCESS.blocked,mtsRecAccessTime_(),mtsRecAccessDetail_(m,message)]]);
+          .setValues([[rejected?MTS_RECORD_ACCESS.blocked:MTS_RECORD_ACCESS.sent,mtsRecAccessTime_(),mtsRecAccessDetail_(m,message)]]);
         mtsRecAccessAudit_(plan.state,id,'не подтверждено',message);
         report.failed++;
         if([401,403,429].includes(Number(e&&e.httpCode)))report.stopped=true;
@@ -533,7 +538,7 @@ function mtsRecAccessStatusFromMenu(){
     SpreadsheetApp.getUi().alert('План доступа к записям',
       'Встреч: '+stats.sessions+'\nОтдельных записей (старый план): '+stats.recordings+
       '\nПропущено (данные): '+stats.excluded+
-      '\nПрименено: '+stats.applied+'\nНет записей: '+stats.empty+'\nОжидает: '+stats.pending+
+      '\nPUT принят, фактические права не проверены: '+stats.applied+'\nНет записей: '+stats.empty+'\nОжидает: '+stats.pending+'\nОтменено: '+stats.canceled+
       '\nНе подтверждено: '+(stats.blocked+stats.sent)+
       '\nАвтоматическое выполнение: '+(state.approved?'включено':'выключено')+
       '\nВызовы МТС здесь не выполняются.',
