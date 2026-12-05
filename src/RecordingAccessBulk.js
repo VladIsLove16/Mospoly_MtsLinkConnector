@@ -366,7 +366,7 @@ function mtsRecAccessPresence_(meeting,cache,deadline=Infinity){
   return {present:false,reason:'В API сессии нет файлов record; GET /records не вернул записей этой сессии за '+from+' — '+end+'.'};
 }
 function mtsRecAccessRunBatch_(){
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Права онлайн-записей / пакет'):LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Глобальная блокировка занята'};
   try{
     const book=SpreadsheetApp.getActiveSpreadsheet();
