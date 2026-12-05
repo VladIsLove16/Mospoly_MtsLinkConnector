@@ -282,8 +282,9 @@ function mtsSecondaryReconcileCandidates_(book){
       const managed=state&&state.bookId===book.getId()&&
         (name==='Комиссионные записи'?state.rows?.some(r=>r.row===row):
           state.status==='running'&&mtsArchiveQueueInScope_(state,{row}));
-      const mismatch=snapshot&&(!snapshot.has(id)||snapshot.get(id).rid!==rid||snapshot.get(id).sid!==sid);
-      if(!managed||mismatch)out.push({name,sh,row,rid,sid,id,mismatch:!!mismatch});
+      const conflict=!!(snapshot?.has(id)&&(snapshot.get(id).rid!==rid||snapshot.get(id).sid!==sid));
+      const mismatch=!!(snapshot&&(!snapshot.has(id)||conflict));
+      if(!managed||mismatch)out.push({name,sh,row,rid,sid,id,mismatch,conflict});
     }
   }
   return out;
@@ -294,6 +295,7 @@ function mtsSecondaryReconcileOne_(book,entry,history){
   if(c.get('ID записи')!==rid||c.get('ID сессии')!==sid||c.get('ID конвертации')!==id)
     throw Error('Строка изменилась после чтения.');
   mtsRecRetryLocalUnique_(c,rid,id);
+  if(entry.conflict)throw Error('Свежая очередь МТС связывает ID с другой записью; требуется ручная сверка.');
   if(history.some(x=>String(x.id)===id&&
       (String(x.recordFile?.id)!==rid||String(x.recordFile?.eventSession?.id)!==sid)))
     throw Error('История МТС относит ID к другой записи.');
@@ -328,7 +330,7 @@ function mtsSecondaryReconcile_(ctx){
     }catch(e){
       report.errors++;
       const note=typeof mtsArchiveMetaError_==='function'?mtsArchiveMetaError_(e):String(e.message||e);
-      try{mtsRecContext_(entry.sh,entry.row).set('Комментарий','Сверка конвертации: '+note.slice(0,250));}catch(_){}
+      try{const c=mtsRecContext_(entry.sh,entry.row);if(c.get('ID записи')===entry.rid&&c.get('ID сессии')===entry.sid&&c.get('ID конвертации')===entry.id)c.set('Комментарий','Сверка конвертации: '+note.slice(0,250));}catch(_){}
       if([401,403,429].includes(Number(e?.httpCode))||Number(e?.httpCode)>=500)break;
     }
   }
