@@ -315,10 +315,120 @@ function mtsCommissionHistory_(history,rid,sid){
   if(active.length>1)throw Error('У записи несколько активных конвертаций.');
   return {rows,active};
 }
+/** Explicit retry authorization belongs to a specific old conversion ID.
+ * Keep write-ahead evidence per record so an uncertain POST is never resent
+ * when a local canceled status is subsequently refreshed. */
+function mtsCommissionRetryKey_(book,rid){return 'MTS_COMMISSION_RETRY_V1:'+book.getId()+':'+rid;}
+function mtsCommissionRetryState_(book,rid){
+  const raw=PropertiesService.getScriptProperties().getProperty(mtsCommissionRetryKey_(book,rid));
+  return raw?JSON.parse(raw):null;
+}
+function mtsCommissionRetrySave_(book,rid,s){
+  PropertiesService.getScriptProperties().setProperty(mtsCommissionRetryKey_(book,rid),JSON.stringify(s));
+}
+function mtsCommissionRetryAccept_(book,c,s,id,item){
+  const rid=c.get('ID записи'),sid=c.get('ID сессии');
+  if(s.sid!==sid||!mtsCommissionId_(id)||id===s.oldId)throw Error('Не подтверждён новый ID конвертации.');
+  const binding=mtsCommissionBinding_(book,rid);
+  if(binding&&binding!==sid+':'+s.oldId&&binding!==sid+':'+id)throw Error('Изменилась сохранённая привязка конвертации.');
+  s.phase='accepted';s.newId=id;mtsCommissionRetrySave_(book,rid,s);
+  PropertiesService.getScriptProperties().setProperty(mtsCommissionBindingKey_(book,rid),sid+':'+id);
+  c.set('ID конвертации',id);c.set('Статус конвертации','waiting');
+  c.set('Прогресс конвертации, %','');
+  if(s.requestedAt)mtsRecTimingStart_(c,id,s.requestedAt);
+  if(item&&typeof mtsRecTimingFromRemote_==='function')mtsRecTimingFromRemote_(c,item);
+  c.set('Комментарий','Повтор canceled: прежний ID '+s.oldId+'; подтверждён новый ID '+id);
+  SpreadsheetApp.flush();
+  return {kind:'started',id};
+}
+function mtsCommissionRetryReconcile_(book,c,history){
+  const rid=c.get('ID записи'),sid=c.get('ID сессии'),old=c.get('ID конвертации');
+  if(!old||typeof book.getId!=='function'||typeof PropertiesService==='undefined')return null;
+  const s=mtsCommissionRetryState_(book,rid);
+  if(!s||s.oldId!==old||!['sent','accepted'].includes(s.phase))return null;
+  if(s.sid!==sid)throw Error('Сессия изменена после отправки повторного запроса.');
+  if(s.phase==='accepted')return mtsCommissionRetryAccept_(book,c,s,s.newId);
+  const exact=mtsCommissionHistory_(history,rid,sid);
+  const live=exact.rows.filter(x=>String(x.id)!==old&&
+    ['waiting','processing','completed'].includes(String(x.state).toLowerCase()));
+  if(live.length===1)return mtsCommissionRetryAccept_(book,c,s,String(live[0].id),live[0]);
+  c.set('Статус конвертации','Запрос отправлен — проверить');
+  c.set('Комментарий',live.length?'Повтор: несколько возможных новых ID; повторный POST запрещён.':
+    'Повтор: новый ID пока не подтверждён; повторный POST запрещён.');
+  SpreadsheetApp.flush();
+  return {kind:Date.now()-Date.parse(s.requestedAt)<20*60000?'deferred':'uncertain',reason:'uncertain'};
+}
+function mtsCommissionRetryCanceled_(book,c,old,history){
+  const rid=mtsCommissionId_(c.get('ID записи')),sid=mtsCommissionId_(c.get('ID сессии'));
+  if(!rid||!sid||!mtsCommissionId_(old)||c.get('ID конвертации')!==old)
+    throw Error('Не подтверждены ID записи, сессии и отменённой конвертации.');
+  const reconciled=mtsCommissionRetryReconcile_(book,c,history);
+  if(reconciled)return reconciled;
+  if(!/^cancell?ed$/i.test(c.get('Статус конвертации')))throw Error('Старая конвертация больше не canceled.');
+  if(c.get('MP4 ссылка')||c.get('Облако Mail: путь')||c.get('Облако Mail: операция')||
+     c.get('Облако Mail: ссылка')||c.get('Облако Mail: статус')==='Загружено')
+    throw Error('Есть MP4 или следы архивирования; повтор запрещён.');
+  mtsRecRetryLocalUnique_(c,rid,old);
+  for(const name of ['МТС Записи','МТС Архив записей']){
+    const sh=book.getSheetByName(name);
+    if(sh&&mtsRecExistingIds_(sh).has(rid))throw Error('Та же запись есть в '+name+'; повтор запрещён.');
+  }
+  if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса; повтор запрещён.');
+  const exact=mtsCommissionHistory_(history,rid,sid),binding=mtsCommissionBinding_(book,rid);
+  if(binding&&binding!==sid+':'+old)throw Error('Привязка старой конвертации отличается.');
+  if(history.some(x=>String(x.id)===old&&(String(x.recordFile?.id)!==rid||String(x.recordFile?.eventSession?.id)!==sid)))
+    throw Error('Старый ID принадлежит другой записи.');
+  const prior=mtsRoomsApi_('get','records/conversions/'+old);
+  if(!/^cancell?ed$/i.test(String(prior?.state||''))||
+     prior.id!=null&&String(prior.id)!==old||
+     prior.recordFileId!=null&&String(prior.recordFileId)!==rid||
+     prior.recordFile?.id!=null&&String(prior.recordFile.id)!==rid||
+     prior.recordFile?.eventSession?.id!=null&&String(prior.recordFile.eventSession.id)!==sid)
+    throw Error('МТС не подтвердил canceled для старого ID.');
+  if(binding!==sid+':'+old&&!exact.rows.some(x=>String(x.id)===old)&&
+     String(prior.recordFileId??prior.recordFile?.id??'')!==rid)
+    throw Error('Нет подтверждённой принадлежности старой конвертации; новый POST запрещён.');
+  mtsRecRetryVerifySource_(c,rid,sid);
+  const live=exact.rows.filter(x=>! /^(failed|error|canceled|cancelled)$/i.test(String(x.state||'')));
+  const s={sid,oldId:old};
+  if(live.length){
+    if(live.length!==1||!['waiting','processing','completed'].includes(String(live[0].state).toLowerCase()))
+      throw Error('Найдены неоднозначные действующие или готовые MP4; новый POST запрещён.');
+    return mtsCommissionRetryAccept_(book,c,s,String(live[0].id),live[0]);
+  }
+  const mp4=mtsRoomsItems_(mtsRoomsApi_('get','eventsessions/'+sid+'/converted-records'));
+  if(mp4.some(x=>!/^(failed|error|canceled|cancelled)$/i.test(String(x.state||''))&&
+      (!x.recordFile?.id||String(x.recordFile.id)===rid)))
+    throw Error('Есть готовый или неоднозначный MP4; новый POST запрещён.');
+  s.phase='sent';s.requestedAt=new Date().toISOString();mtsCommissionRetrySave_(book,rid,s);
+  c.set('Статус конвертации','Запрос отправлен — проверить');
+  c.set('Комментарий','Повтор canceled: старый ID '+old+'; отправляется новый запрос.');
+  SpreadsheetApp.flush();
+  let result;
+  try{result=mtsRoomsApi_('post','records/'+rid+'/conversions',{quality:'720',view:'chat'},{retry429:false});}
+  catch(e){
+    const rejected=mtsRecPostRejection_(e,rid);
+    if(rejected.kind==='existing'&&rejected.id!==old&&mtsCommissionId_(rejected.id))
+      return mtsCommissionRetryAccept_(book,c,s,String(rejected.id));
+    if(['busy','organization','rate'].includes(rejected.kind)){
+      s.phase='deferred';mtsCommissionRetrySave_(book,rid,s);
+      c.set('Статус конвертации','canceled');c.set('Комментарий',mtsRecRejectionNote_(rejected));
+      SpreadsheetApp.flush();return {kind:'deferred',reason:rejected.kind};
+    }
+    c.set('Комментарий','Исход повторного POST не подтверждён. '+mtsArchiveMetaError_(e));
+    SpreadsheetApp.flush();return {kind:'deferred',reason:'uncertain'};
+  }
+  const id=mtsCommissionId_(result?.id);
+  if(!id||id===old)return {kind:'deferred',reason:'uncertain'};
+  return mtsCommissionRetryAccept_(book,c,s,id);
+}
+
 function mtsCommissionCheck_(book,c,history){
   const rid=mtsCommissionId_(c.get('ID записи')),sid=mtsCommissionId_(c.get('ID сессии')),
     saved=mtsCommissionId_(c.get('ID конвертации'));
   if(!rid||!sid)throw Error('Сначала необходимо найти запись.');
+  const reconciled=mtsCommissionRetryReconcile_(book,c,history);
+  if(reconciled)return reconciled;
   const exact=mtsCommissionHistory_(history,rid,sid);
   const completed=exact.rows.filter(x=>String(x.state||'').toLowerCase()==='completed');
   if(!saved&&!exact.active.length&&completed.length>1)throw Error('Найдено несколько готовых MP4; нужна ручная сверка.');
@@ -463,7 +573,8 @@ function mtsCommissionMergeRows_(oldRows,newRows){
     const key=mtsBulkCanonicalLink_(item.link);
     if(!key||links.has(key)&&links.get(key)!==item.row)
       throw Error('Повтор исходной ссылки в очереди; требуется сверка.');
-    merged.set(item.row,item);links.set(key,item.row);
+    const previous=merged.get(item.row);
+    merged.set(item.row,previous?.retryCanceledId&&!item.retryCanceledId?{...item,retryCanceledId:previous.retryCanceledId}:item);links.set(key,item.row);
   }
   return [...merged.values()];
 }
@@ -487,9 +598,13 @@ function mtsCommissionPass_(book,sh,rows,action){
     try{
       if(mtsCommissionSource_(c)!==item.link)throw Error('Исходная ссылка изменилась.');
       const status=c.get('Статус конвертации').toLowerCase(),saved=c.get('ID конвертации');
-      if(action==='convert'&&mtsCommissionTerminal_(status)){stats.terminal++;continue;}
+      const approvedRetry=action==='convert'&&/^cancell?ed$/.test(status)&&saved&&item.retryCanceledId===saved;
+      if(action==='convert'&&mtsCommissionTerminal_(status)&&!approvedRetry){stats.terminal++;continue;}
       let result;
-      if(action==='check'&&c.get('ID записи')&&c.get('ID сессии')||
+      if(approvedRetry){
+        if(block){retry.push(item);continue;}
+        result=mtsCommissionRetryCanceled_(book,c,saved,history);
+      }else if(action==='check'&&c.get('ID записи')&&c.get('ID сессии')||
         action==='convert'&&saved){
         result=mtsCommissionCheck_(book,c,history);stats.checked++;
       }else{
@@ -519,24 +634,35 @@ function mtsCommissionPass_(book,sh,rows,action){
       const note=mtsArchiveMetaError_(e);
       c.set('Комментарий',mtsArchiveText_(note));
       errors.push('Строка '+item.row+': '+note);
-      // A transport failure after a known ID must not re-submit; a later
-      // explicit check can recover it. Unknown POST outcome stays blocked.
+      // Keep known active jobs on transient failures; never re-submit an
+      // uncertain POST merely because a status GET was unavailable.
+      const code=Number(e?.httpCode)||0;
+      if(action==='convert'&&c.get('ID конвертации')&&
+         (code===429||code>=500||/timeout|timed out|transport|network|временная/i.test(note)))retry.push(item);
+      if(code===429)block=true;
     }
   }
   return {stats,errors,retry};
 }
-function mtsCommissionMenu_(action,scope){
+function mtsCommissionMenu_(action,scope,retryOnly){
   if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
   const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
   const plan=mtsCommissionPlan_(sh,scope);
+  if(action==='convert'){
+    plan.rows=plan.rows.map(item=>{
+      const c=mtsRecContext_(sh,item.row),id=c.get('ID конвертации');
+      return /^cancell?ed$/i.test(c.get('Статус конвертации'))&&mtsCommissionId_(id)?{...item,retryCanceledId:id}:item;
+    });
+    if(retryOnly)plan.rows=plan.rows.filter(item=>item.retryCanceledId);
+  }
   if(!plan.rows.length){ui.alert('Нет подходящих строк. '+plan.errors.join('\n'));return {found:0};}
   if(action==='convert'&&ui.alert('Конвертация комиссионных записей',
     'Найти данные по '+plan.rows.length+' ссылкам и запустить недостающие MP4 (720p, чат)?\n'+
-    'Все подходящие записи будут отправляться без локального лимита активных конвертаций. Отказы МТС не обходятся; ожидающие лимита проверяются раз в 5 минут. Облако Mail не используется.',
+    'Отменённые выбранные записи: '+plan.rows.filter(x=>x.retryCanceledId).length+'. Повтор только после подтверждения старого ID и отсутствия другого MP4. Отказы МТС не обходятся; ожидающие лимита проверяются раз в 5 минут. Облако Mail не используется.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   let result;
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(1000))throw Error('Выполняется другая операция; повторите команду.');
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Комиссионные записи: '+action+' / меню'):LockService.getScriptLock();
+  if(!lock.tryLock(10000))throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Выполняется другая операция; запрос не выполнен.');
   try{
     if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const s=mtsCommissionState_();
@@ -565,7 +691,7 @@ function mtsCommissionMenu_(action,scope){
   return result.stats;
 }
 function mtsCommissionTick(){
-  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))return;
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Комиссионная очередь / триггер'):LockService.getScriptLock();if(!lock.tryLock(1000))return;
   try{
     if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
     const s=mtsCommissionState_();if(!s)return;
