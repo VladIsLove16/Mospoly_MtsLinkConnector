@@ -258,6 +258,83 @@ function mtsAutoConvert_(ctx){
     }
   }return {started,existing,recovery};
 }
+/** Existing scheduled check also reconciles known secondary jobs outside
+ * their local worker, or missing from a fresh organization snapshot.
+ * GET only: no conversion or storage submission, no queue reset. */
+function mtsSecondaryReconcileCandidates_(book){
+  if(!book||typeof book.getSheetByName!=='function')return [];
+  const snapshot=typeof mtsMonitorQueueSnapshot_==='function'?mtsMonitorQueueSnapshot_(book):null;
+  const out=[];
+  for(const name of ['МТС Архив записей','Комиссионные записи']){
+    const sh=book.getSheetByName(name);
+    if(!sh||sh.getLastRow()<2)continue;
+    const cols=mtsRecColumns_(sh),at=h=>(cols[mtsRoomsNormalize_(h)]||0)-1;
+    if(['ID записи','ID сессии','ID конвертации','Статус конвертации'].some(h=>at(h)<0))continue;
+    const data=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues();
+    let state=null;
+    try{state=name==='Комиссионные записи'?mtsCommissionState_():mtsArchiveQueueState_();}catch(_){}
+    for(let i=0;i<data.length;i++){
+      const v=h=>String(data[i][at(h)]||'').trim();
+      const id=v('ID конвертации'),rid=v('ID записи'),sid=v('ID сессии'),status=v('Статус конвертации').toLowerCase();
+      if(![rid,sid,id].every(x=>/^\d+$/.test(x))||
+         !['waiting','processing','конвертация уже выполняется'].includes(status))continue;
+      const row=i+2;
+      const managed=state&&state.bookId===book.getId()&&
+        (name==='Комиссионные записи'?state.rows?.some(r=>r.row===row):
+          state.status==='running'&&mtsArchiveQueueInScope_(state,{row}));
+      const mismatch=snapshot&&(!snapshot.has(id)||snapshot.get(id).rid!==rid||snapshot.get(id).sid!==sid);
+      if(!managed||mismatch)out.push({name,sh,row,rid,sid,id,mismatch:!!mismatch});
+    }
+  }
+  return out;
+}
+function mtsSecondaryReconcilePending_(book){return mtsSecondaryReconcileCandidates_(book).length>0;}
+function mtsSecondaryReconcileOne_(book,entry,history){
+  const {name,sh,row,rid,sid,id}=entry,c=mtsRecContext_(sh,row);
+  if(c.get('ID записи')!==rid||c.get('ID сессии')!==sid||c.get('ID конвертации')!==id)
+    throw Error('Строка изменилась после чтения.');
+  mtsRecRetryLocalUnique_(c,rid,id);
+  if(history.some(x=>String(x.id)===id&&
+      (String(x.recordFile?.id)!==rid||String(x.recordFile?.eventSession?.id)!==sid)))
+    throw Error('История МТС относит ID к другой записи.');
+  if(name==='Комиссионные записи')return mtsCommissionCheck_(book,c,history).status;
+  const sel={book,sh,bookId:book.getId(),row,c,rid,sid};
+  const exact=mtsArchiveExpExact_(history,sel),match=exact.find(x=>String(x.id)===id);
+  if(!match&&mtsArchiveQueueBinding_(sel)!==sid+':'+id)
+    throw Error('Нет подтверждения принадлежности сохранённого ID; статус не изменён.');
+  if(exact.some(x=>mtsArchiveExpActive_(x)&&String(x.id)!==id))
+    throw Error('В МТС есть другой активный ID этой записи; требуется сверка.');
+  if(match&&typeof mtsRecTimingFromRemote_==='function')mtsRecTimingFromRemote_(c,match);
+  return mtsRecRefresh_(c,match?new Map([[id,match]]):undefined);
+}
+function mtsSecondaryReconcile_(ctx){
+  const report={checked:0,done:0,errors:0};
+  if(typeof SpreadsheetApp==='undefined'||typeof SpreadsheetApp.getActiveSpreadsheet!=='function')return report;
+  const book=SpreadsheetApp.getActiveSpreadsheet(),rows=mtsSecondaryReconcileCandidates_(book);
+  if(!rows.length||Date.now()>ctx.deadline-15000)return report;
+  const props=mtsAutoProps_(),key='MTS_SECONDARY_CHECK_CURSOR';
+  const start=Math.max(0,Number(props.getProperty(key)||0)||0)%rows.length;
+  let history=null;
+  for(let i=0;i<Math.min(4,rows.length)&&Date.now()<ctx.deadline-15000;i++){
+    const entry=rows[(start+i)%rows.length];
+    props.setProperty(key,String((start+i+1)%rows.length));
+    try{
+      const binding=entry.name==='Комиссионные записи'?mtsCommissionBinding_(book,entry.rid):
+        mtsArchiveQueueBinding_({bookId:book.getId(),rid:entry.rid});
+      if(binding!==entry.sid+':'+entry.id&&history===null)history=mtsArchiveExpRemote_(true);
+      const status=mtsSecondaryReconcileOne_(book,entry,history||[]);
+      if(status==='completed')report.done++;
+      report.checked++;
+    }catch(e){
+      report.errors++;
+      const note=typeof mtsArchiveMetaError_==='function'?mtsArchiveMetaError_(e):String(e.message||e);
+      try{mtsRecContext_(entry.sh,entry.row).set('Комментарий','Сверка конвертации: '+note.slice(0,250));}catch(_){}
+      if([401,403,429].includes(Number(e?.httpCode))||Number(e?.httpCode)>=500)break;
+    }
+  }
+  return report;
+}
+
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
@@ -268,7 +345,9 @@ function mtsAutoCheckConversions_(ctx){
     if(Date.now()>ctx.deadline)break;
     try{if(mtsRecRefresh_(c,progress)==='completed')done++;checked++;}
     catch(e){c.set('Комментарий',String(e.message||e).slice(0,300));}
-  }return {checked,done};
+  }
+  const secondary=mtsSecondaryReconcile_(ctx);
+  return {checked:checked+secondary.checked,done:done+secondary.done,secondary};
 }
 function mtsAutoUpload_(ctx){
   const sh=mtsRecSheet_();mtsYdEnsureColumns_(sh);
