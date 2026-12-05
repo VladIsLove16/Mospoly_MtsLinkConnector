@@ -305,6 +305,9 @@ function mtsRecAccessMonitorRows_(book){
         'Записи → Права онлайн-записей → Открыть план и статус; проверить вручную',
       at:r[6]}];
   });
+  const stats=mtsRecAccessSummary_(rows);
+  if(stats.applied)items.push({type:'Проблема',ref:'План прав',title:'Проверка фактических прав',account:'',status:'Принято МТС — права не проверены',detail:'Успешных PUT: '+stats.applied+'. Ответ API не подтверждает viewAccess; требуется контроль из интерфейса МТС.',action:'Проверить доступ сотрудника организации, не участвовавшего во встрече.',at:''});
+  return items;
 }
 /** Session files plus an owner-scoped, complete dated inventory are used
  * as independent evidence. Missing/malformed results never mean no records. */
