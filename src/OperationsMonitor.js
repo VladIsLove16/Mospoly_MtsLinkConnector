@@ -90,6 +90,122 @@ function mtsMonitorClassifyYandex_(status){
     return 'В работе';
   return '';
 }
+/** Diagnostic metadata only. LockService remains the authority; the marker
+ * never grants, expires or releases somebody else's lock. A stale marker is
+ * labelled as last recorded, not asserted to be an active execution. */
+function mtsTrackedScriptLock_(operation){
+  const lock=LockService.getScriptLock(),key='MTS_TRACKED_SCRIPT_LOCK_V1';
+  let token='';
+  return {
+    tryLock(ms){
+      if(!lock.tryLock(ms))return false;
+      try{
+        token=Utilities.getUuid();
+        mtsMonitorProps_().setProperty(key,JSON.stringify({token,operation,startedAt:Date.now()}));
+      }catch(_){}
+      return true;
+    },
+    releaseLock(){
+      try{
+        const p=mtsMonitorProps_(),raw=p.getProperty(key);
+        if(token&&raw&&JSON.parse(raw).token===token)p.deleteProperty(key);
+      }catch(_){}
+      finally{lock.releaseLock();}
+    }
+  };
+}
+function mtsTrackedLockMessage_(){
+  let s=null;
+  try{s=JSON.parse(mtsMonitorProps_().getProperty('MTS_TRACKED_SCRIPT_LOCK_V1')||'null');}catch(_){}
+  const age=s?Date.now()-Number(s.startedAt):NaN;
+  if(s&&s.operation&&Number.isFinite(age)&&age>=0&&age<6*60000)
+    return 'Общая блокировка Apps Script занята. Последняя зарегистрированная операция: '+s.operation+
+      '; начало '+Utilities.formatDate(new Date(s.startedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss')+
+      '; прошло '+Math.floor(age/1000)+' с. Запрос не выполнен; повторите после освобождения.';
+  return 'Общая блокировка Apps Script занята. Владелец не зарегистрирован; см. Apps Script → Выполнения. Запрос не выполнен.';
+}
+/** Read only a fresh, successful organization snapshot. Absence is evidence
+ * for reconciliation, NOT evidence of cancellation or completion. */
+function mtsMonitorQueueSnapshot_(book){
+  try{
+    if(typeof mtsOrgQueueState_!=='function')return null;
+    const s=mtsOrgQueueState_(),sh=book.getSheetByName('МТС Очередь конвертаций');
+    const age=s?Date.now()-Date.parse(s.updatedAt):NaN;
+    if(!s||s.bookId!==book.getId()||!sh||String(sh.getSheetId())!==s.sheetId||
+       !Number.isFinite(age)||age<0||age>12*60000||sh.getLastRow()<6||
+       sh.getRange(4,2).getDisplayValue()!=='Актуально на время снимка')return null;
+    const h=sh.getRange(6,1,1,19).getDisplayValues()[0],at=k=>h.indexOf(k);
+    const id=at('ID конвертации'),rid=at('ID записи'),sid=at('ID сессии');
+    if([id,rid,sid].some(i=>i<0))return null;
+    const data=sh.getLastRow()>6?sh.getRange(7,1,sh.getLastRow()-6,19).getDisplayValues():[];
+    const ids=new Map();
+    for(const row of data)if(row[id])ids.set(String(row[id]),{rid:String(row[rid]),sid:String(row[sid])});
+    return ids;
+  }catch(_){return null;}
+}
+function mtsMonitorQueueMismatch_(snapshot,status,id,rid,sid){
+  if(!snapshot||!['waiting','processing','конвертация уже выполняется'].includes(String(status||'').toLowerCase()))return '';
+  if(!/^\d+$/.test(String(id||'')))return 'Нет подтверждённого ID конвертации.';
+  const item=snapshot.get(String(id));
+  if(!item)return 'ID '+id+' отсутствует в свежем снимке очереди МТС. Нужен адресный GET; новый POST не разрешён.';
+  if(item.rid!==String(rid)||item.sid!==String(sid))return 'ID '+id+' в очереди МТС относится к другой записи или сессии.';
+  return '';
+}
+/** Secondary registries already have their own conversion workers; don't
+ * pretend that the main-register recovery worker can operate on them. */
+function mtsMonitorSecondary_(book,push,snapshot){
+  for(const name of ['МТС Архив записей','Комиссионные записи']){
+    const sh=book.getSheetByName(name);
+    if(!sh||sh.getLastRow()<2)continue;
+    const cols=mtsRecColumns_(sh),at=h=>(cols[mtsRoomsNormalize_(h)]||0)-1;
+    if(at('Статус конвертации')<0||at('ID записи')<0){
+      push('Проблема','Конвертация',name,'—',name,'Нет столбцов статусов','Реестр не прочитан полностью.','Диагностика');
+      continue;
+    }
+    const archive=name==='МТС Архив записей',storage=archive?'Яндекс':'Облако Mail';
+    const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues();
+    let pending=0;
+    for(let i=0;i<rows.length;i++){
+      const v=h=>String(rows[i][at(h)]||'').trim();
+      const id=v('ID записи'),sid=v('ID сессии'),cv=v('ID конвертации');
+      if(!id&&!v('МТС: исходная ссылка')&&!v('МТС: просмотр записи'))continue;
+      const title=v('Дисциплина')||v('Название записи')||'Запись '+(id||i+2);
+      const ref='строка '+(i+2)+(id?' / ID '+id:''),account=v('Аккаунт'),status=v('Статус конвертации');
+      const mismatch=mtsMonitorQueueMismatch_(snapshot,status,cv,id,sid);
+      let type=mtsMonitorClassifyConversion_(status);
+      if(/^архив: требуется проверка/i.test(status)||v('Статус поиска записи')==='Требует проверки')type='Проблема';
+      if(archive&&/^не проверена$/i.test(status))pending++;
+      const check='Записи → Конвертация → Проверить конвертации — выделенные';
+      if(type||mismatch)push(mismatch?'Проблема':type,'Конвертация',name,ref,title,
+        mismatch?'Статус расходится с очередью':status||'Требуется проверка',
+        [mismatch,v('МТС: диагностика'),v('Комментарий')].filter(Boolean).join(' — ')||'Состояние реестра',
+        !archive&&/^cancell?ed$/i.test(status)?'Записи → Конвертация → Конвертировать — выделенные':check,account);
+      const y=v(storage+': статус'),yType=mtsMonitorClassifyYandex_(y);
+      if(yType)push(yType,'Архивирование',name,ref,title,y,v(storage+': ошибка')||'Состояние '+storage,
+        archive?'Записи → Загрузка и хранение → Проверить загрузку — выделенные':'Проверить состояние Облако Mail',account);
+      if(archive&&status.toLowerCase()==='completed'&&!y&&v('MP4 ссылка')&&!v('Яндекс: ссылка'))
+        push('В работе','Архивирование',name,ref,title,'MP4 готов — ожидает загрузки','','Записи → Загрузка и хранение → Загрузить — выделенные',account);
+    }
+    if(archive&&typeof mtsArchiveQueueState_==='function'){
+      try{
+        const s=mtsArchiveQueueState_();
+        if(s&&s.bookId===book.getId()&&['running','error'].includes(s.status))
+          push(s.status==='error'?'Проблема':'В работе','Конвертация',name,'—','Архивная очередь',
+            s.status==='running'?'Очередь работает':'Очередь остановилась с ошибкой',
+            [s.reason,s.lastError,'Непроверенных строк: '+pending].filter(Boolean).join(' — '),
+            'Записи → Конвертация → Статус очереди архива / теста');
+      }catch(e){push('Проблема','Конвертация',name,'—','Архивная очередь','Не удалось прочитать состояние',e.message||e,'Диагностика');}
+    }
+    if(!archive&&typeof mtsCommissionState_==='function'){
+      try{
+        const s=mtsCommissionState_();
+        if(s&&s.bookId===book.getId()&&s.rows?.length)
+          push('В работе','Конвертация',name,'—','Комиссионная очередь','Очередь работает','В очереди строк: '+s.rows.length,'Записи → Конвертация → Проверить конвертации — выделенные');
+      }catch(e){push('Проблема','Конвертация',name,'—','Комиссионная очередь','Не удалось прочитать состояние',e.message||e,'Диагностика');}
+    }
+  }
+}
+
 function mtsMonitorCollect_(book){
   const checked=mtsMonitorTime_(),rows=[],
     push=(type,stage,source,ref,title,status,details,action,account)=>{
@@ -97,6 +213,7 @@ function mtsMonitorCollect_(book){
         mtsMonitorSafe_(details,320),action,checked,
         mtsMonitorSafe_(account,150)]);
     };
+  const queueSnapshot=mtsMonitorQueueSnapshot_(book);
   const recordings=book.getSheetByName(MTS_REC.sheetName);
   if(recordings&&recordings.getLastRow()>1){
     const map=mtsRecColumns_(recordings),idx=name=>
@@ -120,7 +237,10 @@ function mtsMonitorCollect_(book){
       let state=mtsMonitorClassifyConversion_(status);
       const recovery=typeof mtsRecoveryMonitor_==='function'?mtsRecoveryMonitor_(book,id,status,v('diag'),item[idx('Комментарий')],item[idx('ID конвертации')],item[idx('ID сессии')]):null;
       if(recovery)state=recovery.type;
-      if(state){
+      const mismatch=mtsMonitorQueueMismatch_(queueSnapshot,status,item[idx('ID конвертации')],id,item[idx('ID сессии')]);
+      if(mismatch){
+        push('Проблема','Конвертация','МТС Записи',ref,title,'Статус расходится с очередью',mismatch,'Исправить — выделенные проблемы',v('account'));
+      }else if(state){
         const action=state==='Проблема'?
           /cancell?ed/i.test(status)?'Конвертация → Повторить все canceled (вручную)':
           'Конвертация → Диагностировать ошибки':
@@ -144,11 +264,12 @@ function mtsMonitorCollect_(book){
       }
     }
   }
+  mtsMonitorSecondary_(book,push,queueSnapshot);
   // The access plan is the source of truth; do not write directly to this view.
   if(typeof mtsRecAccessMonitorRows_==='function'){
     try{
       for(const item of mtsRecAccessMonitorRows_(book)){
-        push('Проблема','Права записей','МТС Доступ к записям',
+        push(item.type||'Проблема','Права записей','МТС Доступ к записям',
           item.ref,item.title,item.status,item.detail,item.action,item.account);
         if(item.at)rows[rows.length-1][8]=item.at;
       }
@@ -343,7 +464,7 @@ function mtsMonitorOpenFromMenu(){
     const sheet=book.getSheetByName(MTS_MONITOR.sheet);
     if(sheet)SpreadsheetApp.setActiveSheet(sheet);
     if(result.skipped)SpreadsheetApp.getUi().alert(
-      'Мониторинг временно занят другим процессом. Повторите открытие.');
+      mtsTrackedLockMessage_());
     return result;
   }catch(e){mtsRoomsError_(e);}
 }

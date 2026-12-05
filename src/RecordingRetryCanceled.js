@@ -258,6 +258,8 @@ function mtsRecRetryCheckCanceled_(c,opts){
 
 function mtsRecRetryCanceledSelected(){
   try{
+    if(typeof mtsCommissionMenu_==='function'&&typeof SpreadsheetApp.getActiveSheet==='function'&&SpreadsheetApp.getActiveSheet().getName()==='Комиссионные записи')
+      return mtsCommissionMenu_('convert','selected',true);
     const ui=SpreadsheetApp.getUi(),first=mtsRecSelected_();
     const recordId=first.get('ID записи'),oldId=first.get('ID конвертации');
     if(!['canceled','cancelled'].includes(

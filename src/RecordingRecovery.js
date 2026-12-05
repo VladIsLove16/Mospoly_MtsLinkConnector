@@ -46,7 +46,7 @@ function mtsRecoveryMonitor_(book,id,status,diag,note,cv,sid){
   if(mtsRecoveryIntentional_(note))
     return {type:'Проблема',status:'Отменено оператором',detail:diag||String(note||''),action:'Исправить — выделенные проблемы (по желанию)'};
   if(s&&s.sid===sid&&(s.phase==='manual'||s.phase==='accepted'&&String(s.newId)===String(cv)))
-    return {type:'Проблема',status:s.uncertain?'Неизвестен результат запроса — нужна сверка':'Повтор не устранил ошибку — ручная проверка',detail:'Первая ошибка: '+s.first+'; '+(s.detail||status)+'; текущее состояние: '+status,action:'Исправить — выделенные проблемы'};
+    return {type:'Проблема',status:s.uncertain?'Неизвестен результат запроса — нужна сверка':(s.requestedAt||s.newId?'Повтор не устранил ошибку — ручная проверка':'Повтор не запускался — проверка заблокировала'),detail:'Первая ошибка: '+s.first+'; '+(s.detail||status)+'; текущее состояние: '+status,action:'Исправить — выделенные проблемы'};
   return {type:'В работе',status:s?.phase==='sent'?'Повтор: сверка результата':'Ошибка — ожидает автоматического восстановления',detail:(s?.first||status)+'; '+(s?.detail||diag||String(note||'')),action:'Автоматическая сверка / Исправить — выделенные проблемы'};
 }
 function mtsRecoveryGuardLocal_(book,c,id,sid,old){
@@ -179,8 +179,8 @@ function mtsRecoveryOne_(book,c,ctx,manual,history){
   }catch(e){
     // For API limits encountered during GET, do not consume a conversion attempt.
     const code=Number(e?.httpCode);
-    if(s.phase==='observed'&&code===429){
-      s.nextAt=Date.now()+MTS_REC_RECOVERY.delay;mtsRecoveryNote_(s,'Сверка ограничена HTTP 429');mtsRecoverySave_(book,id,s);
+    if(s.phase==='observed'&&(code===429||code>=500)){
+      s.nextAt=Date.now()+MTS_REC_RECOVERY.delay;mtsRecoveryNote_(s,'Временная ошибка сверки HTTP '+code);mtsRecoverySave_(book,id,s);
       return {deferred:true,reason:'rate'};
     }
     if(s.phase!=='accepted'&&s.phase!=='sent')s.phase='manual';

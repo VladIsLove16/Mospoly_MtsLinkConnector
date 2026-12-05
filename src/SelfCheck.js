@@ -138,6 +138,42 @@ function mtsSelfCheck(){
     const control=()=>summary||(summary=mtsMonitorCollect_(book));
     const main=()=>rows||(rows=mtsSelfCheckRows_(book.getSheetByName('МТС Записи')));
     const checks=[
+      ['Сверка очереди всех реестров','Свежая очередь МТС и локальные ID',()=>{
+        const snapshot=new Map();
+        // Use the canonical queue renderer for stable identity fields.
+        const model=mtsOrgQueueModel_(mtsArchiveExpRemote_()),grid=mtsOrgQueueGrid_(model,new Date().toISOString(),model.processing,'проверка');
+        const id=MTS_ORG_QUEUE.headers.indexOf('ID конвертации'),rid=MTS_ORG_QUEUE.headers.indexOf('ID записи'),sid=MTS_ORG_QUEUE.headers.indexOf('ID сессии');
+        mtsSelfCheckAssert_([id,rid,sid].every(x=>x>=0),'Нет ID в заголовках очереди.');
+        snapshot.clear();for(const r of grid.slice(6))if(r[id])snapshot.set(String(r[id]),{rid:String(r[rid]),sid:String(r[sid])});
+        const problems=[];let n=0,checked=0;
+        for(const name of ['МТС Записи','МТС Архив записей','Комиссионные записи']){
+          const sh=book.getSheetByName(name);if(!sh)continue;
+          for(const c of mtsSelfCheckRows_(sh)){
+            const status=c.get('Статус конвертации'),cv=c.get('ID конвертации');
+            if(!/^(waiting|processing|конвертация уже выполняется)$/i.test(status))continue;n++;
+            const issue=mtsMonitorQueueMismatch_(snapshot,status,cv,c.get('ID записи'),c.get('ID сессии'));
+            if(!issue)continue;
+            let evidence='';if(/^\d+$/.test(cv)&&checked<4){checked++;try{const remote=mtsRoomsApi_('get','records/conversions/'+cv);evidence='; адресный GET: '+String(remote?.state||'неизвестно');}catch(e){evidence='; GET: '+mtsMonitorSafe_(e.message||e,100);}}
+            problems.push(name+', строка '+c.row+': '+issue+evidence);
+          }
+        }
+        return mtsSelfCheckResult_(problems.length?'Ограничено':n?'Проверено':'Нет данных','Активных строк '+n+'; расхождений '+problems.length+'; адресных GET '+checked+'. '+problems.slice(0,4).join('; '),'Только GET, локальные статусы не изменены; сверка выполняется существующим планировщиком');
+      }],
+      ['Комиссионные canceled','Подтверждение прежних ID',()=>{
+        const sh=book.getSheetByName('Комиссионные записи');if(!sh)return mtsSelfCheckResult_('Нет данных','Лист отсутствует.');
+        const rows=mtsSelfCheckRows_(sh).filter(c=>/^cancell?ed$/i.test(c.get('Статус конвертации')));
+        let n=0;const details=[];
+        for(const c of rows.slice(0,3)){
+          const id=c.get('ID конвертации');if(!/^\d+$/.test(id)){details.push('строка '+c.row+': нет ID');continue;}
+          try{const x=mtsRoomsApi_('get','records/conversions/'+id);if(/^cancell?ed$/i.test(String(x.state||'')))n++;details.push('строка '+c.row+': '+id+' / '+String(x.state||'неизвестно'));}catch(e){details.push('строка '+c.row+': '+mtsMonitorSafe_(e.message||e,100));}
+        }
+        return mtsSelfCheckResult_(rows.length?'Ограничено':'Нет данных','Отменённых '+rows.length+'; подтверждено GET '+n+'. '+details.join('; '),'Новый POST не отправлялся; повтор проверяется отдельно по выбранной записи.');
+      }],
+      ['Права онлайн-записей','Состояние существующего плана',()=>{
+        if(!mtsRecAccessPlanState_())return mtsSelfCheckResult_('Нет данных','План не создан.');
+        const plan=mtsRecAccessEnsure_(book),s=mtsRecAccessSummary_(plan.rows);
+        return mtsSelfCheckResult_('Ограничено','Встреч '+s.sessions+'; PUT приняты '+s.applied+'; неизвестный результат '+s.sent+'; ошибок '+s.blocked+'; без записей '+s.empty+'; отменено '+s.canceled+'; исключено '+s.excluded+'; ожидают '+s.pending+'.','API не возвращает подтверждение viewAccess. Проверить запись из аккаунта сотрудника организации, не участвовавшего во встрече.');
+      }],
       ['Автовосстановление canceled','Реальные строки МТС Записи',()=>mtsSelfCheckRecovery_(book,main(),remote(),'cancel')],
       ['Ошибка запуска / неопределённый POST','Реальные строки МТС Записи',()=>mtsSelfCheckRecovery_(book,main(),remote(),'launch')],
       ['Повторная ошибка и ручная проверка','Состояния восстановления в ScriptProperties',()=>{

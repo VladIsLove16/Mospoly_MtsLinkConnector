@@ -172,6 +172,7 @@ function mtsRecordingScheduleWindow_(date){
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
 function mtsRecordingSchedulePending_(allowed){
   allowed=allowed||mtsRecordingScheduleModes_();
+  if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
   if(!sh||sh.getLastRow()<2)return false;
   const map=mtsRecColumns_(sh),key=k=>map[mtsRoomsNormalize_(k)]||0;
@@ -252,9 +253,9 @@ function mtsRecordingScheduleRun_(mode){
     return {skipped:true,reason:'Нет нового окна поиска'};
   if(mode==='poll'&&!discoverDue&&!mtsRecordingSchedulePending_(allowed))
     return {skipped:true,reason:'Нет активных задач и нового окна поиска'};
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Записи: '+(mode==='poll'?'проверка 10 мин':'поиск по расписанию')):LockService.getScriptLock();
   if(!lock.tryLock(1000)){
-    log('пропущено','Другая обработка записей выполняется');
+    log('пропущено',typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая обработка записей выполняется');
     return {skipped:true,reason:'Другая обработка записей выполняется'};
   }
   const previous=typeof mtsAuditRun_==='function'?mtsAuditRun_(runId):'';

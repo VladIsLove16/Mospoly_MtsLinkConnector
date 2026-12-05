@@ -37,6 +37,8 @@ function mtsRecRetryAllLog_(status,note,recordId){
   catch(e){Logger.log('Журнал разрешения повтора недоступен.');}
 }
 function mtsRecRetryCanceledAll(){
+  if(typeof mtsCommissionMenu_==='function'&&typeof SpreadsheetApp.getActiveSheet==='function'&&SpreadsheetApp.getActiveSheet().getName()==='Комиссионные записи')
+    return mtsCommissionMenu_('convert','all',true);
   try{
     const ui=SpreadsheetApp.getUi(),sh=mtsRecSheet_();
     if(sh.getLastRow()<2){ui.alert('На листе «МТС Записи» нет записей.');return;}

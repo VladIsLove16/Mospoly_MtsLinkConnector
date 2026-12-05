@@ -44,8 +44,8 @@ function mtsBulkConfirm_(caption, text) {
     SpreadsheetApp.getUi().ButtonSet.YES_NO) === SpreadsheetApp.getUi().Button.YES;
 }
 function mtsBulkLock_(fn) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) throw new Error('Другая массовая операция выполняется.');
+  const lock = typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Массовая операция / меню'):LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая массовая операция выполняется.');
   try { return fn(); } finally { lock.releaseLock(); }
 }
 function mtsBulkReport_(label, stats, errors, skipped) {
