@@ -257,10 +257,11 @@ function mtsArchiveQueueTick(e){
         const code=Number(e?.httpCode)||0;
         s.lastError='Строка '+row.row+': '+mtsArchiveMetaError_(e);
         s.reason='Не удалось проверить одну конвертацию; сохранены ID и статус.';
-        if(code===401||code===403||code===429||code>=500){mtsArchiveQueueSave_(s);return s;}
+        if(code===401||code===403)throw e;
+        if(code===429||code>=500){mtsArchiveQueueSave_(s);return s;}
         // Identity failures stay visible and occupy a conservative capacity
         // slot; continue polling the other verified records.
-        try{mtsRecContext_(sh,row.row).set('Комментарий',s.lastError);}catch(_){}
+        try{const current=mtsRecContext_(sh,row.row);if(current.get('ID записи')===row.rid&&current.get('ID сессии')===row.sid&&current.get('ID конвертации')===row.id)current.set('Комментарий',s.lastError);}catch(_){}
       }
       s.pollNext=row.row>=s.last?2:row.row+1;
       mtsArchiveQueueSave_(s);
