@@ -172,6 +172,7 @@ function mtsRecordingScheduleWindow_(date){
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
 function mtsRecordingSchedulePending_(allowed){
   allowed=allowed||mtsRecordingScheduleModes_();
+  if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
   if(!sh||sh.getLastRow()<2)return false;
   const map=mtsRecColumns_(sh),key=k=>map[mtsRoomsNormalize_(k)]||0;
