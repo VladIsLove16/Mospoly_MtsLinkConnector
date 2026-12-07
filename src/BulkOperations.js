@@ -324,7 +324,7 @@ function mtsBulkCreateRead_(){
   if(!raw)return null;
   const job=JSON.parse(raw);
   if(!job||!job.id||!job.bookId||!Number.isInteger(job.sheetId)||
-    !['selected','all'].includes(job.scope)||!['pending','error','complete'].includes(job.status)||
+    !['selected','all','fromRow'].includes(job.scope)||!['pending','error','complete'].includes(job.status)||
     typeof job.rows!=='string'||!Number.isInteger(job.cursor)||job.cursor<0||
     !job.stats||!job.fingerprint)throw Error('Повреждено состояние создания встреч. Автоматический сброс запрещён.');
   return job;
@@ -381,7 +381,7 @@ function mtsBulkCreateInputs_(sh,map,rows){
       const row=rows[k],v=values[row-a];
       if(!v)throw Error('Не удалось прочитать строку '+row+'.');
       const d=mtsRoomsRow_(sh,row,map,v);
-      result.set(row,{d,identity:[row,d.title,d.description,d.teacherEmails,d.managerEmails,partner<0?'':String(v[partner]||'').trim()]});
+      result.set(row,{d,partner,identity:[row,d.title,d.description,d.teacherEmails,d.managerEmails,partner<0?'':String(v[partner]||'').trim()]});
     }
     i=j;
   }
@@ -425,10 +425,10 @@ function mtsBulkCreateRun_(job,sh,map,deadline){
       const row=rows[job.cursor];
       // Re-read live values and identity before each remote write, not just
       // the initial selection snapshot. Existing links always skip safely.
-      const d=mtsRoomsRow_(sh,row,map);
-      const before=inputs.get(row).d;
-      if(JSON.stringify([d.title,d.description,d.teacherEmails,d.managerEmails])!==
-         JSON.stringify([before.title,before.description,before.teacherEmails,before.managerEmails]))
+      const raw=sh.getRange(row,1,1,sh.getLastColumn()).getDisplayValues()[0];
+      const d=mtsRoomsRow_(sh,row,map,raw),before=inputs.get(row);
+      const identity=[row,d.title,d.description,d.teacherEmails,d.managerEmails,before.partner<0?'':String(raw[before.partner]||'').trim()];
+      if(JSON.stringify(identity)!==JSON.stringify(before.identity)||!d.link&&d.account!==before.d.account)
         throw Error('Строка '+row+' изменена во время создания. Подтвердите новое задание.');
       let kind,reason;
       if(d.link||!d.title&&!d.description&&!d.teacherEmails.length&&!d.managerEmails.length){
@@ -490,7 +490,8 @@ function mtsBulkCreateSelected(){return mtsBulkCreate_('selected');}
 function mtsBulkCreateAll(){return mtsBulkCreate_('all');}
 function mtsBulkCreate_(scope){
   try{
-    const {sh,map,rows}=mtsBulkSource_(scope),book=SpreadsheetApp.getActiveSpreadsheet();
+    const {sh,map,rows:sourceRows}=mtsBulkSource_(scope==='fromRow'?'all':scope),book=SpreadsheetApp.getActiveSpreadsheet();
+    const rows=scope==='fromRow'?sourceRows.filter(row=>row>=mtsRoomsSelectedRow_()):sourceRows;
     const previous=mtsBulkCreateRead_(),active=previous&&previous.status!=='complete';
     const inputs=mtsBulkCreateInputs_(sh,map,rows);
     const candidates=rows.filter(row=>{
@@ -514,7 +515,7 @@ function mtsBulkCreate_(scope){
     const message=resume?
       'Продолжить ранее подтверждённое задание: '+previous.sheetName+', осталось '+(mtsBulkCreateDecode_(previous.rows).length-previous.cursor)+' строк?':
       (active?'Заменить прежнее незавершённое задание новым подтверждённым выбором? Уже созданные встречи не удаляются.\n':'')+
-      'Обработать '+candidates.length+' строк без ссылки ('+(scope==='all'?'весь активный лист':'выделенные строки')+')?';
+      'Обработать '+candidates.length+' строк без ссылки ('+(scope==='all'?'весь активный лист':scope==='fromRow'?'от выбранной строки до конца листа':'выделенные строки')+')?';
     if(!mtsBulkConfirm_('Создание встреч',message+
       '\nБез ограничения количества за запуск. При достижении лимита времени продолжение запланируется автоматически.\nПричины пропусков и ошибки — в «МТС Журнал».'))return;
     const result=mtsBulkLock_(()=>{
