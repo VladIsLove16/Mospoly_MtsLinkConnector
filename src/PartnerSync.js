@@ -325,14 +325,17 @@ function mtsPartnerSource_(ref){
       data.mergedRanges=grid.mergedRanges||[];
       return mtsPartnerMappedSource_(ref,head.values,data,null,true);
     }
+    const records=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName);
     const h={'дисциплина':1,'преподаватель':2,'почта преподавателя':3,'ссылка':4};
-    const rows=mtsPartnerXlsmRows_(ref.tableId,ref.sheetName).map(x=>{
+    const columnMap=records.columnMap||{...h};
+    for(const key of Object.keys(h))if(!columnMap[key])delete h[key];
+    const rows=records.map(x=>{
       const values=[x.title,x.teacher,x.emails[0]||'',x.link];
       const r={sh:null,row:x.row,values,key:'',link:'',contactEmails:x.emails,linkMismatch:x.linkMismatch};
       r.key=mtsPartnerKey_(r,h);return r;
     });
-    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap:h,
-      mergedValuesExpanded:rows.mergedValuesExpanded||0};
+    return {sh:null,h,rows,readOnly:true,warnings:[],columnMap,
+      mergedValuesExpanded:records.mergedValuesExpanded||0};
   }
   const sh=SpreadsheetApp.openById(ref.tableId).getSheetByName(ref.sheetName);
   if(!sh)throw Error('Нет листа '+ref.sheetName);
