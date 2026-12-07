@@ -37,11 +37,14 @@ function mtsRoomsTestApi() {
     const employees = mtsRoomsListAll_('organization/members');
     const endless = mtsRoomsListAll_('eventsessions/endless');
     const indexed = mtsRoomsFindMembers_(employees);
+    const conflicts=typeof mtsAccountsRecordNameConflicts_==='function'?mtsAccountsRecordNameConflicts_(employees):[];
     SpreadsheetApp.getUi().alert(
       'Проверка МТС Линк',
       'API работает.\n' +
       'Сотрудников в доступном списке: ' + employees.length + '\n' +
-      'Найдено комнат с номерами от 1: ' + indexed.length + '\n' +
+      'Найдено аккаунтов с номерами комнат: ' + indexed.length + '\n' +
+      'Неоднозначных номеров: '+conflicts.length+' (не блокируют подтверждённые email).\n'+
+      (conflicts.length?conflicts.slice(0,5).map(x=>'Комната '+x.number+': '+x.detail).join('\n')+'\n':'')+
       'Постоянных встреч во всём доступном списке: ' + endless.length + '\n\n' +
       'Это ещё НЕ подтверждает разрешение создавать встречи с ownerId. ' +
       'Проверьте командой создания одной встречи.',
@@ -247,7 +250,18 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
 
   // Подтверждаем фактического владельца: в списке постоянных встреч API поле
   // createdByUser описывает владельца. Иногда новая встреча появляется не сразу.
-  mtsRoomsVerifyOwner_(s.sessionId, room.id);
+  const verifiedMeetings=mtsRoomsVerifyOwner_(s.sessionId, room.id);
+  // The actual session already exists even if a later ADMIN operation fails.
+  // Reuse the exact inventory that proved the owner; do not make a second
+  // list request or increment a potentially stale spreadsheet cell.
+  if(typeof mtsAccountsRefreshCreatedOwner_==='function'){
+    try{mtsAccountsRefreshCreatedOwner_(room,verifiedMeetings);}
+    catch(e){
+      Logger.log('Встреча создана, но счётчик «МТС Аккаунты» не обновлён: '+String(e.message||e));
+      if(typeof mtsMeetingCreateAudit_==='function')
+        mtsMeetingCreateAudit_(sh,d.row,'предупреждение','Встреча создана, но счётчик аккаунта не обновился: '+String(e.message||e),'Создание постоянной встречи');
+    }
+  }
 
   // Этап 3: добавить/обновить роль администратора и проверить результат.
   mtsRoomsEnsureAdmins_(s.sessionId, d.emails);
@@ -266,19 +280,6 @@ function mtsRoomsCreateRow_(sh, d, map, room, previousState) {
   linkCell.setValue(s.link);
   mtsRoomsSaveState_(linkCell, s);
   SpreadsheetApp.flush();
-  // The visible account register should reflect a confirmed new meeting,
-  // without changing its allowlist. Failure here must NOT recreate the event.
-  if(typeof mtsAccountsRefreshCreatedOwner_==='function'){
-    try{mtsAccountsRefreshCreatedOwner_(room);}
-    catch(e){
-      Logger.log('Встреча создана, но счётчик «МТС Аккаунты» не обновлён: '+
-        String(e.message||e));
-      if(typeof mtsMeetingCreateAudit_==='function')
-        mtsMeetingCreateAudit_(sh,d.row,'предупреждение',
-          'Встреча создана, но счётчик аккаунта не обновился: '+String(e.message||e),
-          'Создание постоянной встречи');
-    }
-  }
   // Link delivery is independent of the completed MTS API creation.
   // A partner-sheet error must never cause a second meeting to be created.
   if(typeof mtsPartnerPushLinkForRow_==='function'){
@@ -306,7 +307,7 @@ function mtsRoomsVerifyOwner_(sessionId, expectedOwnerId) {
         throw new Error('Встреча создана, но владелец ID=' + ownerId +
           ', ожидался ID=' + expectedOwnerId + '. Проверьте ownerId и права ключа.');
       }
-      return;
+      return meetings;
     }
     Utilities.sleep(1200);
   }
@@ -362,6 +363,7 @@ function mtsRoomsSnapshot_(options) {
   const allowNew=options.allowNew===true&&!!master&&master!=='МТС Тест';
   if(allowNew)mtsAccountsEnsureSheet_();
   const members = mtsRoomsListAll_('organization/members');
+  if(typeof mtsAccountsRecordNameConflicts_==='function')mtsAccountsRecordNameConflicts_(members);
   // Selection is determined exclusively by the visible account register.
   // A copied test workbook cannot create meetings with an unlisted owner.
   const rooms=mtsAccountsSelected_(members,allowNew);
@@ -373,14 +375,14 @@ function mtsRoomsSnapshot_(options) {
 /** Account is optional. When filled, it is a required owner, not just a note. */
 function mtsRoomsChooseOwner_(snapshot,d,state){
   const requested=mtsRoomsNormalize_(d.account);
-  const matches=requested?snapshot.rooms.filter(r=>
-    mtsRoomsNormalize_(r.email)===requested||
+  const exactEmail=requested?snapshot.rooms.filter(r=>mtsRoomsNormalize_(r.email)===requested):[];
+  const matches=requested?(exactEmail.length?exactEmail:snapshot.rooms.filter(r=>
     (Array.isArray(r.labels)&&r.labels.includes(requested))||
     (r.number!=null&&
-      (requested==='комната '+r.number||requested==='комната №'+r.number))):snapshot.rooms;
+      (requested==='комната '+r.number||requested==='комната №'+r.number)))):snapshot.rooms;
   if(requested&&matches.length!==1)
     throw Error('Строка '+d.row+': аккаунт «'+d.account+
-      '» не найден однозначно среди разрешённых. Укажите точный email, название из API или «Комната 1».');
+      '» не найден однозначно среди разрешённых. '+(matches.length?'Совпадения: '+matches.slice(0,8).map(r=>r.email+' (ID '+r.id+')').join('; ')+'. ':'')+'Укажите точный email.');
   let room=state&&state.ownerId
     ?matches.find(r=>String(r.id)===String(state.ownerId))
     :matches.find(r=>(snapshot.counts.get(String(r.id))||0)<MTS_ROOMS.standardLimit);
@@ -394,32 +396,25 @@ function mtsRoomsChooseOwner_(snapshot,d,state){
   return room;
 }
 
+/** Number is only a display label, never an identity. */
+function mtsRoomsNumbers_(member){
+  const first=String(member.name||'').trim(),last=String(member.secondName||'').trim();
+  const result=new Set();
+  for(const label of [member.nickname,member.name,member.secondName,first+' '+last,last+' '+first]){
+    const match=/^комната\s*№?\s*(\d+)$/i.exec(mtsRoomsNormalize_(label).replace(/\s+/g,' '));
+    if(match){const n=Number(match[1]);if(Number.isSafeInteger(n)&&n>=1)result.add(n);}
+  }
+  return [...result].sort((a,b)=>a-b);
+}
 function mtsRoomsFindMembers_(members) {
-  const byNumber = new Map();
-  for (const p of members) {
-    const name = String(p.name || '').trim();
-    const surname = String(p.secondName || '').trim();
-    const variants = [p.nickname, p.name, p.secondName,
-      name + ' ' + surname, surname + ' ' + name];
-    const roomNumbers = new Set();
-    for (const label of variants) {
-      const text = mtsRoomsNormalize_(label).replace(/\s+/g, ' ');
-      const match = /^комната\s*№?\s*(\d+)$/i.exec(text);
-      if (match) roomNumbers.add(Number(match[1]));
-    }
-    for (const number of roomNumbers) {
-      if (!Number.isSafeInteger(number) || number < 1) continue;
-      if (p.id == null || !p.email) {
-        throw new Error('У Комнаты ' + number + ' нет ID или email в ответе API.');
-      }
-      const entry = { number, id: p.id, email: String(p.email).trim().toLowerCase() };
-      if (byNumber.has(number) && String(byNumber.get(number).id) !== String(p.id)) {
-        throw new Error('Два разных сотрудника названы «Комната ' + number + '».');
-      }
-      byNumber.set(number, entry);
+  const byIdentity=new Map();
+  for(const p of members){
+    const id=String(p.id??'').trim(),email=String(p.email||'').trim().toLowerCase();
+    if(!id||!email)continue;
+    for(const number of mtsRoomsNumbers_(p)){
+      const key=number+':'+id;
+      if(!byIdentity.has(key))byIdentity.set(key,{number,id:p.id,email});
     }
   }
-  return [...byNumber.values()].sort((a, b) => a.number - b.number);
+  return [...byIdentity.values()].sort((a,b)=>a.number-b.number||a.email.localeCompare(b.email)||String(a.id).localeCompare(String(b.id)));
 }
-
-
