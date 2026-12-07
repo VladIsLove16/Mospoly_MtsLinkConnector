@@ -11,7 +11,8 @@ function mtsAutoPartnerDaily(){
   Logger.log('Partners: '+JSON.stringify(r));
   if(r.conflicts.length)throw Error('Партнёрская синхронизация остановлена: '+r.conflicts.slice(0,5).join('; '));
 }
-function mtsAutoCreateMeetingsBatch_(){
+function mtsAutoCreateMeetingsBatch_(options={}){
+  const deadline=Math.min(Date.now()+180000,Number.isFinite(options.deadline)?options.deadline-25000:Infinity);
   const audit=(sh,row,status,reason)=>{
     if(typeof mtsMeetingCreateAudit_==='function')
       mtsMeetingCreateAudit_(sh,row,status,reason,'Полный цикл / автоматическое создание');
@@ -21,6 +22,7 @@ function mtsAutoCreateMeetingsBatch_(){
     'ссылка','дата создания','аккаунт'];
   for(const col of required)if(!map[col].length)throw Error('Нужен столбец '+col+' в основной таблице.');
   const count=Math.max(0,sh.getLastRow()-1);
+  const maxScan=Math.min(count,Number.isSafeInteger(options.maxScan)?Math.max(0,options.maxScan):count);
   if(!count)return {created:0,scanned:0};
   const all=new Set(),duplicated=new Set();
   // mtsRoomsHeaderMap_ contains only MTS_ROOMS.columns, so the partner
@@ -32,14 +34,16 @@ function mtsAutoCreateMeetingsBatch_(){
       partnerCol=headings.findIndex(h=>mtsRoomsNormalize_(h)==='партнер')+1;
     }catch(_){partnerCol=0;}
   }
+  // Production reads one bounded spreadsheet snapshot for the duplicate scan.
+  const values=typeof sh.getLastColumn==='function'?sh.getRange(2,1,count,sh.getLastColumn()).getDisplayValues():null;
   const identity=row=>{
-    const d=mtsRoomsRow_(sh,row,map);
-    const partner=partnerCol?sh.getRange(row,partnerCol).getDisplayValue():'';
+    const v=values&&values[row-2],d=mtsRoomsRow_(sh,row,map,v);
+    const partner=partnerCol?(v?String(v[partnerCol-1]||''):sh.getRange(row,partnerCol).getDisplayValue()):'';
     return mtsRoomsNormalize_(partner)+'|'+
       mtsRoomsNormalize_(d.description)+'|'+mtsRoomsNormalize_(d.title);
   };
   for(let row=2;row<=sh.getLastRow();row++){
-    const d=mtsRoomsRow_(sh,row,map);
+    const d=mtsRoomsRow_(sh,row,map,values&&values[row-2]);
     if(!d.title||!d.description)continue;
     const k=identity(row);
     if(all.has(k))duplicated.add(k);else all.add(k);
@@ -50,10 +54,10 @@ function mtsAutoCreateMeetingsBatch_(){
     const props=PropertiesService.getScriptProperties();
     const key='MTS_AUTO_CREATE_CURSOR';
     const start=Math.max(2,Math.min(sh.getLastRow(),Number(props.getProperty(key)||2)));
-    const snapshot=mtsRoomsSnapshot_({allowNew:true});
+    let snapshot=null;
     let visited=0,created=0,skipped=0;
-    const issues=[],warnings=[],began=Date.now();
-    while(visited<count&&created<4&&Date.now()-began<180000){
+    const issues=[],warnings=[];
+    while(visited<maxScan&&Date.now()<deadline){
       const row=2+((start-2+visited)%count);visited++;
       const d=mtsRoomsRow_(sh,row,map);
       if(d.link){skipped++;continue;}
@@ -84,7 +88,7 @@ function mtsAutoCreateMeetingsBatch_(){
       const cell=sh.getRange(row,map['ссылка'][0]);
       const existing=mtsRoomsReadState_(cell);
       let room;
-      try{room=mtsRoomsChooseOwner_(snapshot,d,existing);}
+      try{if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});room=mtsRoomsChooseOwner_(snapshot,d,existing);}
       catch(e){
         const reason=String(e.message||e);
         issues.push('Строка '+row+': '+reason);
