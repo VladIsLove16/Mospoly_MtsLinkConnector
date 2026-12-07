@@ -237,13 +237,16 @@ function mtsCycleStage_(stage,deadline,mode,cycleState){
   if(stage==='create'){
     // The creation worker audits rows immediately, before a later API
     // failure can interrupt this stage. Do not repeat its audit here.
-    const report=mtsAutoCreateMeetingsBatch_();
+    const count=Math.max(0,mtsAutoMaster_().getLastRow()-1);
+    const progress=cycleState?(cycleState.meetingCreate=cycleState.meetingCreate||{total:count,scanned:0}):{total:count,scanned:0};
+    if(progress.total!==count){progress.total=count;progress.scanned=0;}
+    const report=mtsAutoCreateMeetingsBatch_({deadline,maxScan:Math.max(0,count-progress.scanned)});
+    progress.scanned=Math.min(count,progress.scanned+(report.scanned||0));
     const warnings=report.warnings||[];
     if(report.issues&&report.issues.length)
       throw Error(report.issues.slice(0,5).join('; '));
-    const count=Math.max(0,mtsAutoMaster_().getLastRow()-1);
-    return {complete:report.scanned>=count,detail:'Создано: '+report.created+
-      ', просмотрено: '+report.scanned+' из '+count+
+    return {complete:progress.scanned>=count,detail:'Создано: '+report.created+
+      ', просмотрено суммарно: '+progress.scanned+' из '+count+
       ', пропущено из-за неполных/неоднозначных данных: '+warnings.length};
   }
   if(stage==='update'){
@@ -403,12 +406,15 @@ function mtsCycleRunFromMenu(){
 function mtsCycleShowStatus(){
   const state=mtsCycleReadState_();
   const paused=mtsCycleProps_().getProperty(MTS_CYCLE.pauseKey)==='true';
-  SpreadsheetApp.getUi().alert(state?
+  const creation=typeof mtsBulkCreateStatus_==='function'?mtsBulkCreateStatus_():null;
+  const extra=creation?'\nРучное создание встреч: '+(creation.paused&&creation.job.status==='pending'?'на паузе':creation.job.status)+
+    '; обработано '+creation.job.cursor+' из '+creation.total+'; осталось '+creation.remaining+(creation.job.lastError?'\nОшибка: '+creation.job.lastError:''):'';
+  SpreadsheetApp.getUi().alert((state?
     'Запуск: '+state.id+'\nСтатус: '+state.status+
     '\nЭтап: '+(MTS_CYCLE.stages[state.stage]||'завершён')+
     '\nПауза: '+(paused?'да':'нет')+
     (state.lastError?'\nОшибка: '+state.lastError:''):
-    'Полный цикл ещё не запускался.');
+    'Полный цикл ещё не запускался.')+extra);
 }
 function mtsCycleOpenJournal(){
   const book=SpreadsheetApp.getActiveSpreadsheet();
@@ -419,11 +425,13 @@ function mtsCycleOpenJournal(){
 function mtsCyclePause(){
   mtsCycleProps_().setProperty(MTS_CYCLE.pauseKey,'true');
   mtsCycleClearContinuations_();
+  if(typeof mtsBulkCreatePause_==='function')mtsBulkCreatePause_();
   SpreadsheetApp.getUi().alert('Продолжения приостановлены. Выполняющийся сейчас шаг не прерывается.');
 }
 function mtsCycleResume(){
   mtsCycleProps_().deleteProperty(MTS_CYCLE.pauseKey);
-  SpreadsheetApp.getUi().alert('Пауза снята. Нажмите «Запустить / продолжить полный цикл».');
+  if(typeof mtsBulkCreateResume_==='function')mtsBulkCreateResume_();
+  SpreadsheetApp.getUi().alert('Пауза снята. Ручное создание продолжится автоматически, если было запланировано. Для полного цикла нажмите «Запустить / продолжить полный цикл».');
 }
 /** Installs an inert daily trigger; flags still need explicit pilot approval. */
 function mtsCyclePrepareSchedule(){
