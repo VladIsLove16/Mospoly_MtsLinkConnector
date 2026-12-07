@@ -6,7 +6,6 @@
  */
 const MTS_BULK = Object.freeze({
   maxRunMs: 3 * 60 * 1000,
-  maxCreate: 10,
   maxMatch: 150,
   maxConvert: 8,
   maxCheck: 25,
@@ -312,92 +311,264 @@ function mtsBulkBind_(scope) {
   } catch(e) { mtsBulkError_(e); }
 }
 
-/** Массовое создание: использует существующую осторожную функцию создания. */
-function mtsBulkCreateSelected() { return mtsBulkCreate_('selected'); }
-function mtsBulkCreateAll() { return mtsBulkCreate_('all'); }
-function mtsBulkCreate_(scope) {
-  let active=null;
-  try {
-    const {sh, map, rows} = mtsBulkSource_(scope);
-    active=sh;
-    const pending=[],emptyTitles=[];
-    for(const row of rows){
-      const d=mtsRoomsRow_(sh,row,map);
-      if(d.link)continue;
-      if(d.title)pending.push(row);
-      else if(d.description||d.teacherEmails.length||d.managerEmails.length)
-        emptyTitles.push(row);
+/** Manual meeting creation: exact confirmed selection, durable checkpoint and
+ * one-shot continuation. Remote writes still use the existing write-ahead
+ * notes and identity verification; an ambiguous API error stops the job. */
+const MTS_BULK_CREATE=Object.freeze({
+  key:'MTS_BULK_CREATE_JOB_V1',pauseKey:'MTS_BULK_CREATE_PAUSED',
+  handler:'mtsBulkCreateContinue',delayMs:60000,watchdogMs:360000
+});
+function mtsBulkCreateProps_(){return PropertiesService.getScriptProperties();}
+function mtsBulkCreateRead_(){
+  const raw=mtsBulkCreateProps_().getProperty(MTS_BULK_CREATE.key);
+  if(!raw)return null;
+  const job=JSON.parse(raw);
+  if(!job||!job.id||!job.bookId||!Number.isInteger(job.sheetId)||
+    !['selected','all','fromRow'].includes(job.scope)||!['pending','error','complete'].includes(job.status)||
+    typeof job.rows!=='string'||!Number.isInteger(job.cursor)||job.cursor<0||
+    !job.stats||!job.fingerprint)throw Error('Повреждено состояние создания встреч. Автоматический сброс запрещён.');
+  return job;
+}
+function mtsBulkCreateSave_(job){
+  job.updatedAt=new Date().toISOString();
+  mtsBulkCreateProps_().setProperty(MTS_BULK_CREATE.key,JSON.stringify(job));
+}
+function mtsBulkCreateEncode_(rows){
+  const spans=[];
+  for(const row of rows){
+    const last=spans[spans.length-1];
+    if(last&&row===last[1]+1)last[1]=row;else spans.push([row,row]);
+  }
+  return spans.map(([a,b])=>a===b?String(a):a+'-'+b).join(',');
+}
+function mtsBulkCreateDecode_(encoded){
+  const result=[];
+  for(const span of encoded?encoded.split(','):[]){
+    if(!/^[1-9]\d*(?:-[1-9]\d*)?$/.test(span))throw Error('Некорректный диапазон создания встреч.');
+    const [a,b=a]=span.split('-').map(Number);
+    if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<2||b<a||
+       result.length&&a<=result[result.length-1])throw Error('Некорректные строки создания встреч.');
+    for(let i=a;i<=b;i++)result.push(i);
+  }
+  return result;
+}
+function mtsBulkCreatePaused_(){
+  const p=mtsBulkCreateProps_();
+  return p.getProperty('MTS_CYCLE_PAUSED')==='true'||p.getProperty(MTS_BULK_CREATE.pauseKey)==='true';
+}
+function mtsBulkCreatePause_(){
+  mtsBulkCreateProps_().setProperty(MTS_BULK_CREATE.pauseKey,'true');
+  mtsBulkAllCheckClearTrigger_(MTS_BULK_CREATE.handler);
+}
+function mtsBulkCreateResume_(){
+  mtsBulkCreateProps_().deleteProperty(MTS_BULK_CREATE.pauseKey);
+  const job=mtsBulkCreateRead_();
+  if(job&&job.status==='pending'&&!mtsBulkCreatePaused_())
+    mtsBulkAllCheckSchedule_(MTS_BULK_CREATE.handler,MTS_BULK_CREATE.delayMs);
+}
+/** Batch reads reduce per-cell Apps Script overhead; 500 is a read block,
+ * not a creation cap. Include the partner and all input identity fields.
+ * Exclude link/account/date outputs that the same job may populate. */
+function mtsBulkCreateInputs_(sh,map,rows){
+  const result=new Map(),width=sh.getLastColumn();
+  const headings=sh.getRange(1,1,1,width).getDisplayValues()[0];
+  const partner=headings.findIndex(x=>mtsRoomsNormalize_(x)==='партнер');
+  for(let i=0;i<rows.length;){
+    const a=rows[i];let j=i+1;
+    while(j<rows.length&&rows[j]-a<500)j++;
+    const b=rows[j-1],values=sh.getRange(a,1,b-a+1,width).getDisplayValues();
+    for(let k=i;k<j;k++){
+      const row=rows[k],v=values[row-a];
+      if(!v)throw Error('Не удалось прочитать строку '+row+'.');
+      const d=mtsRoomsRow_(sh,row,map,v);
+      result.set(row,{d,partner,identity:[row,d.title,d.description,d.teacherEmails,d.managerEmails,partner<0?'':String(v[partner]||'').trim()]});
     }
-    if (!pending.length && !emptyTitles.length) {
-      mtsBulkUi_('Создание','Нет строк для создания: ссылки уже заполнены либо строки пустые.');
-      return;
-    }
-    if (!mtsBulkConfirm_('Создание встреч',
-      'Будет создано ДО ' + Math.min(MTS_BULK.maxCreate, pending.length) +
-      ' новых встреч только в строках без ссылки (' +
-      (scope==='all'?'весь активный лист':'выделенные строки') + ').\n' +
-      'Причины пропуска неполных строк будут записаны в «МТС Журнал».\nПродолжить?')) return;
-    const stats = {'Создано':0,'Пропущено из-за неполных данных':0,
-      'Уже со ссылкой / пустые':rows.length-pending.length-emptyTitles.length};
-    const errors=[],skipped=[],started=Date.now();
-    for(const row of emptyTitles){
-      const reason='отсутствует дисциплина; встреча не создана.';
-      if(skipped.length<30){
-        skipped.push('Строка '+row+': '+reason);
-        mtsMeetingCreateAudit_(sh,row,'пропущено',reason,'Ручное создание');
-      }
-      stats['Пропущено из-за неполных данных']++;
-    }
-    if(emptyTitles.length>30)
-      mtsMeetingCreateAudit_(sh,0,'предупреждение',
-        'Дополнительных строк без дисциплины: '+(emptyTitles.length-30)+
-        '. Проверьте основной лист.','Ручное создание');
-    mtsBulkLock_(() => {
-      for (const col of MTS_ROOMS.outputColumns) {
-        if (!map[col].length) throw new Error('Отсутствует столбец «' + col + '».');
-      }
-      let snapshot=null;
-      for (const row of pending) {
-        if (stats['Создано'] >= MTS_BULK.maxCreate ||
-            Date.now()-started > MTS_BULK.maxRunMs) break;
-        const d=mtsRoomsRow_(sh,row,map);
-        if(d.link)continue;
+    i=j;
+  }
+  return result;
+}
+function mtsBulkCreateFingerprint_(sh,rows,inputs){
+  const data=JSON.stringify([sh.getSheetId(),rows.map(row=>inputs.get(row).identity)]);
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,data));
+}
+function mtsBulkCreateTarget_(job){
+  const book=SpreadsheetApp.openById(job.bookId);
+  const sh=book.getSheets().find(s=>s.getSheetId()===job.sheetId);
+  if(!sh)throw Error('Исходный лист создания встреч удалён или недоступен.');
+  return sh;
+}
+function mtsBulkCreateAuditJob_(job,sh,status,detail){
+  try{mtsMeetingCreateAudit_(sh,0,status,detail,'Продолжение создания встреч',job.id);}
+  catch(e){Logger.log('Создание встреч: '+String(e.message||e));}
+}
+function mtsBulkCreateRun_(job,sh,map,deadline){
+  const stats={'Создано':0,'Пропущено из-за неполных данных':0,'Уже со ссылкой / пустые':0};
+  const errors=[],skipped=[];let snapshot=null;
+  try{
+    const rows=mtsBulkCreateDecode_(job.rows);
+    if(job.cursor>rows.length||rows.some(r=>r>sh.getLastRow()))
+      throw Error('Строки исходного задания изменились. Подтвердите новый запуск.');
+    for(const col of MTS_ROOMS.outputColumns)
+      if(!map[col]||map[col].length!==1)throw Error('Нужен ровно один столбец «'+col+'».');
+    const inputs=mtsBulkCreateInputs_(sh,map,rows);
+    if(mtsBulkCreateFingerprint_(sh,rows,inputs)!==job.fingerprint)
+      throw Error('Состав или порядок исходных строк изменился. Подтвердите новое задание, чтобы не создать встречу для другой строки.');
+    delete job.lastError;
+    job.status='pending';
+    mtsBulkCreateSave_(job);
+    // Keep a single watchdog in case Apps Script terminates before the soft
+    // budget checkpoint. An uncertain POST is still blocked by the row note.
+    mtsBulkAllCheckClearTrigger_(MTS_BULK_CREATE.handler);
+    if(!mtsBulkCreatePaused_())
+      mtsBulkAllCheckSchedule_(MTS_BULK_CREATE.handler,MTS_BULK_CREATE.watchdogMs);
+    while(job.cursor<rows.length&&Date.now()<deadline&&!mtsBulkCreatePaused_()){
+      const row=rows[job.cursor];
+      // Re-read live values and identity before each remote write, not just
+      // the initial selection snapshot. Existing links always skip safely.
+      const raw=sh.getRange(row,1,1,sh.getLastColumn()).getDisplayValues()[0];
+      const d=mtsRoomsRow_(sh,row,map,raw),before=inputs.get(row);
+      const identity=[row,d.title,d.description,d.teacherEmails,d.managerEmails,before.partner<0?'':String(raw[before.partner]||'').trim()];
+      if(JSON.stringify(identity)!==JSON.stringify(before.identity)||!d.link&&d.account!==before.d.account)
+        throw Error('Строка '+row+' изменена во время создания. Подтвердите новое задание.');
+      let kind,reason;
+      if(d.link||!d.title&&!d.description&&!d.teacherEmails.length&&!d.managerEmails.length){
+        kind='Уже со ссылкой / пустые';
+      }else{
         const missing=mtsMeetingCreateMissing_(d);
         if(missing.length){
-          const reason='отсутствует '+missing.join(', ')+'; встреча не создана.';
-          skipped.push('Строка '+row+': '+reason);
-          mtsMeetingCreateAudit_(sh,row,'пропущено',reason,'Ручное создание');
-          stats['Пропущено из-за неполных данных']++;
-          continue;
-        }
-        try {
-          if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
-          const linkCell=sh.getRange(row,map['ссылка'][0]);
-          const state=mtsRoomsReadState_(linkCell);
-          const room=mtsRoomsChooseOwner_(snapshot,d,state);
-          const isNew=mtsRoomsCreateRow_(sh,d,map,room,state);
-          if(isNew)snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id))||0)+1);
-          stats['Создано']++;
-          mtsMeetingCreateAudit_(sh,row,'создано','постоянная ссылка сохранена','Ручное создание');
-        } catch(e){
-          const reason=String(e.message||e);
-          errors.push('Строка '+row+': '+reason);
-          mtsMeetingCreateAudit_(sh,row,'ошибка',reason,'Ручное создание');
-          break;
+          kind='Пропущено из-за неполных данных';
+          reason='отсутствует '+missing.join(', ')+'; встреча не создана.';
+          if(skipped.length<30)skipped.push('Строка '+row+': '+reason);
+        }else{
+          try{
+            if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
+            const cell=sh.getRange(row,map['ссылка'][0]);
+            const state=mtsRoomsReadState_(cell);
+            const room=mtsRoomsChooseOwner_(snapshot,d,state);
+            const isNew=mtsRoomsCreateRow_(sh,d,map,room,state);
+            if(isNew)snapshot.counts.set(String(room.id),(snapshot.counts.get(String(room.id))||0)+1);
+            kind='Создано';reason='постоянная ссылка сохранена';
+          }catch(e){
+            const detail=String(e.message||e);
+            try{mtsMeetingCreateAudit_(sh,row,'ошибка',detail,'Ручное создание',job.id);}catch(_){}
+            throw Error('Строка '+row+': '+detail);
+          }
         }
       }
-    });
-    const pendingRemaining=Math.max(0,pending.length-
-      stats['Создано']-
-      (stats['Пропущено из-за неполных данных']-emptyTitles.length));
-    if(pendingRemaining)
-      errors.push('Осталось без ссылки: '+pendingRemaining+
-        '. Для неполных строк причина в журнале; при лимите 10 повторите команду.');
-    mtsBulkReport_('Создание встреч', stats, errors, skipped);
-  } catch(e) {
-    if(active)mtsMeetingCreateAudit_(active,0,'ошибка',String(e.message||e),'Ручное создание');
-    mtsBulkError_(e);
+      stats[kind]++;job.stats[kind]=(job.stats[kind]||0)+1;
+      job.cursor++;
+      mtsBulkCreateSave_(job); // durable checkpoint before any optional audit
+      if(reason)try{mtsMeetingCreateAudit_(sh,row,kind==='Создано'?'создано':'пропущено',
+        reason,'Ручное создание',job.id);}catch(_){}
+    }
+    job.status=job.cursor===rows.length?'complete':'pending';
+    mtsBulkCreateSave_(job);
+    mtsBulkAllCheckClearTrigger_(MTS_BULK_CREATE.handler);
+    if(job.status==='pending'&&!mtsBulkCreatePaused_())
+      mtsBulkAllCheckSchedule_(MTS_BULK_CREATE.handler,MTS_BULK_CREATE.delayMs);
+    if(job.status==='pending')mtsBulkCreateAuditJob_(job,sh,
+      mtsBulkCreatePaused_()?'приостановлено':'продолжение',
+      'Обработано '+job.cursor+' из '+rows.length+'; осталось '+(rows.length-job.cursor)+
+      (mtsBulkCreatePaused_()?'. Продолжения на паузе.':'. Следующий запуск запланирован.'));
+    else mtsBulkCreateAuditJob_(job,sh,'завершено',
+      'Обработано '+rows.length+'; создано '+job.stats['Создано']+
+      '; неполные данные '+job.stats['Пропущено из-за неполных данных']+'.');
+  }catch(e){
+    job.status='error';job.lastError=String(e.message||e).slice(0,500);
+    mtsBulkCreateSave_(job);
+    try{mtsBulkAllCheckClearTrigger_(MTS_BULK_CREATE.handler);}catch(_){}
+    errors.push(job.lastError);
+    mtsBulkCreateAuditJob_(job,sh,'ошибка',job.lastError);
   }
+  const remaining=Math.max(0,mtsBulkCreateDecode_(job.rows).length-job.cursor);
+  const report={...job.stats,'Осталось обработать':remaining};
+  if(job.status==='pending')report['Автопродолжение']=mtsBulkCreatePaused_()?'на паузе':'запланировано';
+  if(job.status==='error')errors.push('Автопродолжение остановлено; исправьте причину и повторите команду. Осталось строк: '+remaining+'.');
+  return {job,stats:report,errors,skipped,processed:stats['Создано']+stats['Пропущено из-за неполных данных']+stats['Уже со ссылкой / пустые']};
+}
+function mtsBulkCreateSelected(){return mtsBulkCreate_('selected');}
+function mtsBulkCreateAll(){return mtsBulkCreate_('all');}
+function mtsBulkCreate_(scope){
+  try{
+    const {sh,map,rows:sourceRows}=mtsBulkSource_(scope==='fromRow'?'all':scope),book=SpreadsheetApp.getActiveSpreadsheet();
+    const rows=scope==='fromRow'?sourceRows.filter(row=>row>=mtsRoomsSelectedRow_()):sourceRows;
+    const previous=mtsBulkCreateRead_(),active=previous&&previous.status!=='complete';
+    const inputs=mtsBulkCreateInputs_(sh,map,rows);
+    const candidates=rows.filter(row=>{
+      const d=inputs.get(row).d;
+      return !d.link&&(d.title||d.description||d.teacherEmails.length||d.managerEmails.length);
+    });
+    let resume=false;
+    if(active&&previous.bookId===book.getId()&&previous.sheetId===sh.getSheetId()&&previous.scope===scope){
+      const selected=new Set(rows),original=mtsBulkCreateDecode_(previous.rows);
+      resume=original.every(row=>selected.has(row))&&
+        mtsBulkCreateFingerprint_(sh,original,inputs)===previous.fingerprint;
+    }
+    if(active&&!resume&&previous.status==='pending'&&!mtsBulkCreatePaused_()){
+      mtsBulkUi_('Создание встреч','Уже выполняется задание '+previous.sheetName+
+        '. Дождитесь его завершения или приостановите продолжения перед выбором другого диапазона.');
+      return;
+    }
+    if(!resume&&!candidates.length){
+      mtsBulkUi_('Создание','Нет строк для создания: ссылки уже заполнены либо строки пустые.');return;
+    }
+    const message=resume?
+      'Продолжить ранее подтверждённое задание: '+previous.sheetName+', осталось '+(mtsBulkCreateDecode_(previous.rows).length-previous.cursor)+' строк?':
+      (active?'Заменить прежнее незавершённое задание новым подтверждённым выбором? Уже созданные встречи не удаляются.\n':'')+
+      'Обработать '+candidates.length+' строк без ссылки ('+(scope==='all'?'весь активный лист':scope==='fromRow'?'от выбранной строки до конца листа':'выделенные строки')+')?';
+    if(!mtsBulkConfirm_('Создание встреч',message+
+      '\nБез ограничения количества за запуск. При достижении лимита времени продолжение запланируется автоматически.\nПричины пропусков и ошибки — в «МТС Журнал».'))return;
+    const result=mtsBulkLock_(()=>{
+      const now=mtsBulkCreateRead_();
+      if((now?.id||'')!==(previous?.id||'')||now&&previous&&
+        (now.cursor!==previous.cursor||now.status!==previous.status))
+        throw Error('Задание изменилось после подтверждения. Повторите команду.');
+      const job=resume?now:{id:Utilities.getUuid(),bookId:book.getId(),sheetId:sh.getSheetId(),sheetName:sh.getName(),scope,
+        rows:mtsBulkCreateEncode_(candidates),cursor:0,
+        fingerprint:mtsBulkCreateFingerprint_(sh,candidates,inputs),status:'pending',
+        stats:{'Создано':0,'Пропущено из-за неполных данных':0,'Уже со ссылкой / пустые':rows.length-candidates.length}};
+      // Explicitly confirmed manual invocation can resume a locally paused
+      // job, but the shared "pause continuations" switch still takes priority.
+      mtsBulkCreateProps_().deleteProperty(MTS_BULK_CREATE.pauseKey);
+      mtsBulkCreateSave_(job);
+      return mtsBulkCreateRun_(job,sh,mtsRoomsHeaderMap_(sh),Date.now()+MTS_BULK.maxRunMs);
+    });
+    mtsBulkReport_('Создание встреч',result.stats,result.errors,result.skipped);
+    return result;
+  }catch(e){mtsBulkError_(e);}
+}
+function mtsBulkCreateContinue(){
+  mtsBulkAllCheckClearTrigger_(MTS_BULK_CREATE.handler);
+  if(mtsBulkCreatePaused_())return {skipped:true};
+  try{
+    return mtsBulkLock_(()=>{
+      const job=mtsBulkCreateRead_();
+      if(!job||job.status!=='pending'||mtsBulkCreatePaused_())return {skipped:true};
+      try{
+        const deadline=Date.now()+MTS_BULK.maxRunMs,sh=mtsBulkCreateTarget_(job);
+        return mtsBulkCreateRun_(job,sh,mtsRoomsHeaderMap_(sh),deadline);
+      }catch(e){
+        job.status='error';job.lastError=String(e.message||e).slice(0,500);mtsBulkCreateSave_(job);
+        mtsBulkCreateAuditJob_(job,null,'ошибка',job.lastError);
+        return {job,errors:[job.lastError]};
+      }
+    });
+  }catch(e){
+    // Lock contention is not a failed remote POST. Retry the persisted job;
+    // a completed/errored/paused job is never rescheduled.
+    const job=mtsBulkCreateRead_();
+    if(job&&job.status==='pending'&&!mtsBulkCreatePaused_())
+      mtsBulkAllCheckSchedule_(MTS_BULK_CREATE.handler,MTS_BULK_CREATE.delayMs);
+    Logger.log('Продолжение создания встреч: '+String(e.message||e));
+    return {busy:true};
+  }
+}
+function mtsBulkCreateStatus_(){
+  const job=mtsBulkCreateRead_();
+  if(!job)return null;
+  const total=mtsBulkCreateDecode_(job.rows).length;
+  return {job,total,remaining:Math.max(0,total-job.cursor),paused:mtsBulkCreatePaused_(),
+    scheduled:ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()===MTS_BULK_CREATE.handler)};
 }
 
 /** Stable selection identity: resuming a different set of rows must never skip data. */
@@ -820,9 +991,9 @@ function mtsBulkAllCheckClearTrigger_(handler){
   for(const t of ScriptApp.getProjectTriggers())
     if(t.getHandlerFunction()===handler)ScriptApp.deleteTrigger(t);
 }
-function mtsBulkAllCheckSchedule_(handler){
+function mtsBulkAllCheckSchedule_(handler,delayMs=60000){
   if(ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()===handler))return;
-  ScriptApp.newTrigger(handler).timeBased().after(60000).create();
+  ScriptApp.newTrigger(handler).timeBased().after(delayMs).create();
 }
 function mtsBulkAllCheck_(kind,continued){
   const config=mtsBulkAllCheckConfig_(kind);

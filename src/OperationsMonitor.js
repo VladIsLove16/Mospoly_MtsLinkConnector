@@ -342,6 +342,18 @@ function mtsMonitorCollect_(book){
       'Отчёт ограничен по объёму. Это не отдельная ошибка. Сверка всех строк только читает данные, не меняет встречи или таблицы партнёров.',
       'Партнёры → Синхронизация → Сверить — все строки (без изменений)');
   }
+  if(typeof mtsBulkCreateStatus_==='function'){
+    try{
+      const s=mtsBulkCreateStatus_();
+      if(s&&s.job.status!=='complete'){
+        const blocked=s.job.status==='error'||!s.paused&&!s.scheduled;
+        push(blocked?'Проблема':'В работе','Создание встреч',s.job.sheetName,s.job.id,'Ручное создание встреч',
+          s.job.status==='error'?'Остановлено из-за ошибки':s.paused?'Продолжения на паузе':s.scheduled?'Автопродолжение запланировано':'Нет триггера продолжения',
+          'Обработано '+s.job.cursor+' из '+s.total+'; осталось '+s.remaining+(s.job.lastError?'; '+s.job.lastError:''),
+          blocked?'Встречи → Создание и привязка → повторить исходную команду':s.paused?'Автоматизация → Возобновить после паузы':'Не требуется');
+      }
+    }catch(e){push('Проблема','Создание встреч','Автоматизация','—','Ручное создание встреч','Не удалось прочитать состояние',e.message||e,'Проверьте журнал');}
+  }
   let cycle=null;
   try{cycle=JSON.parse(mtsMonitorProps_().getProperty('MTS_CYCLE_STATE_V1')||'null');}catch(_){}
   if(cycle&&cycle.status==='error')

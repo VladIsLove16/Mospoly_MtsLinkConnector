@@ -7,7 +7,6 @@
 const MTS_ROOMS = Object.freeze({
   api: 'https://userapi.mts-link.ru/v3/',
   standardLimit: 10,       // предполагаемый лимит на сотрудника; может быть расширен
-  batchSize: 10,
   perPage: 500,
   pauseMs: 550,
   maxPages: 100,
