@@ -64,7 +64,7 @@ function mtsPartnerOnboardAudit_(job,stage,status,note){
 function mtsPartnerOnboardValidateImport_(plan){
   const d=plan.diagnostics;
   if(!d)return; // Compatibility with existing test stubs.
-  if(d.sourceFailures||d.missingColumns||(!d.sourcesRead&&!d.sourcesSkipped))
+  if(d.sourceFailures||(!d.sourcesRead&&!d.sourcesSkipped))
     throw Error('Невозможно продолжить импорт: источники прочитаны '+d.sourcesRead+
       ', ошибки чтения '+d.sourceFailures+', отсутствуют обязательные столбцы '+
       d.missingColumns+'. '+plan.warnings.slice(0,3).join('; '));
@@ -186,6 +186,7 @@ function mtsPartnerOnboardContinue(){
       const d=plan.diagnostics||{};
       job.sourceDiagnostics=d;
       job.sourceAvailable=!d.sourcesSkipped;
+      job.deliveryAvailable=typeof d.deliverySources==='number'?d.deliverySources>0:job.sourceAvailable;
       for(const warning of plan.warnings.slice(0,20)){
         mtsPartnerOnboardIssue_(job,warning);
         mtsPartnerOnboardAudit_(job,'импорт','предупреждение',warning);
@@ -226,11 +227,14 @@ function mtsPartnerOnboardContinue(){
         mtsPartnerOnboardIssue_(job,x);
         mtsPartnerOnboardAudit_(job,'создание встреч','пропущено',x);
       });
-      if(result.done)job.phase=job.sourceAvailable===false?'done':'deliver';
+      if(result.done){
+        job.phase=job.sourceAvailable===false||job.deliveryAvailable===false?'done':'deliver';
+        if(job.deliveryAvailable===false)detail+='; передача ссылок не предусмотрена настройками источника.';
+      }
     }else if(job.phase==='deliver'){
-      if(job.sourceAvailable===false){
+      if(job.sourceAvailable===false||job.deliveryAvailable===false){
         job.phase='done';
-        detail='Передача во внешнюю таблицу пропущена: ссылка на таблицу партнёра не указана.';
+        detail='Передача во внешнюю таблицу пропущена: источник или столбец ссылки не настроен.';
       }else{
       const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
@@ -284,7 +288,7 @@ function mtsPartnerOnboardFromMenu(){
       (ref.tableId?'\n1. Импорт новых строк (порциями по 120).':
         '\n1. Без внешней таблицы: работаем со строками основного листа.')+
       '\n2. Создание постоянных встреч (по времени выполнения, с автопродолжением).'+
-      (ref.tableId?'\n3. Проверка/повтор передачи ссылок.':
+      (ref.tableId&&plan.diagnostics?.deliverySources!==0?'\n3. Проверка/повтор передачи ссылок.':
         '\n3. Передача во внешнюю таблицу не требуется.')+
       '\nНовых строк сейчас: '+plan.candidates.length+
       (plan.remaining?'; далее: '+plan.remaining:'')+
