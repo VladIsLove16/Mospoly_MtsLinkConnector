@@ -61,3 +61,20 @@ test('duplicate discipline/teacher within one partner does not block an unrelate
   assert.equal(result.warnings.length,2);
   assert.equal(result.issues.length,0);
 });
+
+test('automatic creation is time-limited, not limited to four meetings',()=>{
+  const f=scenario(Array.from({length:15},(_,i)=>row('Кодерлайн','Дисциплина '+i)));
+  const result=f.ctx.mtsAutoCreateMeetingsBatch_();
+  assert.equal(result.created,15);
+  assert.equal(result.scanned,15);
+});
+test('automatic cycle honors its remaining scan budget',()=>{
+  const f=scenario(Array.from({length:8},(_,i)=>row('Кодерлайн','Дисциплина '+i)));
+  const result=f.ctx.mtsAutoCreateMeetingsBatch_({maxScan:3});
+  assert.equal(result.scanned,3);
+  assert.equal(result.created,3);
+  const two=f.ctx.mtsAutoCreateMeetingsBatch_({maxScan:5});
+  assert.equal(two.scanned,5);
+  assert.equal(two.created,5);
+  assert.deepEqual(f.created,[2,3,4,5,6,7,8,9]);
+});
