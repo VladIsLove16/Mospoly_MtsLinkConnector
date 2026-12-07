@@ -205,6 +205,7 @@ function mtsUnifiedDisableFromMenu(){
       p.setProperty('MTS_CYCLE_SCHEDULE_ENABLED','false');
       p.setProperty('MTS_RECORD_SCHEDULE_ENABLED','false');
       p.setProperty('MTS_AUTO_ENABLED','false'); // also gates legacy daily handlers
+      if(typeof mtsBulkCreatePause_==='function')mtsBulkCreatePause_();
       const all=new Set(MTS_UNIFIED_SCHEDULE.expected);
       for(const t of ScriptApp.getProjectTriggers())
         if(all.has(t.getHandlerFunction()))ScriptApp.deleteTrigger(t);
