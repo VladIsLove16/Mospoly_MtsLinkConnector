@@ -15,10 +15,10 @@ function master(rows){
  const headings=['дисциплина','преподаватель','почта преподавателя',
  'почта менеджеров преподавателя','ссылка','аккаунт','партнер'];
  return {
-  getName:()=> 'ППС и расписание',getLastRow:()=>rows.length+1,getLastColumn:()=>7,
+  getName:()=> 'ППС и расписание',getSheetId:()=>7,getLastRow:()=>rows.length+1,getLastColumn:()=>7,
   getRange:(row,col,n=1,w=1)=>({
    getDisplayValue:()=>String((row===1?headings:rows[row-2])[col-1]||''),
-   getDisplayValues:()=>[headings]
+   getDisplayValues:()=>Array.from({length:n},(_,i)=>(row+i===1?headings:rows[row+i-2]||[]).slice(col-1,col+w-1))
   })
  };
 }
@@ -46,9 +46,16 @@ test('manual bulk create audits missing emails and successful row, without block
  const sh=master([
    ['Алгебра','Иванов','','manager@example.edu','','','Кодерлайн'],
    ['Геометрия','Иванов','teacher@example.edu','manager@example.edu','','','Кодерлайн']]);
- const log=[],created=[],reports=[];
+ const log=[],created=[],reports=[],props=new Map(),triggers=[];
  const c=load(['MeetingCreateAudit.js','BulkOperations.js'],{
    Logger:{log:()=>{}},
+   SpreadsheetApp:{getActiveSpreadsheet:()=>({getId:()=> 'book'})},
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)||null,setProperty:(k,v)=>props.set(k,v),deleteProperty:k=>props.delete(k)})},
+   ScriptApp:{getProjectTriggers:()=>triggers.slice(),deleteTrigger:t=>triggers.splice(triggers.indexOf(t),1),
+     newTrigger:name=>({timeBased:()=>({after:()=>({create:()=>{const t={getHandlerFunction:()=>name};triggers.push(t);return t;}})})})},
+   Utilities:{getUuid:()=> 'job',DigestAlgorithm:{SHA_256:'sha'},computeDigest:(_a,b)=>b,base64EncodeWebSafe:x=>x},
+   mtsRoomsNormalize_:x=>String(x||'').toLowerCase().trim(),
+   mtsRoomsHeaderMap_:()=>map,
    MTS_ROOMS:{outputColumns:['ссылка','дата создания','аккаунт']},
    mtsAuditWrite_:(...args)=>{log.push(args);return true;},
    mtsBulkSource_:()=>({sh,map,rows:[2,3]}),
@@ -69,7 +76,7 @@ test('manual bulk create audits missing emails and successful row, without block
  c.mtsBulkError_=e=>{throw e;};
  c.mtsBulkCreate_('all');
  assert.deepEqual(created,['Геометрия']);
- assert.deepEqual(log.map(x=>x[3]),['пропущено','создано']);
+ assert.deepEqual(log.map(x=>x[3]),['пропущено','создано','завершено']);
  assert.match(log[0][4],/Строка 2.*почта преподавателя/);
  assert.match(log[1][4],/Строка 3.*постоянная ссылка/);
  assert.equal(reports[0][1]['Пропущено из-за неполных данных'],1);
