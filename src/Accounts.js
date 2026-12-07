@@ -26,26 +26,46 @@ function mtsAccountsMembers_(members){
   }
   return {byEmail,byId};
 }
+/** Persist only a bounded last-observed API finding for the existing monitor.
+ * Same names are legal; only name-only resolution and automatic enrollment
+ * of an ambiguous numbered room need human selection by email. */
+function mtsAccountsRecordNameConflicts_(members){
+  const groups=new Map();
+  for(const r of mtsRoomsFindMembers_(members)){
+    if(!groups.has(r.number))groups.set(r.number,new Map());
+    groups.get(r.number).set(String(r.id),r.email);
+  }
+  const conflicts=[...groups].filter(([,g])=>g.size>1).map(([number,g])=>({
+    number,total:g.size,detail:[...g].slice(0,5).map(([id,email])=>email+' (ID '+id+')').join('; ').slice(0,280)
+  }));
+  try{
+    const p=PropertiesService.getScriptProperties();
+    p.setProperty('MTS_ACCOUNT_NAME_CONFLICTS_V1',JSON.stringify({at:new Date().toISOString(),total:conflicts.length,items:conflicts.slice(0,15)}));
+  }catch(_){/* Optional diagnostics must not block verified account selection. */}
+  return conflicts;
+}
+function mtsAccountsNameConflicts_(){
+  const raw=PropertiesService.getScriptProperties().getProperty('MTS_ACCOUNT_NAME_CONFLICTS_V1');
+  return raw?JSON.parse(raw):null;
+}
+
 /** Never use fuzzy search: a display name must resolve to exactly one member. */
 function mtsAccountsResolve_(name,members){
   const wanted=mtsRoomsNormalize_(name);
   const matches=new Map();
+  const numbered=/^комната\s*№?\s*(\d+)$/.exec(wanted);
   for(const member of members){
     if(member.id==null||!member.email)continue;
     const first=String(member.name||'').trim(),last=String(member.secondName||'').trim();
     const variants=[member.nickname,member.name,member.secondName,
       first+' '+last,last+' '+first,member.email].map(mtsRoomsNormalize_).filter(Boolean);
-    if(variants.includes(wanted))matches.set(String(member.id),member);
+    if(variants.includes(wanted)||numbered&&mtsRoomsNumbers_(member).includes(Number(numbered[1])))
+      matches.set(String(member.id),member);
   }
-  const numbered=/^комната\s*№?\s*(\d+)$/.exec(wanted);
-  if(numbered)for(const room of mtsRoomsFindMembers_(members))
-    if(room.number===Number(numbered[1])){
-      const candidate=members.find(m=>String(m.id)===String(room.id));
-      if(candidate)matches.set(String(room.id),candidate);
-    }
   if(matches.size===0)throw Error('Аккаунт «'+name+'» не найден по имени в API МТС Линк.');
   if(matches.size>1)throw Error('Имя «'+name+'» неоднозначно: '+matches.size+
-    ' аккаунта. Укажите email в столбце «Email» (B).');
+    ' аккаунта: '+[...matches.values()].slice(0,8).map(m=>mtsAccountsEmail_(m.email)+' (ID '+m.id+')').join('; ')+
+    '. Укажите email в столбце «Email» (B).');
   return [...matches.values()][0];
 }
 /** Email is the identity when available; display names are optional and non-unique. */
@@ -105,34 +125,41 @@ function mtsAccountsRead_(){
   return {sh,rows,values};
 }
 function mtsAccountsCount_(meetings){
-  const counts=new Map();
+  const counts=new Map(),seen=new Map();
   for(const m of meetings){
     const id=m.createdByUser&&m.createdByUser.id;
     if(id==null)throw Error('В списке постоянных встреч отсутствует createdByUser.id.');
-    const key=String(id);
+    const key=String(id),session=String(m.id??'').trim();
+    if(session){
+      if(seen.has(session)){
+        if(seen.get(session)!==key)throw Error('API вернул разных владельцев постоянной встречи '+session+'; счётчики не обновлены.');
+        continue;
+      }
+      seen.set(session,key);
+    }
     counts.set(key,(counts.get(key)||0)+1);
   }
   return counts;
 }
 /**
  * After a confirmed permanent meeting, refresh ONLY its owner's count from
- * the verified remote endless-session list. Never change the manual
+ * the same remote endless-session list that confirmed the session and owner.
+ * Never change the manual
  * «Использовать» flag or account identity. No nested script lock: meeting
  * creation already holds its own lock and the row is already committed.
  */
-function mtsAccountsRefreshCreatedOwner_(room){
+function mtsAccountsRefreshCreatedOwner_(room,verifiedMeetings){
   if(!room||room.id==null||!room.email)return false;
   const {sh,rows}=mtsAccountsRead_();
   const matches=rows.filter(r=>r.id===String(room.id)&&
     r.email===mtsAccountsEmail_(room.email));
   if(matches.length!==1)throw Error('МТС Аккаунты: созданная встреча принадлежит аккаунту, не найденному однозначно в реестре.');
-  const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
+  const meetings=Array.isArray(verifiedMeetings)?verifiedMeetings:mtsRoomsListAll_('eventsessions/endless');
+  const counts=mtsAccountsCount_(meetings);
   const actual=counts.get(String(room.id))||0;
   const cell=sh.getRange(matches[0].row,5);
-  const prior=Number(cell.getDisplayValue());
-  // The MTS API can be eventually consistent; never replace a newer count
-  // with a lower figure until the explicit full registry refresh is used.
-  if(!Number.isFinite(prior)||actual>prior)cell.setValue(actual);
+  cell.setValue(actual); // Always overwrite from the verified API snapshot, including decreases.
+  if(typeof SpreadsheetApp.flush==='function')SpreadsheetApp.flush();
   return true;
 }
 
@@ -145,6 +172,7 @@ function mtsAccountsRefresh_(){
     const {sh,rows,values}=mtsAccountsRead_();
     const members=mtsRoomsListAll_('organization/members');
     mtsAccountsMembers_(members);
+    mtsAccountsRecordNameConflicts_(members);
     const meetings=mtsRoomsListAll_('eventsessions/endless');
     const counts=mtsAccountsCount_(meetings);
     const warnings=[],errors=[],changes=new Map(),resolvedIds=new Set();
@@ -173,6 +201,9 @@ function mtsAccountsRefresh_(){
         count:counts.get(id)||0});
     }
     if(errors.length)throw Error('Аккаунты не обновлены:\n'+errors.slice(0,8).join('\n'));
+    const countChanges=[];
+    for(const r of rows){const update=changes.get(r.row);if(update&&String(r.raw[4]??'').trim()!==String(update.count))
+      countChanges.push({email:update.email,before:String(r.raw[4]??''),after:update.count});}
     const n=values.length;
     if(n){
       const names=values.map((v,i)=>{
@@ -191,8 +222,10 @@ function mtsAccountsRefresh_(){
       sh.getRange(2,1,n,1).setValues(names);
       sh.getRange(2,2,n,2).setValues(emailsAndIds);
       sh.getRange(2,5,n,1).setValues(usage);
+      if(typeof SpreadsheetApp.flush==='function')SpreadsheetApp.flush();
     }
-    return {updated:changes.size,
+    const totalMeetings=[...changes.values()].reduce((sum,x)=>sum+x.count,0);
+    return {updated:changes.size,countChanged:countChanges.length,countChanges,totalMeetings,
       eligible:rows.filter(r=>r.use&&changes.has(r.row)).length,warnings};
   }finally{lock.releaseLock();}
 }
@@ -200,7 +233,12 @@ function mtsAccountsRefreshFromMenu(){
   const ui=SpreadsheetApp.getUi();
   try{
     const r=mtsAccountsRefresh_();
+    const summary='Проверено аккаунтов: '+r.updated+'; счётчиков изменено: '+r.countChanged+'; постоянных встреч у проверенных аккаунтов: '+r.totalMeetings;
+    if(typeof mtsAuditWrite_==='function')try{mtsAuditWrite_(new Date(),'','аккаунты','обновлено',summary,'Обновить аккаунты из МТС Линк','','','МТС Аккаунты');}catch(_){}
     ui.alert('Реестр аккаунтов обновлён.\nПроверено существующих: '+r.updated+
+      '\nСчётчиков перезаписано из API: '+r.updated+'; изменилось: '+r.countChanged+
+      '\nПостоянных встреч у проверенных аккаунтов: '+r.totalMeetings+
+      (r.countChanges.length?'\nИзменения:\n'+r.countChanges.slice(0,10).map(x=>x.email+': '+(x.before||'пусто')+' → '+x.after).join('\n'):'\nЧисла совпали с API.')+
       '\nПодтверждено разрешённых: '+r.eligible+
       '\nПропущено неоднозначных/ненайденных: '+r.warnings.length+
       (r.warnings.length?'\n'+r.warnings.slice(0,10).join('\n'):'')+
@@ -217,8 +255,6 @@ function mtsAccountsSelected_(members,allowEmpty){
     throw Error('На листе «МТС Аккаунты» нет строк с «Использовать» = Да.');
   }
   const {byEmail}=mtsAccountsMembers_(members);
-  const numbered=mtsRoomsFindMembers_(members);
-  const numbers=new Map(numbered.map(r=>[String(r.id),r.number]));
   return enabled.map(r=>{
     const member=mtsAccountsResolveRow_(r,members);
     if(!r.email||!r.id||mtsAccountsEmail_(member.email)!==r.email||
@@ -228,7 +264,8 @@ function mtsAccountsSelected_(members,allowEmpty){
     const first=String(member.name||'').trim(),last=String(member.secondName||'').trim();
     const labels=[member.nickname,member.name,member.secondName,
       first+' '+last,last+' '+first].map(mtsRoomsNormalize_).filter(Boolean);
-    return {email:r.email,id:String(member.id),number:numbers.get(r.id)||null,labels};
+    const numbers=mtsRoomsNumbers_(member);
+    return {email:r.email,id:String(member.id),number:numbers.length===1?numbers[0]:null,labels};
   });
 }
 
@@ -246,8 +283,11 @@ function mtsAccountsFreeCandidates_(members,counts){
     occupied.add(String(member.id));
     emails.add(mtsAccountsEmail_(member.email));
   }
-  const candidates=[];
-  for(const room of mtsRoomsFindMembers_(members)){
+  const candidates=[],numbered=mtsRoomsFindMembers_(members),groups=new Map();
+  for(const r of numbered){if(!groups.has(r.number))groups.set(r.number,new Set());groups.get(r.number).add(String(r.id));}
+  for(const room of numbered){
+    // Auto-enrol only unambiguous numbered labels. Explicit email enrollment is allowed.
+    if(groups.get(room.number).size!==1)continue;
     const id=String(room.id),email=mtsAccountsEmail_(room.email);
     if(occupied.has(id)||emails.has(email)||(counts.get(id)||0)>=MTS_ROOMS.standardLimit)continue;
     const member=byId.get(id);
@@ -276,6 +316,7 @@ function mtsAccountsAppendFirstFree_(members,counts){
 }
 function mtsAccountsReadFree_(){
   const members=mtsRoomsListAll_('organization/members');
+  mtsAccountsRecordNameConflicts_(members);
   const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
   return mtsAccountsFreeCandidates_(members,counts);
 }
