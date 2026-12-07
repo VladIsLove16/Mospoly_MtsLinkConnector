@@ -76,10 +76,12 @@ function mtsRoomsCheckCapacity() {
 }
 
 function mtsRoomsCreateOne() { mtsRoomsRun_(1); }
-function mtsRoomsCreateTen() { mtsRoomsRun_(MTS_ROOMS.batchSize); }
+// Legacy entry point: continue from the selected row without a count cap.
+function mtsRoomsCreateTen() { return mtsBulkCreate_('fromRow'); }
 
 // ===== Подготовка пакета и безопасное выполнение =====
 function mtsRoomsRun_(maxCount) {
+  if(maxCount!==1)return mtsBulkCreate_('fromRow');
   const ui = SpreadsheetApp.getUi();
   let lock = null;
   let message = '';
