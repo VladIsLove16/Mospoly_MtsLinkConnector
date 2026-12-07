@@ -7,7 +7,6 @@ const MTS_PARTNER_ONBOARD=Object.freeze({
   key:'MTS_PARTNER_ONBOARD_V1',
   leaseKey:'MTS_PARTNER_ONBOARD_LEASE_V1',
   handler:'mtsPartnerOnboardContinue',
-  createBatch:4,
   deliverBatch:10,
   delayMs:120000,
   maxMs:150000
@@ -89,7 +88,7 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
   let found=0,withLinks=0;
   const began=Date.now();
   try{
-    while(row<=last&&created<MTS_PARTNER_ONBOARD.createBatch&&
+    while(row<=last&&
       Date.now()-began<MTS_PARTNER_ONBOARD.maxMs){
       if(mtsRoomsNormalize_(sh.getRange(row,partnerColumn).getDisplayValue())!==mtsRoomsNormalize_(name)){
         row++;continue;
@@ -285,7 +284,7 @@ function mtsPartnerOnboardFromMenu(){
       (continuing?'Продолжить существующее подключение?':'Начать подключение?')+
       (ref.tableId?'\n1. Импорт новых строк (порциями по 120).':
         '\n1. Без внешней таблицы: работаем со строками основного листа.')+
-      '\n2. Создание постоянных встреч (до 4 за проход, с автопродолжением).'+
+      '\n2. Создание постоянных встреч (по времени выполнения, с автопродолжением).'+
       (ref.tableId?'\n3. Проверка/повтор передачи ссылок.':
         '\n3. Передача во внешнюю таблицу не требуется.')+
       '\nНовых строк сейчас: '+plan.candidates.length+
