@@ -179,6 +179,45 @@ function mtsPartnerAddColumn_(sh,h,name){
   if(col>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
   sh.getRange(1,col).setValue(name);h[key]=col;return col;
 }
+/** Assign missing internal IDs, never replace an existing identity. The
+ * document lock is independent of the operation's script lock, so a sync
+ * that already holds the script lock may safely initialize registry metadata.
+ * Only our registry is written; external and master data remain untouched. */
+function mtsPartnerEnsureIds_(sh,options){
+  options=options||{};
+  const lock=LockService.getDocumentLock();
+  if(!lock||!lock.tryLock(10000))throw Error('Реестр партнёров занят; повторите операцию.');
+  try{
+    const h=mtsPartnerHeader_(sh),idCol=h[mtsPartnerNorm_(MTS_PARTNERS.partnerId)];
+    if(!idCol||!h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])return {assigned:0,missingNames:0};
+    const rows=mtsPartnerRows_(sh,h),ids=new Set(),names=new Set();
+    for(const r of rows){
+      const id=mtsPartnerGet_(r,h,MTS_PARTNERS.partnerId),name=mtsPartnerNorm_(mtsPartnerGet_(r,h,MTS_PARTNERS.partnerName));
+      if(id&&ids.has(id))throw Error('Повтор ID партнёра: '+id);
+      if(name&&names.has(name))throw Error('Повтор названия партнёра: '+name);
+      if(id)ids.add(id);if(name)names.add(name);
+    }
+    let assigned=0,missingNames=0;
+    for(const r of rows){
+      const url=mtsPartnerGet_(r,h,'таблица'),sheet=mtsPartnerGet_(r,h,'лист');
+      const name=mtsPartnerGet_(r,h,MTS_PARTNERS.partnerName);
+      if(!url&&!sheet&&!name)continue;
+      if(!name)missingNames++;
+      if(mtsPartnerGet_(r,h,MTS_PARTNERS.partnerId))continue;
+      if(!options.allowIncomplete&&(!name||url&&!sheet))continue;
+      if(!options.allowIncomplete&&['нет','false','0','отключен'].includes(mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да')))continue;
+      let id='';
+      for(let i=0;i<5;i++){id=Utilities.getUuid();if(id&&!ids.has(id))break;}
+      if(!id||ids.has(id))throw Error('Не удалось получить уникальный ID партнёра.');
+      const cell=sh.getRange(r.row,idCol);
+      if(cell.getDisplayValue().trim())continue;
+      cell.setNumberFormat('@');cell.setValue(id);ids.add(id);assigned++;
+    }
+    if(assigned&&typeof SpreadsheetApp.flush==='function')SpreadsheetApp.flush();
+    return {assigned,missingNames};
+  }finally{lock.releaseLock();}
+}
+
 function mtsPartnerEntries_(book) {
   const sh=book.getSheetByName(MTS_PARTNERS.registry);
   if(!sh)throw Error('Нет листа «МТС Партнёры»: нужны таблица, лист, активен.');
@@ -187,6 +226,13 @@ function mtsPartnerEntries_(book) {
      !h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)])
     throw Error('На листе «МТС Партнёры» нужны «таблица», «лист», «ID партнёра», «Партнёр». '+
       'Сначала выполните «Настроить список партнёров».');
+  const idKey=mtsPartnerNorm_(MTS_PARTNERS.partnerId);
+  // Lazy repair also covers pasted/imported rows that did not emit onEdit.
+  if(mtsPartnerRows_(sh,h).some(r=>!mtsPartnerGet_(r,h,idKey)&&
+    mtsPartnerGet_(r,h,MTS_PARTNERS.partnerName)&&
+    (!mtsPartnerGet_(r,h,'таблица')||mtsPartnerGet_(r,h,'лист'))&&
+    !['нет','false','0','отключен'].includes(mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да'))))
+    mtsPartnerEnsureIds_(sh);
   const entries=[],usedIds=new Set(),usedNames=new Set();
   const reserved=new Set(['таблица','лист','активен',
     mtsPartnerNorm_(MTS_PARTNERS.partnerId),mtsPartnerNorm_(MTS_PARTNERS.partnerName)]);
@@ -198,8 +244,9 @@ function mtsPartnerEntries_(book) {
     const active=mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да');
     if(!url&&!sheetName&&!partnerName&&!partnerId)continue;
     if(['нет','false','0','отключен'].includes(active))continue;
-    if(!partnerId||!partnerName||(url&&!sheetName))
-      throw Error('Строка '+r.row+' «МТС Партнёры»: нужны ID и имя партнёра, а при указании таблицы — название листа.');
+    if(!partnerName||url&&!sheetName)
+      throw Error('Строка '+r.row+' «МТС Партнёры»: нужно имя партнёра, а при указании таблицы — название листа.');
+    if(!partnerId)throw Error('Строка '+r.row+' «МТС Партнёры»: автоматическая выдача ID не завершена. Повторите операцию; вручную ID не вводите.');
     const normalized=mtsPartnerNorm_(partnerName);
     if(usedIds.has(partnerId)||usedNames.has(normalized))
       throw Error('Повтор ID или названия партнёра в «МТС Партнёры»: '+partnerName);
@@ -212,7 +259,7 @@ function mtsPartnerEntries_(book) {
       const sourceColumn=mtsPartnerGet_(r,h,key);
       if(sourceColumn)mapping[key]=sourceColumn;
     }
-    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName,
+    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName,registryRow:r.row,
       sourceType:url?sourceType:'none',mapping});
   }
   return entries;
@@ -319,32 +366,10 @@ function mtsPartnerSetup_(){
   const main=book.getSheetByName(mainName);
   if(!main)throw Error('Не найден основной лист: '+mainName);
   const mh=mtsPartnerHeader_(main);
-  const ids=new Set(),names=new Set();
-  for(const r of mtsPartnerRows_(registry,rh)){
-    const id=mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerId);
-    const name=mtsPartnerNorm_(mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName));
-    if(id&&ids.has(id))throw Error('Повтор ID партнёра: '+id);
-    if(name&&names.has(name))throw Error('Повтор названия партнёра: '+name);
-    if(id)ids.add(id);if(name)names.add(name);
-  }
   const idCol=mtsPartnerAddColumn_(registry,rh,MTS_PARTNERS.partnerId);
   const nameCol=mtsPartnerAddColumn_(registry,rh,MTS_PARTNERS.partnerName);
   registry.getRange(2,idCol,Math.max(1,registry.getMaxRows()-1),1).setNumberFormat('@');
-  let assigned=0,missingNames=0;
-  for(const r of mtsPartnerRows_(registry,rh)){
-    if(!mtsPartnerGet_(r,rh,'таблица')&&!mtsPartnerGet_(r,rh,'лист')&&
-       !mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName))continue;
-    if(!mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerId)){
-      let id='';
-      for(let i=0;i<3;i++){
-        id=Utilities.getUuid();
-        if(!ids.has(id))break;
-      }
-      if(ids.has(id))throw Error('Не удалось получить уникальный ID партнёра.');
-      registry.getRange(r.row,idCol).setValue(id);ids.add(id);assigned++;
-    }
-    if(!mtsPartnerGet_(r,rh,MTS_PARTNERS.partnerName))missingNames++;
-  }
+  const {assigned,missingNames}=mtsPartnerEnsureIds_(registry,{allowIncomplete:true});
   const mainCol=mtsPartnerAddColumn_(main,mh,MTS_PARTNERS.partnerName);
   const choices=registry.getRange(2,nameCol,Math.max(1,registry.getMaxRows()-1),1);
   const rule=SpreadsheetApp.newDataValidation().requireValueInRange(choices,true)

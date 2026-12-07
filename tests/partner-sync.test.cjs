@@ -68,7 +68,7 @@ function fixture({selectedRows=null}={}) {
       getProperty:k=>properties.get(k)||'',setProperty:(k,v)=>properties.set(k,v),
       deleteProperty:k=>properties.delete(k)
     })},
-    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}}),getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},
     Utilities:{getUuid:()=>'internal-partner-uuid-1'},
     Logger:{log:()=>{}},
     mtsMeetingMaster_:()=>main,
@@ -793,4 +793,38 @@ test('selected apply uses same scope: never overwrites teacher of unselected mee
  assert.equal(f.main.rows[1][1],'Петров Пётр Сергеевич');
  assert.equal(f.main.rows[2][1],'Сидоров Сергей',
    'unselected teacher must not be overwritten by the partner');
+});
+
+test('valid new partner automatically receives persistent ID on first registry read',()=>{
+  const f=fixture(),book=f.c.SpreadsheetApp.getActiveSpreadsheet();
+  f.registry.rows.push(['partner-test','Другой лист','да','','Партнёр Б']);
+  const before=JSON.stringify([f.main.rows,f.partner.rows,f.partnerSecond.rows]);
+  const entries=f.c.mtsPartnerEntries_(book);
+  assert.equal(entries[1].partnerId,'internal-partner-uuid-1');
+  assert.equal(entries[1].registryRow,3);
+  assert.equal(f.registry.rows[2][3],'internal-partner-uuid-1');
+  assert.equal(f.registry.rows[1][3],'partner-id-1');
+  f.c.Utilities.getUuid=()=>{throw Error('must not regenerate ID');};
+  assert.equal(f.c.mtsPartnerEntries_(book)[1].partnerId,'internal-partner-uuid-1');
+  assert.equal(JSON.stringify([f.main.rows,f.partner.rows,f.partnerSecond.rows]),before);
+});
+test('master-only new partner receives internal ID without a source spreadsheet',()=>{
+  const f=fixture();
+  f.registry.rows.push(['','','да','','Партнёр Б']);
+  const entries=f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet());
+  assert.equal(entries[1].sourceType,'none');
+  assert.equal(entries[1].partnerId,'internal-partner-uuid-1');
+});
+test('blank and disabled registry rows do not receive IDs during automatic initialization',()=>{
+  const f=fixture();
+  f.registry.rows.push(['','','','',''],['partner-test','Другой лист','нет','','Партнёр Б']);
+  assert.equal(f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()).length,1);
+  assert.equal(f.registry.rows[2][3],'');
+  assert.equal(f.registry.rows[3][3],'');
+});
+test('duplicate partner names are rejected before generating an ID',()=>{
+  const f=fixture();
+  f.registry.rows.push(['partner-test','Другой лист','да','','Партнёр А']);
+  assert.throws(()=>f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()),/Повтор названия/);
+  assert.equal(f.registry.rows[2][3],'');
 });
