@@ -75,6 +75,11 @@ function mtsAccountsResolveRow_(row,members){
     if(!member)throw Error('Аккаунт с email '+row.email+' не найден в организации.');
     return member;
   }
+  if(row.id){
+    const member=mtsAccountsMembers_(members).byId.get(String(row.id));
+    if(!member)throw Error('Аккаунт с ID '+row.id+' не найден в организации.');
+    return member;
+  }
   return mtsAccountsResolve_(row.name,members);
 }
 function mtsAccountsEnsureSheet_(){
@@ -238,7 +243,7 @@ function mtsAccountsRefreshFromMenu(){
     ui.alert('Реестр аккаунтов обновлён.\nПроверено существующих: '+r.updated+
       '\nСчётчиков перезаписано из API: '+r.updated+'; изменилось: '+r.countChanged+
       '\nПостоянных встреч у проверенных аккаунтов: '+r.totalMeetings+
-      (r.countChanges.length?'\nИзменения:\n'+r.countChanges.slice(0,10).map(x=>x.email+': '+(x.before||'пусто')+' → '+x.after).join('\n'):'\nЧисла совпали с API.')+
+      (r.countChanges.length?'\nИзменения:\n'+r.countChanges.slice(0,10).map(x=>x.email+': '+(x.before||'пусто')+' → '+x.after).join('\n'):'\nЧисла проверенных аккаунтов совпали с API.')+
       '\nПодтверждено разрешённых: '+r.eligible+
       '\nПропущено неоднозначных/ненайденных: '+r.warnings.length+
       (r.warnings.length?'\n'+r.warnings.slice(0,10).join('\n'):'')+
