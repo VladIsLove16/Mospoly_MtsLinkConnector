@@ -48,7 +48,7 @@ function fixture({rows=[['Тестовый организатор','','','Да',
     })},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
     PropertiesService:{getScriptProperties:()=>({
-      getProperty:key=>props.get(key)||null
+      getProperty:key=>props.get(key)||null,setProperty:(k,v)=>props.set(k,v)
     })},
     MTS_ROOMS:{standardLimit:10},
     mtsRoomsNormalize_:v=>String(v||'').toLowerCase().replace(/ё/g,'е')
@@ -197,14 +197,14 @@ test('creating a confirmed meeting updates only its owner usage in MTS Accounts'
   assert.equal(f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'}),true);
   assert.equal(f.rows()[0][4],'2','idempotent authoritative count');
 });
-test('count refresh never assigns an unverified account or lowers existing newer usage',()=>{
+test('count refresh never assigns an unverified account and corrects an inflated old usage',()=>{
   const f=fixture({rows:[['Комната 270','room270@example.org','1','Да','5']],
     meetings:[{createdByUser:{id:1}}]});
   assert.throws(()=>f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'different@example.org'}),
     /не найденному однозначно/);
   assert.equal(f.rows()[0][4],'5');
   f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'});
-  assert.equal(f.rows()[0][4],'5','eventual API lag must not reduce displayed count');
+  assert.equal(f.rows()[0][4],'1','authoritative count replaces an inflated old number');
 });
 
 test('numbered room search begins at 1, includes short and long numbers, excludes zero and unsafe numbers',()=>{
@@ -236,4 +236,49 @@ test('unrefreshed small room name reserves its account',()=>{
   const members=[{id:1,email:'r1@example.org',nickname:'Комната 001'},{id:2,email:'r2@example.org',nickname:'Комната 2'}];
   const f=fixture({rows:[['Комната 1','','','Нет','']],members,meetings:[]});
   assert.equal(f.ctx.mtsAccountsAppendFirstFree_(members,new Map()).number,2);
+});
+
+test('unrelated duplicate numbered rooms do not block verified owner, even when automatically selecting',()=>{
+ const members=[
+  {id:1,email:'one@example.org',nickname:'Комната 1'},
+  {id:2,email:'two@example.org',name:'Комната',secondName:'01'},
+  {id:3,email:'three@example.org',nickname:'Комната 3'}
+ ];
+ const f=fixture({members,rows:[['Комната 3','three@example.org','3','Да','9']],meetings:[{id:100,createdByUser:{id:3}}]});
+ const snapshot=f.ctx.mtsRoomsSnapshot_();
+ assert.equal(f.ctx.mtsRoomsChooseOwner_(snapshot,{row:101,account:''},null).id,'3');
+ assert.equal(f.ctx.mtsAccountsRefresh_().countChanged,1);
+ assert.equal(f.rows()[0][4],'1');
+ const finding=f.ctx.mtsAccountsNameConflicts_();
+ assert.equal(finding.total,1);
+ assert.match(finding.items[0].detail,/one@example.org \(ID 1\)/);
+ assert.match(finding.items[0].detail,/two@example.org \(ID 2\)/);
+ assert.equal(f.ctx.mtsAccountsFreeCandidates_(members,new Map()).candidates.length,0);
+});
+test('both same-number accounts can be authorized explicitly by email, but not by ambiguous name',()=>{
+ const members=[{id:1,email:'one@example.org',nickname:'Комната 1'},{id:2,email:'two@example.org',nickname:'Комната 01'}];
+ const f=fixture({members,rows:[['Комната 1','one@example.org','','Да',''],['Комната 01','two@example.org','','Да','']],meetings:[]});
+ assert.equal(f.ctx.mtsAccountsRefresh_().updated,2);
+ const snapshot=f.ctx.mtsRoomsSnapshot_();
+ assert.equal(f.ctx.mtsRoomsChooseOwner_(snapshot,{row:2,account:'two@example.org'},null).id,'2');
+ assert.throws(()=>f.ctx.mtsRoomsChooseOwner_(snapshot,{row:2,account:'Комната 1'},null),/one@example.org.*two@example.org/);
+ assert.throws(()=>f.ctx.mtsAccountsResolve_('Комната 1',members),/неоднозначно.*one@example.org.*two@example.org/);
+});
+test('manual refresh rewrites counts up and down, includes disabled accounts, and deduplicates exact session IDs',()=>{
+ const f=fixture({rows:[['Комната 270','room270@example.org','1','Да','8'],['Комната 271','room271@example.org','2','Нет','0']],
+ meetings:[{id:100,createdByUser:{id:1}},{id:100,createdByUser:{id:1}},{id:101,createdByUser:{id:2}},{id:102,createdByUser:{id:2}}]});
+ const r=f.ctx.mtsAccountsRefresh_();
+ assert.equal(r.countChanged,2);assert.equal(r.totalMeetings,3);
+ assert.deepEqual(f.rows().map(x=>[x[3],x[4]]),[['Да','1'],['Нет','2']]);
+ assert.equal(f.ctx.mtsAccountsRefresh_().countChanged,0);
+ assert.throws(()=>f.ctx.mtsAccountsCount_([{id:100,createdByUser:{id:1}},{id:100,createdByUser:{id:2}}]),/разных владельцев/);
+});
+test('confirmed creation reuses the owner verification snapshot and corrects old count without extra API calls',()=>{
+ const f=fixture({rows:[['Комната 270','room270@example.org','1','Да','15']],
+ meetings:[{id:100,createdByUser:{id:1}},{id:101,createdByUser:{id:1}}]});
+ const snapshot=f.ctx.mtsRoomsVerifyOwner_('101','1');
+ const n=f.calls.length;
+ assert.equal(f.ctx.mtsAccountsRefreshCreatedOwner_({id:'1',email:'room270@example.org'},snapshot),true);
+ assert.equal(f.calls.length,n);
+ assert.equal(f.rows()[0][4],'2');
 });

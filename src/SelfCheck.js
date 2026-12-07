@@ -138,6 +138,20 @@ function mtsSelfCheck(){
     const control=()=>summary||(summary=mtsMonitorCollect_(book));
     const main=()=>rows||(rows=mtsSelfCheckRows_(book.getSheetByName('МТС Записи')));
     const checks=[
+      ['Счётчики постоянных встреч','МТС Аккаунты и свежий GET /eventsessions/endless',()=>{
+        if(!book.getSheetByName('МТС Аккаунты'))return mtsSelfCheckResult_('Нет данных','Лист аккаунтов отсутствует.');
+        const {rows}=mtsAccountsRead_(),members=mtsAccountsMembers_(mtsRoomsListAll_('organization/members'));
+        const counts=mtsAccountsCount_(mtsRoomsListAll_('eventsessions/endless'));
+        let verified=0,total=0;const mismatches=[],unknown=[];
+        for(const r of rows){
+          const m=members.byEmail.get(r.email);
+          if(!m||String(m.id)!==r.id){unknown.push('строка '+r.row);continue;}
+          const actual=counts.get(r.id)||0;verified++;total+=actual;
+          if(String(r.raw[4]??'').trim()!==String(actual))mismatches.push(r.email+': '+(r.raw[4]||'пусто')+' → '+actual);
+        }
+        const detail='Проверено '+verified+' из '+rows.length+'; встреч '+total+'; расхождений '+mismatches.length+'; не подтверждено аккаунтов '+unknown.length+'. '+mismatches.slice(0,5).join('; ');
+        return mtsSelfCheckResult_(mismatches.length?'Не пройдено':unknown.length?'Ограничено':verified?'Проверено':'Нет данных',detail,'Только чтение. Для исправления — Настройки → Аккаунты и комнаты → Обновить аккаунты из МТС Линк.');
+      }],
       ['Сверка очереди всех реестров','Свежая очередь МТС и локальные ID',()=>{
         const snapshot=new Map();
         // Use the canonical queue renderer for stable identity fields.

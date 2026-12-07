@@ -265,6 +265,25 @@ function mtsMonitorCollect_(book){
     }
   }
   mtsMonitorSecondary_(book,push,queueSnapshot);
+  // Last successful members snapshot, refreshed by account refresh/creation.
+  // Never query MTS or modify the registry while merely viewing monitoring.
+  if(typeof mtsAccountsNameConflicts_==='function'){
+    try{
+      const s=mtsAccountsNameConflicts_();
+      if(s&&Array.isArray(s.items)){
+        for(const x of s.items){
+          push('Проблема','Аккаунты','МТС Аккаунты','Комната '+x.number,'Неоднозначное имя комнаты',
+            'Совпадение имени — не блокирует email/ID',
+            x.total+' аккаунта: '+x.detail,'Если нужен этот аккаунт, укажите точный email; автоматическое добавление пропускает этот номер.');
+          if(s.at&&Number.isFinite(Date.parse(s.at)))rows[rows.length-1][8]=Utilities.formatDate(new Date(s.at),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+        }
+        if(s.total>s.items.length)push('Проблема','Аккаунты','МТС Аккаунты','—','Другие совпадения',
+          'Неоднозначные номера: '+(s.total-s.items.length),'Показаны первые '+s.items.length+' совпадений.',
+          'Диагностика → Проверить API и сотрудников');
+      }
+    }catch(e){push('Проблема','Аккаунты','МТС Аккаунты','—','Диагностика имён',
+      'Не удалось прочитать результаты сверки',e.message||e,'Настройки → Аккаунты и комнаты → Обновить аккаунты из МТС Линк');}
+  }
   // The access plan is the source of truth; do not write directly to this view.
   if(typeof mtsRecAccessMonitorRows_==='function'){
     try{
