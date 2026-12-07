@@ -23,8 +23,7 @@ function mtsPartnerOnboardSelection_(){
   const h=mtsPartnerHeader_(sh);
   const entry=mtsPartnerRows_(sh,h).find(r=>r.row===selected.getRow());
   if(!entry)throw Error('Не найдена выбранная строка партнёра.');
-  const id=mtsPartnerGet_(entry,h,MTS_PARTNERS.partnerId);
-  const ref=mtsPartnerEntries_(book).find(r=>r.partnerId===id);
+  const ref=mtsPartnerEntries_(book).find(r=>r.registryRow===selected.getRow());
   if(!ref)throw Error('Партнёр не найден или отключён в реестре.');
   return ref;
 }
