@@ -492,11 +492,15 @@ test('partner without spreadsheet URL is valid master-only and imports no foreig
   assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),false);
 });
 
-test('a URL with no sheet name remains an explicit registry error',()=>{
+test('URL without sheet name leaves external operations unconfigured without blocking partner',()=>{
   const f=fixture();
   f.registry.rows[1][1]='';
-  assert.throws(()=>f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()),
-    /при указании таблицы — название листа/);
+  const ref=f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet())[0];
+  assert.equal(ref.tableId,'');
+  assert.match(ref.sourceNote,/без названия листа/);
+  const plan=f.c.mtsPartnerImportPlan_({partnerId:ref.partnerId});
+  assert.equal(plan.diagnostics.sourcesSkipped,1);
+  assert.equal(plan.conflicts.length,0);
 });
 
 test('partner link delivery is mirrored to MTS journal with filterable operation',()=>{
@@ -827,4 +831,48 @@ test('duplicate partner names are rejected before generating an ID',()=>{
   f.registry.rows.push(['partner-test','Другой лист','да','','Партнёр А']);
   assert.throws(()=>f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet()),/Повтор названия/);
   assert.equal(f.registry.rows[2][3],'');
+});
+
+test('unfilled optional mapping and absent link column permit import without writing external data',()=>{
+  const f=fixture();
+  f.partner.rows[0]=['Предмет','Педагог','Почта'];
+  f.partner.rows[1]=['Новая дисциплина','Петров','petrov@example.edu'];
+  f.registry.rows[0].push('дисциплина','преподаватель','почта преподавателя','ссылка','почта менеджеров преподавателя');
+  f.registry.rows[1].push('Предмет','Педагог','Почта','','');
+  const before=JSON.stringify(f.partner.rows);
+  const plan=f.c.mtsPartnerImportPlan_();
+  assert.equal(plan.conflicts.length,0);
+  assert.equal(plan.diagnostics.missingColumns,0);
+  assert.equal(plan.diagnostics.deliverySources,0);
+  assert.equal(plan.candidates.length,1);
+  assert.equal(f.c.mtsPartnerImportApply_(plan).imported,1);
+  assert.equal(JSON.stringify(f.partner.rows),before);
+  assert.equal(f.c.mtsPartnerPushLinkForRow_(f.main,2),false);
+});
+test('draft registry row without name does not block valid partners',()=>{
+  const f=fixture();
+  f.registry.rows.push(['partner-test','','да','','']);
+  const refs=f.c.mtsPartnerEntries_(f.c.SpreadsheetApp.getActiveSpreadsheet());
+  assert.equal(refs.length,1);
+  assert.equal(f.registry.rows[2][3],'');
+});
+test('exact URL matching still synchronizes populated fields when teacher column is missing',()=>{
+  const f=fixture();
+  f.partner.rows[0]=['дисциплина','ссылка'];
+  f.partner.rows[1]=['Новое название','https://meet.example/42'];
+  const r=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(r.conflicts.length,0);
+  assert.equal(f.main.rows[1][0],'Новое название');
+  assert.equal(f.main.rows[1][1],'Иванов');
+});
+test('blank optional source values do not erase existing main values',()=>{
+  const f=fixture();
+  f.partner.rows[1][4]='https://meet.example/42';
+  f.partner.rows[1][3]='';
+  f.registry.rows[0].push('почта менеджеров преподавателя');
+  f.registry.rows[1].push('почта менеджеров преподавателя');
+  const r=f.c.mtsPartnerRun_({dryRun:false,scope:'all'});
+  assert.equal(r.conflicts.length,0);
+  assert.equal(f.main.rows[1][3],'manager@example.edu');
+  assert.equal(r.warnings.some(x=>x.includes('поле «почта менеджеров преподавателя» пусто')),false);
 });

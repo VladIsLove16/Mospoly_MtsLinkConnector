@@ -124,15 +124,22 @@ test('readable empty partner sheet is reported with warning in the shared audit'
   assert.equal(s.calls.filter(c=>c==='create').length,0);
 });
 
-test('mapping missing required source columns halts onboarding before meetings',()=>{
+test('missing source columns are warnings and onboarding continues with usable master rows',()=>{
   const s=scenario();
   s.c.mtsPartnerImportPlan_=()=>({
     candidates:[],conflicts:[],
-    diagnostics:{sourcesRead:1,sourceFailures:0,missingColumns:1,sourceRows:3},
-    warnings:['Example: нет настроенных дисциплины, преподавателя или ссылки.']
+    diagnostics:{sourcesRead:1,sourceFailures:0,missingColumns:1,sourceRows:3,deliverySources:0},
+    warnings:['Example: часть полей не сопоставлена.']
   });
-  assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/обязательные столбцы/);
-  assert.equal(s.c.mtsPartnerOnboardRead_().status,'error');
+  const result=s.c.mtsPartnerOnboardContinue();
+  assert.equal(result.phase,'create');
+  assert.equal(result.deliveryAvailable,false);
+  assert.equal(result.status,'pending');
+  assert.match(result.issues.join(' '),/не сопоставлена/);
+  const completed=s.c.mtsPartnerOnboardContinue();
+  assert.equal(completed.phase,'done');
+  assert.equal(completed.created,2);
+  assert.equal(s.calls.includes('deliver'),false);
 });
 
 test('master-only partner skips import and link delivery but still creates meetings',()=>{

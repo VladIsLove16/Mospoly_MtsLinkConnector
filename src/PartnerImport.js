@@ -19,7 +19,7 @@ function mtsPartnerImportPlan_(opts){
   const masters=mtsPartnerRows_(main,mh),warnings=[],conflicts=[],candidates=[];
   const diagnostics={sourcesRead:0,sourceFailures:0,sourceRows:0,
     rowsWithData:0,missingColumns:0,existingMasterRows:0,mergedValuesExpanded:0,
-    skippedIncomplete:0,sourcesSkipped:0};
+    skippedIncomplete:0,sourcesSkipped:0,deliverySources:0};
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
@@ -46,6 +46,7 @@ function mtsPartnerImportPlan_(opts){
   for(const ref of entries){
     if(!ref.tableId){
       diagnostics.sourcesSkipped++;
+      if(ref.sourceNote)warnings.push(ref.partnerName+': '+ref.sourceNote);
       continue; // No external source: create meetings from existing master rows.
     }
     let source;
@@ -57,11 +58,13 @@ function mtsPartnerImportPlan_(opts){
     diagnostics.mergedValuesExpanded+=Number(source.mergedValuesExpanded||0);
     warnings.push(...source.warnings);
     const h=source.h;
-    if(!h['дисциплина']||!h['преподаватель']||!h['ссылка']){
+    if(h['ссылка']&&source.columnMap&&source.columnMap['ссылка'])diagnostics.deliverySources++;
+    if(!h['дисциплина']||!h['преподаватель']){
       diagnostics.missingColumns++;
-      warnings.push(ref.partnerName+': нет настроенных дисциплины, преподавателя или ссылки.');
-      continue;
+      warnings.push(ref.partnerName+': часть данных для создания встреч не сопоставлена; неполные строки будут пропущены.');
     }
+    // Missing link column is valid for importing new rows. Link delivery is
+    // a separate optional operation; never invent a destination column.
     const unmatched=new Map();
     for(const p of source.rows){
       const title=mtsPartnerGet_(p,h,'дисциплина');
@@ -82,8 +85,7 @@ function mtsPartnerImportPlan_(opts){
         const value=field==='почта преподавателя'?
           ((p.contactEmails&&p.contactEmails[0])||mtsPartnerEmails_(raw)[0]||''):raw;
         if(value)fields[field]=value;
-        else if(ref.mapping&&ref.mapping[field])warnings.push(ref.partnerName+
-          ', строка '+p.row+': поле «'+field+'» пусто.');
+        // Empty source fields do not need a value and are not imported.
       }
       fields[mtsPartnerNorm_(MTS_PARTNERS.partnerName)]=ref.partnerName;
       let link='';

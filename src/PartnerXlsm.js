@@ -143,9 +143,10 @@ function mtsXlsmMatrix_(blobs,sheetName){
   });
   return rows;
 }
-function mtsXlsmField_(header,pattern,name){
+function mtsXlsmField_(header,pattern,name,optional=false){
   const found=[];
   header.forEach((x,i)=>{if(pattern.test(mtsPartnerNorm_(x)))found.push(i);});
+  if(optional&&!found.length)return -1;
   if(found.length!==1)throw Error('В Excel нужен один столбец «'+name+'»: найдено '+found.length+'.');
   return found[0];
 }
@@ -163,11 +164,11 @@ function mtsPartnerXlsmRows_(fileId,sheetName){
   const first=rows.find(r=>r.row===1);
   if(!first)throw Error('В Excel нет строки 1 с заголовками.');
   const h=first.values;
-  const subject=mtsXlsmField_(h,/^наименование дисциплины\/практики/,'Наименование дисциплины/практики');
-  const teacher=mtsXlsmField_(h,/^ппс$/,'ППС');
-  const contact=mtsXlsmField_(h,/^контакт$/,'Контакт');
-  const link=mtsXlsmField_(h,/^постоянная ссылка.*мтс.?линк$/,'Постоянная ссылка ... МТС-Линк');
-  const expanded=mtsXlsmExpandMergedColumns_(rows,new Set([subject,teacher,contact]));
+  const subject=mtsXlsmField_(h,/^наименование дисциплины\/практики/,'Наименование дисциплины/практики',true);
+  const teacher=mtsXlsmField_(h,/^ппс$/,'ППС',true);
+  const contact=mtsXlsmField_(h,/^контакт$/,'Контакт',true);
+  const link=mtsXlsmField_(h,/^постоянная ссылка.*мтс.?линк$/,'Постоянная ссылка ... МТС-Линк',true);
+  const expanded=mtsXlsmExpandMergedColumns_(rows,new Set([subject,teacher,contact].filter(i=>i>=0)));
   const result=rows.filter(r=>r.row>1).map(r=>({row:r.row,
     title:String(r.values[subject]||'').trim(),
     teacher:String(r.values[teacher]||'').trim(),
@@ -176,6 +177,9 @@ function mtsPartnerXlsmRows_(fileId,sheetName){
     linkMismatch:mtsXlsmMismatch_(r.linkMeta?.[link])
   })).filter(r=>r.title||r.teacher||r.link);
   result.mergedValuesExpanded=expanded;
+  result.columnMap={};
+  for(const [key,i] of Object.entries({'дисциплина':subject,'преподаватель':teacher,'почта преподавателя':contact,'ссылка':link}))
+    if(i>=0)result.columnMap[key]=i+1;
   return result;
 }
 
