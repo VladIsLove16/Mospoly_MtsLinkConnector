@@ -204,7 +204,7 @@ function mtsPartnerEnsureIds_(sh,options){
       if(!url&&!sheet&&!name)continue;
       if(!name)missingNames++;
       if(mtsPartnerGet_(r,h,MTS_PARTNERS.partnerId))continue;
-      if(!options.allowIncomplete&&(!name||url&&!sheet))continue;
+      if(!options.allowIncomplete&&!name)continue;
       if(!options.allowIncomplete&&['нет','false','0','отключен'].includes(mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да')))continue;
       let id='';
       for(let i=0;i<5;i++){id=Utilities.getUuid();if(id&&!ids.has(id))break;}
@@ -230,7 +230,6 @@ function mtsPartnerEntries_(book) {
   // Lazy repair also covers pasted/imported rows that did not emit onEdit.
   if(mtsPartnerRows_(sh,h).some(r=>!mtsPartnerGet_(r,h,idKey)&&
     mtsPartnerGet_(r,h,MTS_PARTNERS.partnerName)&&
-    (!mtsPartnerGet_(r,h,'таблица')||mtsPartnerGet_(r,h,'лист'))&&
     !['нет','false','0','отключен'].includes(mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да'))))
     mtsPartnerEnsureIds_(sh);
   const entries=[],usedIds=new Set(),usedNames=new Set();
@@ -244,8 +243,7 @@ function mtsPartnerEntries_(book) {
     const active=mtsPartnerNorm_(mtsPartnerGet_(r,h,'активен')||'да');
     if(!url&&!sheetName&&!partnerName&&!partnerId)continue;
     if(['нет','false','0','отключен'].includes(active))continue;
-    if(!partnerName||url&&!sheetName)
-      throw Error('Строка '+r.row+' «МТС Партнёры»: нужно имя партнёра, а при указании таблицы — название листа.');
+    if(!partnerName)continue; // Draft row: no partner identity, no operation.
     if(!partnerId)throw Error('Строка '+r.row+' «МТС Партнёры»: автоматическая выдача ID не завершена. Повторите операцию; вручную ID не вводите.');
     const normalized=mtsPartnerNorm_(partnerName);
     if(usedIds.has(partnerId)||usedNames.has(normalized))
@@ -259,8 +257,10 @@ function mtsPartnerEntries_(book) {
       const sourceColumn=mtsPartnerGet_(r,h,key);
       if(sourceColumn)mapping[key]=sourceColumn;
     }
-    entries.push({tableId:idMatch?idMatch[1]:url,sheetName,partnerId,partnerName,registryRow:r.row,
-      sourceType:url?sourceType:'none',mapping});
+    const sourceReady=!!(url&&sheetName);
+    entries.push({tableId:sourceReady?(idMatch?idMatch[1]:url):'',sheetName,partnerId,partnerName,registryRow:r.row,
+      sourceType:sourceReady?sourceType:'none',mapping,
+      ...(url&&!sheetName?{sourceNote:'Внешняя таблица указана без названия листа; внешние операции пропущены.'}:{})});
   }
   return entries;
 }
@@ -402,10 +402,7 @@ function mtsPartnerCheckUnlinked_(){
     try{
       const source=mtsPartnerSource_(ref),h=source.h;
       issues.push(...source.warnings);
-      if(!h['ссылка']||!h['преподаватель']||!h['дисциплина']){
-        issues.push(ref.partnerName+': не настроены все основные столбцы; проверка пропущена.');
-        continue;
-      }
+      if(!h['ссылка']||!h['преподаватель']||!h['дисциплина'])continue; // Not enough columns for this specific check.
       const occurrences=new Map();
       for(const p of source.rows){
         if(!p.key||mtsPartnerGet_(p,h,'ссылка'))continue;
@@ -485,8 +482,7 @@ function mtsPartnerPushLinkForRow_(sh,row){
   if(!ref)throw Error('Партнёр '+name+' не найден или отключён в реестре.');
   if(!ref.tableId)return false; // Meeting link remains in our master workbook.
   const partner=mtsPartnerSource_(ref),ph=partner.h;
-  if(!ph['ссылка']||!partner.columnMap['ссылка'])
-    throw Error('У партнёра не настроен доступный столбец «ссылка».');
+  if(!ph['ссылка']||!partner.columnMap['ссылка'])return false; // No delivery target; keep master link.
   if(partner.rows.some(p=>p.linkMismatch))throw Error('У партнёра есть рассогласованные гиперссылки Excel. Сначала исправьте их через «МТС Контроль».');
   const matches=partner.rows.filter(p=>{
     const value=mtsPartnerGet_(p,ph,'ссылка');
@@ -538,8 +534,7 @@ function mtsPartnerReplaceLinkForRow_(sh,row,oldLink,newLink){
   if(!ref)throw Error('Партнёр «'+name+'» отсутствует в реестре или отключён.');
   if(!ref.tableId)return {updated:false,reason:'внешняя таблица не указана'};
   const source=mtsPartnerSource_(ref),ph=source.h;
-  if(!ph['ссылка']||!source.columnMap['ссылка'])
-    throw Error('У партнёра не настроена колонка ссылки.');
+  if(!ph['ссылка']||!source.columnMap['ссылка'])return {updated:false,reason:'столбец ссылки не настроен'};
   const oldKey=mtsPartnerLink_(oldLink),newKey=mtsPartnerLink_(newLink);
   // When just the query, fragment, trailing slash or letter case changes,
   // canonical meeting keys are equal. In that case match the exact old URL.
@@ -625,7 +620,7 @@ function mtsPartnerDeliver_(scope){
           errors.push('Строка '+row+': сначала привяжите встречу к проверенным ID.');continue;
         }
         if(mtsPartnerPushLinkForRow_(sh,row))sent++;
-        else{skipped++;errors.push('Строка '+row+': партнёр не указан.');}
+        else{skipped++;} // No configured destination or insufficient local metadata.
       }catch(e){errors.push('Строка '+row+': '+String(e.message||e));}
     }
     if(scope==='all'){
@@ -731,10 +726,8 @@ function mtsPartnerPlan_(opts){
       const source=mtsPartnerSource_(ref);
       ({sh,h,rows,readOnly,columnMap}=source);
       warnings.push(...source.warnings);
-      if(!h['дисциплина']||!h['преподаватель']||!h['ссылка']){
-        warnings.push('Партнёр '+ref.partnerName+': не настроены необходимые столбцы; пропущен.');
-        continue;
-      }
+      // Existing URL is sufficient for a scoped exact match. Without URL,
+      // require the existing teacher/subject signature and never guess.
     }catch(e){conflicts.push('Партнёр '+ref.partnerName+': '+String(e.message||e));continue;}
     const unlinkedCounts=new Map();
     for(const r of rows){
@@ -901,11 +894,10 @@ function mtsPartnerPlan_(opts){
         }
         // Empty partner values cannot erase master data.
         if(source&&source!==dest)ops.push({side:'master',field,value:source});
-        else if(!source&&ref.mapping&&ref.mapping[field])
-          warnings.push(ref.partnerName+', строка '+p.row+': поле «'+field+'» пусто; сохранено старое значение.');
+        // Blank optional values are normal and do not erase or flag master fields.
       }
       const masterLink=mtsPartnerGet_(m,mh,'ссылка');
-      if(masterLink&&!link&&opts.deliverMissingLinks===true&&
+      if(masterLink&&!link&&ph['ссылка']&&item.columnMap['ссылка']&&opts.deliverMissingLinks===true&&
          mtsPartnerVerifiedMasterLink_(m,main,mh)){
         ops.push({side:'partner',field:'ссылка',value:masterLink});
       }else if(masterLink&&link&&mtsPartnerLink_(masterLink)!==link){
