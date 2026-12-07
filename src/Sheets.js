@@ -29,9 +29,9 @@ function mtsRoomsSelectedRow_() {
 function mtsRoomsCell_(sh, row, column) {
   return column ? sh.getRange(row, column).getDisplayValue().trim() : '';
 }
-function mtsRoomsRow_(sh, row, map) {
+function mtsRoomsRow_(sh, row, map, displayRow) {
   const values = name => (map[name] || [])
-    .map(column => mtsRoomsCell_(sh, row, column)).filter(Boolean);
+    .map(column => displayRow?String(displayRow[column-1]??'').trim():mtsRoomsCell_(sh, row, column)).filter(Boolean);
   const extract = texts => [...new Set(
     (texts.join(' ').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [])
       .map(v => v.toLowerCase()))];
