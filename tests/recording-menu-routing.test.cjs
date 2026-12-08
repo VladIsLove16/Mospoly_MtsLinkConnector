@@ -26,6 +26,8 @@ test('common conversion menu dispatches by active sheet, never switches from com
  name='Комиссионные записи';
  assert.equal(ctx.mtsRecMenuDispatch_('convert','selected'),'commission:convert:selected');
  assert.equal(ctx.mtsRecMenuDispatch_('check','all'),'commission:check:all');
- assert.throws(()=>ctx.mtsRecMenuDispatch_('upload','selected'),/Комиссионные записи/);
- assert.deepEqual(calls,['main:selected','archive:selected','archive:all','archive:upload:all','commission:convert:selected','commission:check:all']);
+ ctx.mtsCommissionYdMenu_=(sh,scope,action)=>{calls.push('commission:'+action+':'+scope);return 'commission:'+action+':'+scope;};
+ assert.equal(ctx.mtsRecMenuDispatch_('upload','selected'),'commission:upload:selected');
+ assert.equal(ctx.mtsRecMenuDispatch_('storageCheck','all'),'commission:storageCheck:all');
+ assert.deepEqual(calls,['main:selected','archive:selected','archive:all','archive:upload:all','commission:convert:selected','commission:check:all','commission:upload:selected','commission:storageCheck:all']);
 });
