@@ -366,7 +366,9 @@ function mtsCommissionRetryCanceled_(book,c,old,history){
   if(reconciled)return reconciled;
   if(!/^cancell?ed$/i.test(c.get('Статус конвертации')))throw Error('Старая конвертация больше не canceled.');
   if(c.get('MP4 ссылка')||c.get('Облако Mail: путь')||c.get('Облако Mail: операция')||
-     c.get('Облако Mail: ссылка')||c.get('Облако Mail: статус')==='Загружено')
+     c.get('Облако Mail: ссылка')||c.get('Облако Mail: статус')==='Загружено'||
+      mtsRecRetryOptional_(c,'Яндекс: путь')||mtsRecRetryOptional_(c,'Яндекс: операция')||
+      mtsRecRetryOptional_(c,'Яндекс: статус')==='Загружено')
     throw Error('Есть MP4 или следы архивирования; повтор запрещён.');
   mtsRecRetryLocalUnique_(c,rid,old);
   for(const name of ['МТС Записи','МТС Архив записей']){
