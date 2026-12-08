@@ -109,7 +109,7 @@ function mtsManualConversionDispatch_(job){
     if(sh.getName()!==MTS_REC.sheetName)throw Error('Неверный реестр.');
     const result=mtsBulkConvertLocked_(mtsManualConversionMainSelection_(sh,job.payload));
     return {detail:'Новых запусков: '+result.started+'; пропущено: '+result.skipped,
-      warnings:result.issues||[]};
+      warnings:[...(result.issues||[]),...(result.reasons||[])]};
   }
   if(job.kind==='commission'){
     if(sh.getName()!==MTS_COMMISSION.sheet)throw Error('Неверный комиссионный реестр.');
@@ -172,10 +172,20 @@ function mtsManualConversionCancel_(kind){
   return mtsManualConversionMeta_(()=>{
     let count=0;
     for(const job of mtsManualConversionJobs_()){
-      if(job.kind!==kind||job.status!=='pending')continue;
+      if(kind&&job.kind!==kind||job.status!=='pending')continue;
       mtsManualConversionProps_().deleteProperty(job.key);count++;
       mtsManualConversionAudit_(job,'отменено','Ручной запрос отменён до выполнения.');
     }
     mtsManualConversionClean_();return count;
   });
+}
+
+function mtsManualConversionCancelFromMenu(){
+  const ui=SpreadsheetApp.getUi(),jobs=mtsManualConversionJobs_().filter(j=>j.status==='pending');
+  if(!jobs.length){ui.alert('Нет отложенных ручных запросов.');return {canceled:0};}
+  if(ui.alert('Отменить отложенные запросы',
+    'Отменить '+jobs.length+' ожидающих ручных запросов? Уже начатые операции и MP4 в МТС не отменяются.',
+    ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
+  const count=mtsManualConversionCancel_();
+  ui.alert('Отменено отложенных запросов: '+count+'.');return {canceled:count};
 }
