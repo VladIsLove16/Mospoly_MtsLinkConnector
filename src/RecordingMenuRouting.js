@@ -11,7 +11,8 @@ function mtsRecMenuDispatch_(action,scope){
     throw Error('Это диагностический лист. Для конвертации, проверки или загрузки откройте нужный реестр записей.');
   if(name==='Комиссионные записи'){
     if(action==='convert'||action==='check')return mtsCommissionMenu_(action,scope);
-    throw Error('Комиссионные записи: загрузка в Облако Mail ещё не подключена. Другой лист не изменён.');
+    if((action==='upload'||action==='storageCheck')&&typeof mtsCommissionYdMenu_==='function')return mtsCommissionYdMenu_(sh,scope,action);
+    throw Error('Комиссионные записи: неизвестная или недоступная операция. Другой лист не изменён.');
   }
   if(name==='МТС Архив записей'){
     if(action==='convert')return scope==='selected'?mtsArchiveQueueStartSelected():mtsArchiveQueueStart();
