@@ -11,7 +11,7 @@ const MTS_YD_RETRY=Object.freeze({
 function mtsYdRetryKey_(c){
   const id=String(c.get('ID записи')||'');
   if(!/^\d+$/.test(id))throw Error('Автоповтор Яндекса: нет числового ID записи.');
-  return MTS_YD_RETRY.prefix+id;
+  return MTS_YD_RETRY.prefix+(c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='Комиссионные записи'?'COMMISSION_':'')+id;
 }
 function mtsYdRetryState_(c){
   const raw=PropertiesService.getScriptProperties().getProperty(mtsYdRetryKey_(c));

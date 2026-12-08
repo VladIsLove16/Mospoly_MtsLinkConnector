@@ -172,6 +172,7 @@ function mtsRecordingScheduleWindow_(date){
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
 function mtsRecordingSchedulePending_(allowed){
   allowed=allowed||mtsRecordingScheduleModes_();
+  if(typeof mtsCommissionYdPending_==='function'&&mtsCommissionYdPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
   if(!sh||sh.getLastRow()<2)return false;
@@ -273,6 +274,10 @@ function mtsRecordingScheduleRun_(mode){
     const ctx={index:(allowed.convert||mode==='discover'||doDiscover)?
       mtsAutoIndex_():new Map(),deadline:Date.now()+MTS_RECORD_SCHEDULE.maxMs};
     const report={mode,at:new Date().toISOString()};
+    if(mode==='poll'&&typeof mtsCommissionYdPending_==='function'&&mtsCommissionYdPending_(SpreadsheetApp.getActiveSpreadsheet())){
+      try{report.commissionYandex=mtsCommissionYdRun_(SpreadsheetApp.getActiveSpreadsheet(),Math.min(ctx.deadline-30000,Date.now()+65000));}
+      catch(e){log('ошибка','Комиссионные записи: '+mtsYdSafeFailureText_(e.message||e));}
+    }
     // No partner sync, no meeting creation/updates, no public link publishing.
     if(doDiscover){
       report.discover=mtsAutoDiscover_(ctx);
@@ -304,7 +309,8 @@ function mtsRecordingScheduleRun_(mode){
       ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
       ', повторов Яндекса: '+(report.upload?.retried||0)+
       ', проверено загрузок: '+(report.uploadCheck?.checked||0)+
-      ', подтверждено загрузок: '+(report.uploadCheck?.done||0));
+      ', подтверждено загрузок: '+(report.uploadCheck?.done||0)+
+      (report.commissionYandex?'; комиссионные — отправлено '+report.commissionYandex.submitted+', подтверждено '+report.commissionYandex.confirmed+', ошибок '+report.commissionYandex.errors:''));
     return report;
   }catch(e){
     // A failing owner query must not hammer the API at every poll.

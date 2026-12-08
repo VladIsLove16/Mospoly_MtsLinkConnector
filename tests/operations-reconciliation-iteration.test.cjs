@@ -35,7 +35,7 @@ function retryFixture(unknown){
  const values={'ID записи':'2','ID сессии':'3','ID конвертации':'1','Статус конвертации':'canceled'};
  const row={get:k=>values[k]||'',set:(k,v)=>values[k]=v};let posts=0;
  const c=ctx(['CommissionRecordings.js'],{PropertiesService:{getScriptProperties:()=>props},SpreadsheetApp:{flush:()=>{}},
-  mtsRecRetryLocalUnique_:()=>{},mtsArchiveExpState_:()=>null,mtsArchiveExpActive_:()=>false,mtsRecRetryVerifySource_:()=>{},
+  mtsRecRetryOptional_:(c,k)=>c.get(k),mtsRecRetryLocalUnique_:()=>{},mtsArchiveExpState_:()=>null,mtsArchiveExpActive_:()=>false,mtsRecRetryVerifySource_:()=>{},
   mtsRoomsItems_:x=>x,mtsRecTimingStart_:()=>{},mtsArchiveMetaError_:e=>e.message,
   mtsRecPostRejection_:()=>({kind:'unknown'}),mtsRoomsApi_:(method,route)=>{if(method==='post'){posts++;if(unknown)throw Error('timeout');return {id:4};}return route==='records/conversions/1'?{state:'canceled'}:[];}});
  c.mtsCommissionRemember_(book,'2','3','1');

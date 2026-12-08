@@ -313,9 +313,9 @@ function mtsYdEnsureFolder_(folder) {
 function mtsYdArchiveContext_(c) {
   return c&&c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='МТС Архив записей';
 }
+function mtsYdCommissionContext_(c){return c&&c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='Комиссионные записи';}
 function mtsYdContextFolder_(c) {
-  if(c&&c.sh&&typeof c.sh.getName==='function'&&c.sh.getName()==='Комиссионные записи')
-    throw Error('Для комиссионных записей требуется Облако Mail.');
+  if(mtsYdCommissionContext_(c))return mtsCommissionYdFolder_();
   return mtsYdArchiveContext_(c)?mtsArchiveYdConfig_().folder:mtsYdFolder_();
 }
 function mtsYdAssertContextPath_(c,path) {
@@ -353,6 +353,13 @@ function mtsYdSource_(c) {
 function mtsYdSubmit_(c, quiet) {
   const dest = c.get('Яндекс: путь') || mtsYdDestination_(c);
   const folder=mtsYdAssertContextPath_(c,dest);
+  let commissionSource='';
+  if(mtsYdCommissionContext_(c)){
+    const root=mtsYdGetResource_(mtsYdFolder_());
+    if(!root||root.type!=='dir')throw Error('Настроенная основная папка Яндекса недоступна.');
+    commissionSource=mtsYdSource_(c);
+    if(!(Number(c.get('Размер MP4, байт'))>0))throw Error('МТС не подтвердил размер MP4.');
+  }
   if(mtsYdArchiveContext_(c)){
     // Archive directory must already exist and be readable; never create a
     // new folder or fall back to the main folder. Verify exact source size.
@@ -367,7 +374,7 @@ function mtsYdSubmit_(c, quiet) {
     if (!quiet) SpreadsheetApp.getUi().alert('Файл уже найден на Яндекс Диске. Новая загрузка не отправлялась.');
     return;
   }
-  const sourceUrl = mtsYdSource_(c);
+  const sourceUrl = commissionSource||mtsYdSource_(c);
   c.set('Яндекс: статус', 'Запрос отправлен — проверить');
   c.set('Яндекс: ошибка', '');
   SpreadsheetApp.flush();
@@ -455,7 +462,7 @@ function mtsYdProbeFailedSource_(c){
 function mtsYdCheck_(c) {
   const path = c.get('Яндекс: путь');
   if (!path) throw new Error('Нет пути Яндекс Диска для этой записи.');
-  if(mtsYdArchiveContext_(c))mtsYdAssertContextPath_(c,path);
+  if(mtsYdArchiveContext_(c)||mtsYdCommissionContext_(c))mtsYdAssertContextPath_(c,path);
   const status = c.get('Яндекс: статус');
   if (status === 'Загружено') return status;
   const operation = c.get('Яндекс: операция');
@@ -524,6 +531,7 @@ function mtsYdConfirmFile_(c, resource) {
     throw new Error('Яндекс Диск ещё не подтвердил ненулевой размер файла.');
   }
   const expected = Number(c.get('Размер MP4, байт'));
+  if(mtsYdCommissionContext_(c)&&!(expected>0))throw Error('Нет подтверждённого размера комиссионного MP4.');
   if (Number.isFinite(expected) && expected > 0 && actual !== expected) {
     throw new Error('Несовпадение размера MP4: МТС Линк ' + expected +
       ' байт, Яндекс Диск ' + actual + ' байт. Нужна ручная проверка.');

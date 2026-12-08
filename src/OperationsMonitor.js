@@ -162,7 +162,7 @@ function mtsMonitorSecondary_(book,push,snapshot){
       push('Проблема','Конвертация',name,'—',name,'Нет столбцов статусов','Реестр не прочитан полностью.','Диагностика');
       continue;
     }
-    const archive=name==='МТС Архив записей',storage=archive?'Яндекс':'Облако Mail';
+    const archive=name==='МТС Архив записей',storage=archive||at('Яндекс: статус')>=0?'Яндекс':'Облако Mail';
     const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues();
     let pending=0;
     for(let i=0;i<rows.length;i++){
@@ -182,8 +182,8 @@ function mtsMonitorSecondary_(book,push,snapshot){
         !archive&&/^cancell?ed$/i.test(status)?'Записи → Конвертация → Конвертировать — выделенные':check,account);
       const y=v(storage+': статус'),yType=mtsMonitorClassifyYandex_(y);
       if(yType)push(yType,'Архивирование',name,ref,title,y,v(storage+': ошибка')||'Состояние '+storage,
-        archive?'Записи → Загрузка и хранение → Проверить загрузку — выделенные':'Проверить состояние Облако Mail',account);
-      if(archive&&status.toLowerCase()==='completed'&&!y&&v('MP4 ссылка')&&!v('Яндекс: ссылка'))
+        storage==='Яндекс'?'Записи → Загрузка и хранение → Проверить загрузку — выделенные':'Проверить состояние Облако Mail',account);
+      if((archive||v('Яндекс: запрос загрузки'))&&status.toLowerCase()==='completed'&&!y&&!v('Яндекс: ссылка'))
         push('В работе','Архивирование',name,ref,title,'MP4 готов — ожидает загрузки','','Записи → Загрузка и хранение → Загрузить — выделенные',account);
     }
     if(archive&&typeof mtsArchiveQueueState_==='function'){
