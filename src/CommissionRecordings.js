@@ -708,6 +708,7 @@ function mtsCommissionTick(){
   const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Комиссионная очередь / триггер'):LockService.getScriptLock();if(!lock.tryLock(1000))return;
   try{
     if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
+    if(typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_())return {manualPriority:true};
     const s=mtsCommissionState_();if(!s)return;
     const book=SpreadsheetApp.openById(s.bookId),sh=book.getSheetByName(MTS_COMMISSION.sheet);
     if(!sh||String(sh.getSheetId())!==s.sheetId){mtsCommissionEnd_();throw Error('Лист комиссионных записей изменён.');}
