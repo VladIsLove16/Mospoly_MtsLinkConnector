@@ -37,6 +37,11 @@ function mtsCommissionYdPending_(book){
 function mtsCommissionYdEnsure_(sh){
   mtsYdEnsureColumns_(sh);
   const cols=mtsRecColumns_(sh);
+  // Keep the legacy Mail fields intact; the newly used Yandex fields are visible.
+  for(const name of ['Яндекс: открыть файл','Яндекс: статус','Яндекс: размер, МБ','Яндекс: ошибка']){
+    const col=cols[mtsRoomsNormalize_(name)];
+    if(col&&typeof sh.showColumns==='function')sh.showColumns(col);
+  }
   if(!cols[mtsRoomsNormalize_(MTS_COMMISSION_YD.request)]){
     const col=sh.getLastColumn()+1;
     if(col>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
@@ -70,16 +75,24 @@ function mtsCommissionYdRun_(book,deadline,options={}){
   const stop=Math.min(deadline,Date.now()+65000);
   // Confirm pending transfers before submitting fresh ones.
   rows.sort((a,b)=>Number(!!b.get('Яндекс: статус'))-Number(!!a.get('Яндекс: статус')));
+  // Rotate within each run so one slow or unavailable old record cannot starve the rest.
+  const props=PropertiesService.getScriptProperties(),cursorKey='MTS_COMMISSION_YD_CURSOR_V1';
+  const cursor=Math.max(0,Number(props.getProperty(cursorKey))||0)%rows.length;
+  if(!options.selected)rows=rows.slice(cursor).concat(rows.slice(0,cursor));
+  let visited=0;
   for(const entry of rows){
     if(Date.now()>stop-10000)break;
+    visited++;
+    if(!options.selected)props.setProperty(cursorKey,String((cursor+visited)%rows.length));
     const c=mtsRecContext_(sh,entry.row);
-    if(c.get(MTS_COMMISSION_YD.request)!==entry.source||mtsCommissionSource_(c)!==entry.source)continue;
+    if(c.get(MTS_COMMISSION_YD.request)!==entry.source||c.get('МТС: исходная ссылка')!==entry.source)continue;
     if(c.get('Статус конвертации').toLowerCase()!=='completed')continue;
     const status=c.get('Яндекс: статус'),path=c.get('Яндекс: путь');
     if(status==='Загружено')continue;
     if(options.checkOnly&&!path)continue;
     if(!options.checkOnly&&!mtsCommissionYdEligible_(c))continue;
     try{
+      mtsCommissionSource_(c);
       mtsCommissionYdVerify_(book,c,remote);
       if(path)mtsYdAssertContextPath_(c,path);
       if(status==='Ошибка загрузки'&&!options.checkOnly){
