@@ -720,7 +720,8 @@ function mtsCommissionTick(){
 function mtsCommissionStop(){
   const ui=SpreadsheetApp.getUi();
   if(ui.alert('Остановить очередь комиссионных записей','Новые запуски и автоматические проверки прекратятся. Уже принятые МТС задания не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Комиссионная очередь выполняется; повторите остановку.');
+  const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('commission'):0;
+  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Отложенных запросов отменено: '+canceled+'. Комиссионная очередь выполняется; повторите остановку.');
   try{mtsCommissionEnd_();}finally{lock.releaseLock();}
   ui.alert('Комиссионная очередь остановлена.');return {stopped:true};
 }
