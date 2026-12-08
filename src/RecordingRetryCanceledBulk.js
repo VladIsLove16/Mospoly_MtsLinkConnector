@@ -42,7 +42,9 @@ function mtsRecRetryCanceledAll(){
   try{
     const ui=SpreadsheetApp.getUi(),sh=mtsRecSheet_();
     if(sh.getLastRow()<2){ui.alert('На листе «МТС Записи» нет записей.');return;}
-    const count=mtsRecRetryAllCandidates_(sh);
+    const rows=typeof mtsManualConversionRetryRows_==='function'?mtsManualConversionRetryRows_(sh):null;
+    const payload=rows?mtsManualConversionRetryPayload_(sh,rows):null;
+    const count=rows?rows.length:mtsRecRetryAllCandidates_(sh);
     if(!count){ui.alert('Новых canceled/cancelled для повтора нет. '+
       'Уже разрешённые повторы остаются в обычной автоматизации.');return;}
     if(ui.alert('Повторить все canceled — весь лист',
@@ -55,8 +57,19 @@ function mtsRecRetryCanceledAll(){
       'с причиной в «МТС Контроль».',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
     const lock=LockService.getScriptLock();
-    if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
+    if(!lock.tryLock(payload?1000:30000)){
+      if(payload){
+        const result=mtsManualConversionEnqueue_('retry',SpreadsheetApp.getActiveSpreadsheet(),sh,payload,count);
+        ui.alert('Повтор конвертации',mtsManualConversionNotice_(result),ui.ButtonSet.OK);return result;
+      }
+      throw Error('Другая операция уже выполняется.');
+    }
     try{
+      if(payload){
+        const result=mtsManualConversionRetryLocked_(sh,payload);
+        ui.alert('Повтор конвертации',result.detail+(result.warnings.length?'\n'+result.warnings.slice(0,8).join('\n'):''),ui.ButtonSet.OK);
+        return result;
+      }
       mtsRecRetryAllRetireLegacy_();
       const cols=mtsRecColumns_(sh),idCol=cols[mtsRoomsNormalize_('ID записи')],
         statusCol=cols[mtsRoomsNormalize_('Статус конвертации')];
