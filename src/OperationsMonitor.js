@@ -354,6 +354,17 @@ function mtsMonitorCollect_(book){
       }
     }catch(e){push('Проблема','Создание встреч','Автоматизация','—','Ручное создание встреч','Не удалось прочитать состояние',e.message||e,'Проверьте журнал');}
   }
+  if(typeof mtsManualConversionJobs_==='function'){
+    try{
+      for(const j of mtsManualConversionJobs_()){
+        push(j.status==='error'?'Проблема':'В работе','Конвертация',j.sheetName,j.id,
+          'Отложенный ручной запрос',j.status==='error'?'Требуется проверка':j.status==='running'?'Выполняется':'Принят — ожидает блокировки',
+          'Выбрано записей: '+j.count+(j.detail?'; '+j.detail:''),
+          j.status==='error'?'Проверить фактический статус МТС и журнал':'Автоматический запуск; повторять команду не нужно');
+      }
+    }catch(e){push('Проблема','Конвертация','Автоматизация','—','Отложенные ручные запросы',
+      'Не удалось прочитать очередь',String(e.message||e),'Проверить журнал');}
+  }
   let cycle=null;
   try{cycle=JSON.parse(mtsMonitorProps_().getProperty('MTS_CYCLE_STATE_V1')||'null');}catch(_){}
   if(cycle&&cycle.status==='error')
