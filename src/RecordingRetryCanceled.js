@@ -262,6 +262,7 @@ function mtsRecRetryCanceledSelected(){
       return mtsCommissionMenu_('convert','selected',true);
     const ui=SpreadsheetApp.getUi(),first=mtsRecSelected_();
     const recordId=first.get('ID записи'),oldId=first.get('ID конвертации');
+    const payload=typeof mtsManualConversionRetryPayload_==='function'?mtsManualConversionRetryPayload_(first.sh,[first.row]):null;
     if(!['canceled','cancelled'].includes(
         mtsRecRetryStatus_(first.get('Статус конвертации'))))
       throw Error('Выделите строку со статусом canceled на листе «МТС Записи».');
@@ -272,7 +273,13 @@ function mtsRecRetryCanceledSelected(){
       'Прежний ID остаётся до подтверждённого запуска.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
     const lock=LockService.getScriptLock();
-    if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
+    if(!lock.tryLock(payload?1000:30000)){
+      if(payload){
+        const result=mtsManualConversionEnqueue_('retry',SpreadsheetApp.getActiveSpreadsheet(),first.sh,payload,1);
+        ui.alert('Повтор конвертации',mtsManualConversionNotice_(result),ui.ButtonSet.OK);return result;
+      }
+      throw Error('Другая операция уже выполняется.');
+    }
     try{
       const c=mtsRecContext_(first.sh,first.row);
       if(c.get('ID записи')!==recordId||c.get('ID конвертации')!==oldId)
