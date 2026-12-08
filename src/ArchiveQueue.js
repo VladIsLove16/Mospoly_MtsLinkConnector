@@ -407,7 +407,7 @@ function mtsArchiveQueueStartScope_(scope,probe){
     }
     try{s=mtsArchiveQueueRegisterLocked_(book,sh,payload);}finally{lock.releaseLock();}
     const first=mtsArchiveQueueTick();
-    ui.alert(mtsArchiveQueueReport_(first.busy?s:first));return first;
+    ui.alert(mtsArchiveQueueReport_(first.busy||first.manualPriority||first.priorityPaused?s:first));return first;
   });
 }
 /** Called under common ScriptLock by menu or confirmed deferred worker. */
