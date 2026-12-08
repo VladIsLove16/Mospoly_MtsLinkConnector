@@ -226,6 +226,7 @@ function mtsArchiveQueueTick(e){
     }
     if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены; активные не отменены.');
     if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
+    if(typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_())return {manualPriority:true};
     const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
     const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
@@ -375,7 +376,8 @@ function mtsArchiveQueueStartScope_(scope,probe){
     if(scope==='selected'&&SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())
       throw Error('Откройте архив и выделите записи.');
     const ranges=scope==='selected'?mtsArchiveQueueRanges_(mtsBulkRows_(sh,'selected'),sh.getLastRow()):null;
-    const pre=mtsArchiveExpLock_(()=>{
+    // Only local reads before confirmation; do not compete for the API lock.
+    const pre=(()=>{
       if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       mtsArchiveQueueAssertIdle_();
       if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
@@ -383,7 +385,7 @@ function mtsArchiveQueueStartScope_(scope,probe){
       const scoped=rows.filter(row=>mtsArchiveQueueInScope_({last:snapshot.last,ranges},row));
       const summary=mtsArchiveQueueSummary_(scoped,snapshot.last);
       return {snapshot,summary,warnings:mtsArchiveRowWarnings_(scoped)};
-    });
+    })();
     if(!pre.summary.pending&&!pre.summary.active){ui.alert('Нет новых или активных архивных конвертаций.'+mtsArchiveWarningText_(pre.warnings));return {started:false,warnings:pre.warnings};}
     if(probe&&!pre.summary.pending){ui.alert('Для теста выберите ещё не конвертированные записи одного аккаунта.');return {started:false};}
     if(ui.alert(probe?'Проверить лимит — до 10 новых MP4':'Поток архивной конвертации',
@@ -393,36 +395,58 @@ function mtsArchiveQueueStartScope_(scope,probe){
       (probe?'Реальные конвертации, один владелец, остановка при первом отказе лимита. Это расходует квоту. ':
         'Автоматически пополняем до 10 незавершённых (waiting + processing) по мере освобождения мест. ')+
       'Владельцы, права и загрузки не меняются. Запустить '+(scope==='selected'?'выделенные записи':'весь архив')+'?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {canceled:true};
-    const s=mtsArchiveExpLock_(()=>{
+    const payload={hash:pre.snapshot.hash,last:pre.snapshot.last,ranges,probe:!!probe};
+    let s;
+    const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Архивная конвертация / меню'):LockService.getScriptLock();
+    if(!lock.tryLock(1000)){
+      if(typeof mtsManualConversionEnqueue_==='function'){
+        const queued=mtsManualConversionEnqueue_('archive',book,sh,payload,pre.summary.total);
+        ui.alert('Конвертация архива',mtsManualConversionNotice_(queued),ui.ButtonSet.OK);return queued;
+      }
+      throw Error('Другая операция Apps Script выполняется; запрос не отправлен.');
+    }
+    try{s=mtsArchiveQueueRegisterLocked_(book,sh,payload);}finally{lock.releaseLock();}
+    const first=mtsArchiveQueueTick();
+    ui.alert(mtsArchiveQueueReport_(first.busy||first.manualPriority||first.priorityPaused?s:first));return first;
+  });
+}
+/** Called under common ScriptLock by menu or confirmed deferred worker. */
+function mtsArchiveQueueRegisterLocked_(book,sh,payload){
+      if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       mtsArchiveQueueAssertIdle_();
       if(mtsArchiveExpState_())throw Error('Сначала завершите эксперимент переноса владельца.');
       const snapshot=mtsArchiveMetaSnapshot_(sh);
-      if(snapshot.hash!==pre.snapshot.hash||snapshot.last!==pre.snapshot.last)
+      if(snapshot.hash!==payload.hash||snapshot.last!==payload.last)
         throw Error('Список записей изменился после подтверждения.');
+      const scoped=mtsArchiveQueueRows_(sh).filter(row=>mtsArchiveQueueInScope_({last:payload.last,ranges:payload.ranges},row));
+      const summary=mtsArchiveQueueSummary_(scoped,payload.last);
+      if(!summary.pending&&!summary.active)throw Error('Нет оставшихся новых или активных архивных конвертаций.');
+      if(payload.probe&&!summary.pending)throw Error('Нет неконвертированных записей для теста лимита.');
       mtsArchiveEnsureMoscow_(sh);
       // Do not change values in unrelated rows when starting a selection.
-      if(scope==='all')mtsRecTimingMoscowBackfill_(sh);
+      if(payload.ranges===null)mtsRecTimingMoscowBackfill_(sh);
       const t=ScriptApp.newTrigger(MTS_ARCHIVE_QUEUE.handler).timeBased().everyMinutes(1).create();
       try{
         return mtsArchiveQueueSave_({version:1,id:Utilities.getUuid(),bookId:book.getId(),
-          sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,ranges,
-          probe:probe?{owner:'',ids:[],peak:0,processingPeak:0}:null,
-          triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,activeCount:pre.summary.active,warnings:pre.warnings,reason:''});
+          sheetId:String(sh.getSheetId()),hash:snapshot.hash,last:snapshot.last,next:2,ranges:payload.ranges,
+          probe:payload.probe?{owner:'',ids:[],peak:0,processingPeak:0}:null,
+          triggerUid:String(t.getUniqueId()),status:'running',started:0,completed:0,skipped:0,active:null,activeCount:summary.active,warnings:mtsArchiveRowWarnings_(scoped),reason:''});
       }catch(err){ScriptApp.deleteTrigger(t);throw err;}
-    });
-    const first=mtsArchiveQueueTick();
-    ui.alert(mtsArchiveQueueReport_(first.busy?s:first));return first;
-  });
+
 }
+
 function mtsArchiveQueueStatus(){
   const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
   ui.alert(mtsArchiveQueueReport_(s));return s;
 }
 function mtsArchiveQueueStop(){
   const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
-  if(!s||s.status!=='running'){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
+  const pending=typeof mtsManualConversionJobs_==='function'&&mtsManualConversionJobs_().some(j=>j.kind==='archive'&&j.status==='pending');
+  if((!s||s.status!=='running')&&!pending){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
   if(ui.alert('Остановить очередь архива','Новые запуски прекратятся. Уже запущенная конвертация продолжится в МТС.',ui.ButtonSet.YES_NO)!==ui.Button.YES)
     return {canceled:true};
+  const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('archive'):0;
+  if(!s||s.status!=='running'){ui.alert('Отменено отложенных архивных запросов: '+canceled);return {stopped:true,canceled};}
   mtsArchiveQueueProps_().setProperty(MTS_ARCHIVE_QUEUE.cancel,s.id);
   const result=mtsArchiveQueueTick();
   ui.alert(result.busy?'Остановка запрошена.':'Архивная очередь остановлена.');return result;

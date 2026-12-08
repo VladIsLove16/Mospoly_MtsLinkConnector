@@ -110,6 +110,7 @@ function onOpen(){
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
       .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
+      .addItem('Отменить отложенные ручные запросы', 'mtsLogged_mtsManualConversionCancelFromMenu')
       .addItem('Повысить приоритет — выделенные записи', 'mtsLogged_mtsPriorityStart')
       .addItem('Приоритет — статус / продолжить', 'mtsLogged_mtsPriorityContinue')
       .addItem('Приоритет — восстановить без приоритета', 'mtsLogged_mtsPriorityRestore')
@@ -670,3 +671,7 @@ function mtsLogged_mtsExceptionPermanentSelectedFromMenu(){
 }
 
 function mtsLogged_mtsSelfCheck(){return mtsMenuAuditRun_('Мониторинг','Самопроверка — проверить реальные данные',()=>mtsSelfCheck());}
+
+function mtsLogged_mtsManualConversionCancelFromMenu(){
+  return mtsMenuAuditRun_('Конвертация','Отменить отложенные ручные запросы',()=>mtsManualConversionCancelFromMenu());
+}

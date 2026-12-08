@@ -773,6 +773,7 @@ function mtsBulkConvert_(scope) {
     const stats={'Новых запусков':0, 'Пропущено':0};
     const issues=[...selected.issues],skipped=[];
     if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues,skipped);return;}
+    const payload=typeof mtsManualConversionMainPayload_==='function'?mtsManualConversionMainPayload_(selected):null;
     const sizes=selected.rows.map(row=>mtsRecContext_(selected.sh,row))
       .map(c=>Number(c.get('Размер исходной записи, байт'))).filter(n=>Number.isFinite(n)&&n>0);
     const knownBytes=sizes.reduce((sum,n)=>sum+n,0);
@@ -785,8 +786,13 @@ function mtsBulkConvert_(scope) {
     // The 10-minute poll holds the SAME global ScriptLock as manual work,
     // regardless of owner/account. Never query MTS outside that lock: the
     // scheduler may submit a conversion between a remote preflight and POST.
-    const lock=LockService.getScriptLock();
+    const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Ручная конвертация / меню'):LockService.getScriptLock();
     if(!lock.tryLock(1000)){
+      if(typeof mtsManualConversionEnqueue_==='function'){
+        const result=mtsManualConversionEnqueue_('main',SpreadsheetApp.getActiveSpreadsheet(),selected.sh,
+          payload,selected.rows.length);
+        mtsBulkUi_('Конвертация — запрос принят',mtsManualConversionNotice_(result));return result;
+      }
       mtsBulkUi_('Конвертация — очередь занята',
         'Ручной запуск НЕ выполнен: сейчас работает автопроверка или другая '+
         'операция GAS. Новых запросов к МТС не отправлено; выбранные строки '+
@@ -797,6 +803,20 @@ function mtsBulkConvert_(scope) {
       return {busy:true,started:0,selected:selected.rows.length};
     }
     try{
+      const result=mtsBulkConvertLocked_(payload?mtsManualConversionMainSelection_(selected.sh,payload):selected);
+      stats['Новых запусков']=result.started;stats['Пропущено']=result.skipped;
+      issues.push(...result.issues);skipped.push(...result.reasons);
+    }finally{
+      lock.releaseLock();
+    }
+    mtsBulkReport_('Очередь конвертации',stats,issues,skipped);
+    return {busy:false,started:stats['Новых запусков'],skipped:stats['Пропущено']};
+  } catch(e) {mtsBulkError_(e);}
+}
+
+/** Called only while holding the common ScriptLock. No UI or active selection. */
+function mtsBulkConvertLocked_(selected){
+  const stats={'Новых запусков':0,'Пропущено':0},issues=[],skipped=[];
       if(typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
       const endless=mtsRoomsListAll_('eventsessions/endless');
       const owners=new Map(endless.filter(x=>x.id!=null&&x.createdByUser&&x.createdByUser.id!=null)
@@ -933,12 +953,8 @@ function mtsBulkConvert_(scope) {
           }
         }
       }
-    }finally{
-      lock.releaseLock();
-    }
-    mtsBulkReport_('Очередь конвертации',stats,issues,skipped);
-    return {busy:false,started:stats['Новых запусков'],skipped:stats['Пропущено']};
-  } catch(e) {mtsBulkError_(e);}
+
+  return {started:stats['Новых запусков'],skipped:stats['Пропущено'],issues,reasons:skipped};
 }
 
 /** Counts existing row states without remote API requests.
