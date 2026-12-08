@@ -63,6 +63,9 @@ function mtsOrgQueueModel_(items){
   }
   const rank=s=>s==='processing'?0:s==='waiting'?1:2;
   const rows=[...byId.values()].sort((a,b)=>rank(a.state)-rank(b.state)||a.started.localeCompare(b.started)||a.id.localeCompare(b.id));
+  const perRecord=new Map();
+  for(const row of rows)if(row.rid){if(!perRecord.has(row.rid))perRecord.set(row.rid,[]);perRecord.get(row.rid).push(row.id);}
+  for(const row of rows)if((perRecord.get(row.rid)||[]).length>1)row.conflict='Критический конфликт: '+perRecord.get(row.rid).length+' активных заданий одной записи; новый POST запрещён.';
   const processing=rows.filter(r=>r.state==='processing').length,waiting=rows.filter(r=>r.state==='waiting').length;
   return {rows,groups:[...groups.values()].sort((a,b)=>b.total-a.total||a.owner.localeCompare(b.owner)),
     total:rows.length,processing,waiting,other:rows.length-processing-waiting,duplicates};
@@ -200,7 +203,7 @@ function mtsOrgQueueGrid_(m,at,peak,from){
       'Время конвертации':r.started&&['waiting','processing'].includes(r.state)?mtsRecTimingText_(Date.parse(at)-Date.parse(r.started)):'',
       'Аккаунт':r.owner,'ID аккаунта':r.ownerId,'ID сессии':r.sid,'ID конвертации':r.id,
       'Дата и время запроса, МСК':mtsOrgQueueDate_(r.started),
-      'Комментарий':[r.registry,r.note,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')
+      'Комментарий':[r.conflict,r.registry,r.note,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')
     };
     h.forEach((v,j)=>put(6+i,j,typeof row[v]==='number'?row[v]:mtsOrgQueueText_(row[v])));
   });

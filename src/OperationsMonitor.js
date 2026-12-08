@@ -214,6 +214,18 @@ function mtsMonitorCollect_(book){
         mtsMonitorSafe_(account,150)]);
     };
   const queueSnapshot=mtsMonitorQueueSnapshot_(book);
+  if(queueSnapshot){
+    const groups=new Map();
+    for(const [id,item] of queueSnapshot){
+      if(!/^\d+$/.test(item.rid))continue;
+      if(!groups.has(item.rid))groups.set(item.rid,[]);
+      groups.get(item.rid).push(id);
+    }
+    for(const [rid,ids] of groups)if(ids.length>1)
+      push('Проблема','Конвертация','МТС Очередь конвертаций',rid,'Критический конфликт',
+        'Несколько активных конвертаций','ID: '+ids.join(', ')+'; новый POST запрещён.',
+        'Не отменять автоматически. Сначала подтвердить готовый MP4 и его загрузку.');
+  }
   const recordings=book.getSheetByName(MTS_REC.sheetName);
   if(recordings&&recordings.getLastRow()>1){
     const map=mtsRecColumns_(recordings),idx=name=>
