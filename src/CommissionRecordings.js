@@ -662,8 +662,26 @@ function mtsCommissionMenu_(action,scope,retryOnly){
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   let result;
   const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Комиссионные записи: '+action+' / меню'):LockService.getScriptLock();
-  if(!lock.tryLock(10000))throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Выполняется другая операция; запрос не выполнен.');
+  if(!lock.tryLock(action==='convert'?1000:10000)){
+    if(action==='convert'&&typeof mtsManualConversionEnqueue_==='function'){
+      const queued=mtsManualConversionEnqueue_('commission',book,sh,{rows:plan.rows},plan.rows.length);
+      ui.alert('Конвертация комиссионных записей',mtsManualConversionNotice_(queued),ui.ButtonSet.OK);
+      return queued;
+    }
+    throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Выполняется другая операция; запрос не выполнен.');
+  }
   try{
+    result=mtsCommissionRunLocked_(book,sh,plan,action);
+  }finally{lock.releaseLock();}
+  const allErrors=plan.errors.concat(result.errors);
+  mtsBulkReport_('Комиссионные записи',{'Заполнено':result.stats.found,'Запущено':result.stats.started,
+    'Проверено':result.stats.checked,'Ожидают лимита':result.stats.deferred,'Завершённые':result.stats.terminal,
+    'Осталось':result.retry.length},allErrors,[]);
+  return result.stats;
+}
+/** Called under common ScriptLock by menu or confirmed deferred worker. */
+function mtsCommissionRunLocked_(book,sh,plan,action){
+  let result;
     if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
     const s=mtsCommissionState_();
     let rows=plan.rows;
@@ -683,12 +701,8 @@ function mtsCommissionMenu_(action,scope,retryOnly){
       if(result.retry.length)mtsCommissionSave_({bookId:book.getId(),sheetId:String(sh.getSheetId()),rows:result.retry});
       else mtsCommissionEnd_();
     }
-  }finally{lock.releaseLock();}
-  const allErrors=plan.errors.concat(result.errors);
-  mtsBulkReport_('Комиссионные записи',{'Заполнено':result.stats.found,'Запущено':result.stats.started,
-    'Проверено':result.stats.checked,'Ожидают лимита':result.stats.deferred,'Завершённые':result.stats.terminal,
-    'Осталось':result.retry.length},allErrors,[]);
-  return result.stats;
+
+  return result;
 }
 function mtsCommissionTick(){
   const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Комиссионная очередь / триггер'):LockService.getScriptLock();if(!lock.tryLock(1000))return;
