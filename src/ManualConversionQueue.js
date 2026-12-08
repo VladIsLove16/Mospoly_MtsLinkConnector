@@ -100,6 +100,46 @@ function mtsManualConversionMainSelection_(sh,payload){
     throw Error('ID или порядок исходных записей изменился; подтвердите новый запрос.');
   return selected;
 }
+function mtsManualConversionRetryPayload_(sh,rows){
+  const ordered=[...new Set(rows)].sort((a,b)=>a-b);
+  const identity=ordered.map(row=>{
+    const c=mtsRecContext_(sh,row);
+    return [row,c.get('ID записи'),c.get('ID сессии'),c.get('ID конвертации')];
+  });
+  return {rows:mtsBulkCreateEncode_(ordered),fingerprint:mtsManualConversionDigest_(identity)};
+}
+function mtsManualConversionRetryRows_(sh){
+  const col=mtsRecColumns_(sh)[mtsRoomsNormalize_('Статус конвертации')];
+  if(!col)throw Error('Нет столбца статуса конвертации.');
+  const n=sh.getLastRow()-1;
+  return n>0?sh.getRange(2,col,n,1).getDisplayValues().flatMap((v,i)=>
+    /^cancell?ed$/i.test(String(v[0]).trim())?[i+2]:[]):[];
+}
+function mtsManualConversionRetryLocked_(sh,payload){
+  const rows=mtsBulkCreateDecode_(payload.rows);
+  if(rows.some(row=>row>sh.getLastRow())||
+     mtsManualConversionRetryPayload_(sh,rows).fingerprint!==payload.fingerprint)
+    throw Error('Записи или ID прежних конвертаций изменились; подтвердите повтор заново.');
+  if(typeof mtsRecRetryAllRetireLegacy_==='function')mtsRecRetryAllRetireLegacy_();
+  const idCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('ID записи')],n=sh.getLastRow()-1;
+  if(!idCol)throw Error('Нет столбца ID записи.');
+  const frequencies=new Map();
+  if(n>0)for(const v of sh.getRange(2,idCol,n,1).getDisplayValues()){
+    const id=String(v[0]||'').trim();frequencies.set(id,(frequencies.get(id)||0)+1);
+  }
+  let marked=0,skipped=0;const warnings=[];
+  for(const row of rows){
+    const c=mtsRecContext_(sh,row);
+    if(!/^cancell?ed$/i.test(c.get('Статус конвертации'))){skipped++;continue;}
+    try{
+      if(frequencies.get(c.get('ID записи'))!==1)throw Error('ID записи не уникален.');
+      mtsRecRetryMark_(c);marked++;
+    }catch(e){warnings.push('Строка '+row+': '+String(e.message||e));}
+  }
+  if(marked)SpreadsheetApp.flush();
+  return {marked,skipped,warnings,detail:'Разрешено повторов: '+marked+'; уже изменили статус: '+skipped+'; замечаний: '+warnings.length};
+}
+
 function mtsManualConversionDispatch_(job){
   const book=SpreadsheetApp.openById(job.bookId);
   const sh=book.getSheets().find(s=>String(s.getSheetId())===job.sheetId);
@@ -110,6 +150,10 @@ function mtsManualConversionDispatch_(job){
     const result=mtsBulkConvertLocked_(mtsManualConversionMainSelection_(sh,job.payload));
     return {detail:'Новых запусков: '+result.started+'; пропущено: '+result.skipped,
       warnings:[...(result.issues||[]),...(result.reasons||[])]};
+  }
+  if(job.kind==='retry'){
+    if(sh.getName()!==MTS_REC.sheetName)throw Error('Неверный реестр.');
+    return mtsManualConversionRetryLocked_(sh,job.payload);
   }
   if(job.kind==='commission'){
     if(sh.getName()!==MTS_COMMISSION.sheet)throw Error('Неверный комиссионный реестр.');
