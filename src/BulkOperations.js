@@ -773,6 +773,7 @@ function mtsBulkConvert_(scope) {
     const stats={'Новых запусков':0, 'Пропущено':0};
     const issues=[...selected.issues],skipped=[];
     if (!selected.rows.length) {mtsBulkReport_('Очередь конвертации',stats,issues,skipped);return;}
+    const payload=typeof mtsManualConversionMainPayload_==='function'?mtsManualConversionMainPayload_(selected):null;
     const sizes=selected.rows.map(row=>mtsRecContext_(selected.sh,row))
       .map(c=>Number(c.get('Размер исходной записи, байт'))).filter(n=>Number.isFinite(n)&&n>0);
     const knownBytes=sizes.reduce((sum,n)=>sum+n,0);
@@ -789,7 +790,7 @@ function mtsBulkConvert_(scope) {
     if(!lock.tryLock(1000)){
       if(typeof mtsManualConversionEnqueue_==='function'){
         const result=mtsManualConversionEnqueue_('main',SpreadsheetApp.getActiveSpreadsheet(),selected.sh,
-          mtsManualConversionMainPayload_(selected),selected.rows.length);
+          payload,selected.rows.length);
         mtsBulkUi_('Конвертация — запрос принят',mtsManualConversionNotice_(result));return result;
       }
       mtsBulkUi_('Конвертация — очередь занята',
@@ -802,7 +803,7 @@ function mtsBulkConvert_(scope) {
       return {busy:true,started:0,selected:selected.rows.length};
     }
     try{
-      const result=mtsBulkConvertLocked_(selected);
+      const result=mtsBulkConvertLocked_(payload?mtsManualConversionMainSelection_(selected.sh,payload):selected);
       stats['Новых запусков']=result.started;stats['Пропущено']=result.skipped;
       issues.push(...result.issues);skipped.push(...result.reasons);
     }finally{
