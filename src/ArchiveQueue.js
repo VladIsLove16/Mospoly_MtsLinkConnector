@@ -441,9 +441,12 @@ function mtsArchiveQueueStatus(){
 }
 function mtsArchiveQueueStop(){
   const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
-  if(!s||s.status!=='running'){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
+  const pending=typeof mtsManualConversionJobs_==='function'&&mtsManualConversionJobs_().some(j=>j.kind==='archive'&&j.status==='pending');
+  if((!s||s.status!=='running')&&!pending){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
   if(ui.alert('Остановить очередь архива','Новые запуски прекратятся. Уже запущенная конвертация продолжится в МТС.',ui.ButtonSet.YES_NO)!==ui.Button.YES)
     return {canceled:true};
+  const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('archive'):0;
+  if(!s||s.status!=='running'){ui.alert('Отменено отложенных архивных запросов: '+canceled);return {stopped:true,canceled};}
   mtsArchiveQueueProps_().setProperty(MTS_ARCHIVE_QUEUE.cancel,s.id);
   const result=mtsArchiveQueueTick();
   ui.alert(result.busy?'Остановка запрошена.':'Архивная очередь остановлена.');return result;
