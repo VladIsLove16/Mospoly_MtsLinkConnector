@@ -226,6 +226,7 @@ function mtsArchiveQueueTick(e){
     }
     if(mtsArchiveQueueCancelled_(s))return mtsArchiveQueueFinish_(s,'stopped','Новые конвертации остановлены; активные не отменены.');
     if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {priorityPaused:true};
+    if(typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_())return {manualPriority:true};
     const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
     const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
