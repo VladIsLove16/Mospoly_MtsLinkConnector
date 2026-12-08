@@ -514,7 +514,7 @@ function mtsCommissionSubmit_(book,c,p,history){
   SpreadsheetApp.flush();
   const stamp=new Date().toISOString();
   let result;
-  try{result=mtsRoomsApi_('post',route.path,{quality:'720',view:'chat'},{retry429:false});}
+  try{result=mtsRoomsApi_('post',route.path,{quality:'720',view:'chat'},{retry429:false,recordId:p.rid,sessionId:p.sid});}
   catch(e){
     const rejected=mtsRecPostRejection_(e,p.rid);
     if(rejected.kind==='existing'){
