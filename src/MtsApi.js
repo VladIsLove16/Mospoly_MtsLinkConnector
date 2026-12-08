@@ -14,6 +14,13 @@ function mtsRoomsApi_(method, path, payload, options = {}) {
   // Final fail-closed barrier for any older/manual conversion entrypoint.
   if(method==='post'&&/^(?:records\/\d+\/conversions|eventsessions\/\d+\/records\/conversions|convertedrecords\/\d+\/cancel)$/.test(path)&&
     typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
+  if(method==='post'&&/^(?:records\/\d+\/conversions|eventsessions\/\d+\/records\/conversions)$/.test(path)){
+    if(typeof mtsConversionGateSubmit_!=='function')throw Error('Единый шлюз конвертации недоступен; POST запрещён.');
+    return mtsConversionGateSubmit_(path,payload,options,next=>mtsRoomsApiRaw_(method,path,payload,next));
+  }
+  return mtsRoomsApiRaw_(method,path,payload,options);
+}
+function mtsRoomsApiRaw_(method,path,payload,options={}){
   const opts = {
     method,
     headers: { 'x-auth-token': mtsRoomsToken_() },
