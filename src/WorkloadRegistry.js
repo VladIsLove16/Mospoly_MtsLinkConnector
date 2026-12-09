@@ -18,6 +18,7 @@ const MTS_WORKLOAD=Object.freeze({
     'МТС: диагностика','Яндекс: ошибка','Длительность записи, с',
     'Ключ реестра','Отметка импорта','Сверка источника','Приоритет поручения','Комментарий','Инициатор поручения']
 });
+const MTS_WORKLOAD_CANONICAL=Object.freeze(MTS_WORKLOAD.headers.slice());
 function mtsWorkloadAt_(h){return name=>h.indexOf(name);}
 function mtsWorkloadText_(v){
   const s=String(v??'').trim();
@@ -83,12 +84,12 @@ function mtsWorkloadSourceRow_(name,h,row,number,master){
       'Яндекс: статус':get('Яндекс: статус'),'ID записи':rid,'ID сессии':sid,'ID конвертации':get('ID конвертации'),
       'Требуется наша конвертация':'Да','Источник данных':name,'Строка источника':number,
       'МТС: исходная ссылка':original,'MP4 ссылка':get('MP4 ссылка'),
-      'МТС: диагностика':get('МТС: диагностика'),'Яндекс: ошибка':get('Яндекс: ошибка'),
+      'МТС: диагностика':get('МТС: диагностика')||get('Комментарий'),'Яндекс: ошибка':get('Яндекс: ошибка'),
       'Длительность записи, с':mtsWorkloadSeconds_(get('Длительность записи, с'),get('Длительность записи')),
       'Сверка источника':note||'Подтверждена исходным листом'
     }};
 }
-function mtsWorkloadBootstrapValues_(){
+function mtsWorkloadBootstrapValues_(separator=','){
   const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
   const rows=Array.from({length:hr},()=>Array(n).fill(''));
   const put=(r,v)=>v.forEach((x,i)=>rows[r-1][i]=x);
@@ -106,6 +107,7 @@ function mtsWorkloadBootstrapValues_(){
     x[6]='=IF(OR(F4="",F'+r+'=""),"",IF(F'+r+'<=0,"Нет резерва",ROUNDUP($F$4/F'+r+'*7,0)))';
     x[7]='=IF(OR(F4="",E'+r+'=""),"",IF(E'+r+'<=0,"Нет резерва",ROUNDUP($F$4/E'+r+'*7,0)))';
   }
+  if(separator===';')for(const r of [6,7])for(let i=2;i<8;i++)rows[r-1][i]=rows[r-1][i].replace(/,/g,';');
   put(8,['Жёлтые ячейки — допущения. Срок остатка — грубая оценка в календарных днях; приоритеты пока не моделируются. Прогнозные нагрузки необходимо заполнить.']);
   put(hr,h);return rows;
 }
@@ -114,13 +116,27 @@ function mtsWorkloadSheet_(book,create){
   const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
   if(!sh){if(!create)return null;sh=book.insertSheet(MTS_WORKLOAD.sheet);}
   const width=sh.getMaxColumns(),last=sh.getLastRow();
-  if(width>=n&&last>=hr&&sh.getRange(1,1).getDisplayValue()===MTS_WORKLOAD.marker&&
-      JSON.stringify(sh.getRange(hr,1,1,n).getDisplayValues()[0])===JSON.stringify(h))return sh;
+  if(width>=n&&last>=hr&&sh.getRange(1,1).getDisplayValue()===MTS_WORKLOAD.marker){
+    const actual=sh.getRange(hr,1,1,n).getDisplayValues()[0];
+    const missing=MTS_WORKLOAD_CANONICAL.filter(k=>!actual.includes(k));
+    // Recover only the precisely observed accidental displacement of the
+    // discipline heading: the values are still in the corresponding column.
+    if(missing.length===1&&missing[0]==='Дисциплина'&&actual.filter(x=>!x).length===1){
+      const i=actual.indexOf('');
+      if(sh.getRange(1,i+1).getDisplayValue()==='Дисциплина'){
+        actual[i]='Дисциплина';sh.getRange(hr,i+1).setValue(actual[i]);
+      }
+    }
+    if(new Set(actual).size===n&&MTS_WORKLOAD_CANONICAL.every(k=>actual.includes(k))){
+      h.splice(0,n,...actual);return sh;
+    }
+  }
   // A timed-out insertSheet may have committed the empty tab. Only recover
   // a genuinely empty sheet or our own exact partial bootstrap. Never clear
   // a populated sheet or overwrite manually edited cells.
   if(!create||last>hr)throw Error('Лист единого реестра имеет другую структуру; ничего не изменено.');
-  const template=mtsWorkloadBootstrapValues_();
+  h.splice(0,n,...MTS_WORKLOAD_CANONICAL);
+  const template=mtsWorkloadBootstrapValues_(typeof book.getSpreadsheetLocale==='function'&&/^ru/i.test(book.getSpreadsheetLocale())?';':',');
   if(last){
     const range=sh.getRange(1,1,last,Math.min(width,n)),v=range.getValues(),formulas=range.getFormulas();
     if(v[0][0]!==MTS_WORKLOAD.marker||sh.getLastColumn()>n)
@@ -150,7 +166,8 @@ function mtsWorkloadFormat_(sh){
   sh.getRange(3,2).setNote('Наблюдаемое число, не подтверждённый лимит МТС.');
   sh.getRange(3,8).setNote('10% — начальное условное значение; замените фактической оценкой.');
   for(const r of ['B3','D3','F3','H3','B4','D4','B6:B7'])sh.getRange(r).setBackground('#fff2cc');
-  sh.hideColumns(33,3);SpreadsheetApp.flush();
+  for(const name of ['Длительность записи, с','Ключ реестра','Отметка импорта'])sh.hideColumns(MTS_WORKLOAD.headers.indexOf(name)+1);
+  SpreadsheetApp.flush();
 }
 function mtsWorkloadTransient_(e){
   const code=Number(e?.httpCode)||0;
@@ -238,15 +255,39 @@ function mtsWorkloadChunk_(book,sh,s){
   SpreadsheetApp.flush();s.next+=count;s.scanned+=count;s.updated+=updates.length+append.length;
   return count;
 }
+function mtsWorkloadSummaryRepair_(book,sh){
+  const before=sh.getRange(3,1,5,9).getValues();
+  const template=mtsWorkloadBootstrapValues_(typeof book.getSpreadsheetLocale==='function'&&/^ru/i.test(book.getSpreadsheetLocale())?';':',');
+  // Recover editable inputs by their labels, even if the user moved a
+  // column through the summary. Do not copy stale formula errors.
+  for(const r of [3,4]){
+    for(let i=0;i<8;i+=2){
+      const label=template[r-1][i],at=before[r-3].indexOf(label);
+      if(at>=0&&at+1<9)template[r-1][i+1]=before[r-3][at+1];
+    }
+  }
+  for(const r of [6,7]){
+    const v=before[r-3][1];if(typeof v==='number'&&v>0)template[r-1][1]=v;
+  }
+  // Summary is independent of the order of the record columns.
+  sh.getRange(3,1,5,9).setValues(template.slice(2,7).map(row=>row.slice(0,9)));
+  SpreadsheetApp.flush();
+}
+function mtsWorkloadRemainingSeconds_(actual,plan){
+  const n=Number(String(actual||'').replace(',','.'));
+  if(Number.isFinite(n)&&n>0)return {seconds:n,estimated:false};
+  const p=mtsWorkloadSeconds_('',plan);
+  return {seconds:p||0,estimated:!!p};
+}
 function mtsWorkloadFinish_(sh,s){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
-  let sec=0,unknown=0,stale=0,conflicts=0;
+  let sec=0,unknown=0,stale=0,conflicts=0,estimated=0;
   if(n>0){
     // Summary and stale marker use a few columns only; do not read MP4 URLs.
     const read=k=>sh.getRange(first,at(k)+1,n,1).getDisplayValues().map(x=>x[0]);
     const keys=read('Ключ реестра'),marks=read('Отметка импорта'),source=read('Источник данных'),
       scope=read('Требуется наша конвертация'),status=read('Статус конвертации'),
-      durations=read('Длительность записи, с'),notes=read('Сверка источника');
+      durations=read('Длительность записи, с'),plans=read('Плановая длительность'),notes=read('Сверка источника');
     for(let i=0;i<n;i++){
       if(!keys[i])continue;
       if(MTS_WORKLOAD.sources.includes(source[i])&&marks[i]!==s.generation){
@@ -254,7 +295,7 @@ function mtsWorkloadFinish_(sh,s){
       }
       if(/^Конфликт/.test(notes[i])){conflicts++;continue;}
       if(scope[i]!=='Да'||status[i].toLowerCase()==='completed')continue;
-      const d=Number(durations[i]);if(d>0)sec+=d;else unknown++;
+      const d=mtsWorkloadRemainingSeconds_(durations[i],plans[i]);if(d.seconds>0){sec+=d.seconds;if(d.estimated)estimated++;}else unknown++;
     }
     sh.getRange(first,at('Сверка источника')+1,n,1).setValues(notes.map(x=>[x]));
     const range=sh.getRange(MTS_WORKLOAD.headerRow,1,n+1,h.length);
@@ -267,6 +308,7 @@ function mtsWorkloadFinish_(sh,s){
   }
   sh.getRange(4,6).setValue(Math.round(sec/360)/10);
   sh.getRange(4,8).setValue(unknown);
+  sh.getRange(4,6).setNote('Включает плановую длительность '+estimated+' записей без фактической длительности. Не включает неизвестные часы.');
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
   sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
@@ -290,10 +332,11 @@ function mtsWorkloadContinue(){
     sh=mtsWorkloadSheet_(book,!s.sheetId);
     if(!sh||s.sheetId&&String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
     if(!s.sheetId){s.sheetId=String(sh.getSheetId());s.formatPending=true;mtsWorkloadSave_(s);}
+    if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
     if(s.source<MTS_WORKLOAD.sources.length){
-      const started=Date.now(),source=s.source;
+      const started=Date.now();
       do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
-      while(s.source===source&&Date.now()-started<35000);
+      while(s.source<MTS_WORKLOAD.sources.length&&Date.now()-started<35000);
       mtsWorkloadStatusSafe_(sh,'Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
     }
