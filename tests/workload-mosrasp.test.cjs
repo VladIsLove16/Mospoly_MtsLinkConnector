@@ -28,7 +28,7 @@ test('PD plan uses academic hours not available time slots and excludes total ro
  assert.equal(r.people,2);assert.equal(r.academic,40);assert.equal(r.videoHours,30);assert.equal(r.slotsPerWeek,6);assert.equal(r.unknown,0);
 });
 test('forecast row has no synthetic record ID and external scope is read-only',()=>{
- const row=ctx.mtsWfRow_(null,{c:{...c,own:false,category:'Сторонние преподаватели',partner:''},day:'2026-12-09',start:'10:40',seconds:5400},{generation:'g'},'mos:key');
+ const row=ctx.mtsWfRow_(null,{c:{...c,own:false,category:'Сторонние аккаунты',partner:''},day:'2026-12-09',start:'10:40',seconds:5400},{generation:'g'},'mos:key');
  const headers=Array.from(vm.runInContext('MTS_WORKLOAD.headers',ctx)),get=k=>row[headers.indexOf(k)];
  assert.equal(get('Требуется наша конвертация'),'Нет');assert.equal(get('ID записи'),'');
  assert.equal(get('Инициатор поручения'),'');assert.equal(get('Состояние записи'),'Прогнозируется');
