@@ -399,8 +399,9 @@ function mtsWorkloadContinue(){
       if(s.history?.done&&!s.recordScan?.done){
         const started=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
         mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0));
-        do{mtsWrPage_(sh,s,accounts);s.retries=0;mtsWorkloadSave_(s);}
-        while(!s.recordScan.done&&Date.now()-started<25000);
+        do{mtsWrPage_(sh,s,accounts);s.retries=0;mtsWorkloadSave_(s);
+          mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen);}
+        while(!s.recordScan.done&&Date.now()-started<120000);
       }
       if(s.history?.done&&s.recordScan?.done){
         if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
