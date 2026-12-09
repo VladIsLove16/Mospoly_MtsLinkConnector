@@ -10,7 +10,7 @@ function mtsWdCollect_(rows,notes,s,today){
   const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),next=mtsWfAddDay_(today,1);
   const groups=MTS_WD.labels.map(label=>[label,0,0,0,0,0,0,0,0,0]),dated=new Map(),
     outside=['Вне реестров: история',0,0,'','','','','','',0],
-    history=[0,0,0,0],ownRecords=new Set();
+    history=[0,0,0,0],partnerCounts=[{completed:0,incomplete:0,unknown:0},{completed:0,incomplete:0,unknown:0}],ownRecords=new Set();
   const from=mtsWfAddDay_(today,-14),middle=mtsWfAddDay_(today,-7);
   const add=(day,col,hours)=>{if(!dated.has(day))dated.set(day,[mtsWdSerial_(day),0,0,0]);dated.get(day)[col]+=hours;};
   for(let i=0;i<rows.length;i++){
@@ -33,18 +33,25 @@ function mtsWdCollect_(rows,notes,s,today){
         const g=groups[j];
         if(status==='completed'){g[1]++;g[2]+=actual/3600;}
         else if(id&&actual>0){g[3]++;g[4]+=actual/3600;if(status==='не проверена')g[5]+=actual/3600;if(['waiting','processing'].includes(status))g[9]+=actual/3600;}
-        else if(planned>0){if(day&&day>=next){g[7]+=planned/3600;if(j===3)add(day,1,planned/3600);}else g[6]+=planned/3600;}
+        else if(planned>0){if(day&&day>=next){g[7]+=planned/3600;add(day,1,planned/3600);}else g[6]+=planned/3600;}
         else g[8]++;
       }
     }
     if(src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own&&status==='completed'){outside[1]++;outside[2]+=actual/3600;}
-    const relevant=local&&cat==='Партнёрские занятия'||src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own;
-    if(!relevant||!s.history?.done||!actual)continue;
+    // Partner inflow is measured by recording date, regardless of conversion status.
+    if(local&&cat==='Партнёрские занятия'&&id){
+      const recorded=mtsWfDay_(get('Дата фактической записи'));
+      if(recorded&&recorded>=from&&recorded<today){const i=recorded<middle?0:1;history[i]+=actual/3600;
+        partnerCounts[i][status==='completed'?'completed':'incomplete']++;if(!actual)partnerCounts[i].unknown++;}
+    }
+    // External recordings are not comprehensively visible; use request-date
+    // conversion history as an explicitly partial proxy, not all lessons.
+    if(src!==MTS_WORK_HISTORY.source||mark!==s.generation||own||!s.history?.done||!actual)continue;
     const note=mtsWorkHistoryNote_(notes[i]?.[0],s.generation);
     const jobs=Object.values(note.jobs).filter(j=>['completed','waiting','processing'].includes(j.state)&&j.day>=from&&j.day<today).sort((a,b)=>a.started.localeCompare(b.started));
-    if(jobs.length)history[(local?0:2)+(jobs[0].day<middle?0:1)]+=actual/3600;
+    if(jobs.length)history[2+(jobs[0].day<middle?0:1)]+=actual/3600;
   }
-  return {groups,outside,history,dated:[...dated.values()].sort((a,b)=>a[0]-b[0]),ownRecords,from,middle,next};
+  return {groups,outside,history,partnerCounts,dated:[...dated.values()].sort((a,b)=>a[0]-b[0]),ownRecords,from,middle,next};
 }
 function mtsWdQueue_(book,ownRecords){
   const sh=book.getSheetByName('МТС Очередь конвертаций');
@@ -90,9 +97,10 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
   // Refresh only historical inputs, not the user's scenario multipliers or horizons.
   if(s.history.from<=data.from&&s.history.to>=mtsWfAddDay_(today,-1)){
     [2,4,6,8].forEach((col,i)=>sh.getRange(17,col-1,1,2).setValues([[
-      (i<2?'Партнёры: ':'Вне реестров: ')+(i%2===0?data.from+' — '+mtsWfAddDay_(data.middle,-1):data.middle+' — '+mtsWfAddDay_(today,-1)),data.history[i]
+      (i<2?'Партнёры: записи ':'Вне реестров: запросы ')+(i%2===0?data.from+' — '+mtsWfAddDay_(data.middle,-1):data.middle+' — '+mtsWfAddDay_(today,-1)),data.history[i]
     ]]));
   }else sh.getRange(2,1).setNote('Период истории не покрывает последние 14 полных дней; прошлые недельные значения сохранены.');
+  sh.getRange(37,1).setValue('180 дней. Все имеющиеся видео и доля старого плана условно доступны с начала; поиск/проверка/загрузка не моделируются. Партнёры: '+data.partnerCounts.map(x=>(x.completed+x.incomplete)+' записей ('+x.incomplete+' не завершено, '+x.unknown+' без длительности)').join(' / ')+'.');
   sh.getRange(2,1).setValue(status);
   SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
 }
