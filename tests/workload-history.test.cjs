@@ -57,3 +57,36 @@ test('external history row can be adopted by a later verified local source, with
   assert.equal(out[at('Категория')],'Партнёрские занятия');assert.equal(out[at('Требуется наша конвертация')],'Да');
   assert.equal(out[at('Инициатор поручения')],'Григорий Николаевич');
 });
+
+test('from-only history scan uses local window and a distinct completed fallback',()=>{
+ const s={history:{from:'2026-11-25',to:'2026-12-08',mode:'all',page:1,seen:0,skipped:0}};
+ const b=ctx.mtsWorkHistoryInit_(s);
+ assert.equal(ctx.mtsWorkHistoryPath_(b),'converted-records?from=2026-11-25&isUncompleted=true&perPage=25&page=1');
+ ctx.mtsWorkHistoryAdvance_(b,[],'');
+ assert.equal(b.mode,'completedProbe');assert.equal(b.page,1);assert.equal(b.done,false);
+ assert.equal(ctx.mtsWorkHistoryPath_(b),'converted-records?from=2026-11-25&isUncompleted=false&perPage=25&page=1');
+ ctx.mtsWorkHistoryAdvance_(b,[],'');assert.equal(b.done,true);
+});
+test('nonempty completed history does not require the alternate flag',()=>{
+ const b={mode:'all',page:1,seen:0};
+ ctx.mtsWorkHistoryObserve_(b,{state:'completed'},job());
+ ctx.mtsWorkHistoryAdvance_(b,[{}],'1');
+ assert.equal(b.completed,1);assert.equal(b.valid,1);assert.equal(b.done,true);
+});
+test('zero or partial history cannot be presented as complete coverage',()=>{
+ const ids=new Map([['1','22']]),expected=new Set(['1','2']);
+ assert.equal(ctx.mtsWorkHistoryCoverage_(expected,new Map(),{valid:0}).status,'Нет подтверждённых данных');
+ const result=ctx.mtsWorkHistoryCoverage_(expected,ids,{valid:1});
+ assert.equal(result.status,'Неполная история');assert.equal(result.missing,1);
+ assert.equal(ctx.mtsWorkHistoryCoverage_(new Set(['1']),ids,{valid:1}).status,'Сверено с локальными ID');
+ assert.equal(ctx.mtsWorkHistoryCoverage_(new Set(),ids,{valid:1}).status,'Полнота не проверена');
+});
+test('coverage dates use Moscow day and distinguish rejected metadata from out-of-window jobs',()=>{
+ assert.equal(ctx.mtsWorkHistoryLocalDay_('01.12.2026 10:00:00'),'2026-12-01');
+ assert.equal(ctx.mtsWorkHistoryLocalDay_('2026-12-08T22:00:00Z'),'2026-12-09');
+ const b={};
+ ctx.mtsWorkHistoryObserve_(b,{id:1,state:'completed'},null);
+ ctx.mtsWorkHistoryObserve_(b,{id:2,state:'waiting',recordFile:{id:3,eventSession:{id:4}}},null);
+ ctx.mtsWorkHistoryObserve_(b,{id:3,state:'completed',createAt:'2026-12-09T00:00:00Z',recordFile:{id:4,eventSession:{id:5}}},null);
+ assert.equal(b.diagnostics.missingIdentity,1);assert.equal(b.diagnostics.missingTime,1);assert.equal(b.diagnostics.outsideWindow,1);
+});
