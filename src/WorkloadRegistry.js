@@ -352,6 +352,7 @@ function mtsWorkloadFinish_(sh,s){
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
+  const executionDeadline=Date.now()+270000;
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000)){
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
@@ -396,14 +397,14 @@ function mtsWorkloadContinue(){
         do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
         while(!h.done&&Date.now()-began<25000);
       }
-      if(s.history?.done&&!s.recordScan?.done){
-        const started=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
+      if(s.history?.done&&!s.recordScan?.done&&Date.now()<executionDeadline-10000){
+        const accounts=mtsWorkHistoryAccounts_(book,sh);
         mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0));
-        do{mtsWrPage_(sh,s,accounts);s.retries=0;mtsWorkloadSave_(s);
+        do{mtsWrPage_(sh,s,accounts,executionDeadline-10000);s.retries=0;mtsWorkloadSave_(s);
           mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen);}
-        while(!s.recordScan.done&&Date.now()-started<120000);
+        while(!s.recordScan.done&&Date.now()<executionDeadline-10000);
       }
-      if(s.history?.done&&s.recordScan?.done){
+      if(s.history?.done&&s.recordScan?.done&&Date.now()<executionDeadline-45000){
         if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
         // Give the schedule fetch/parse a separate execution budget.
         // Existing local and history data are already checkpointed.

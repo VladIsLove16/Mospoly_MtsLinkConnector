@@ -7,7 +7,7 @@ const accounts={valid:true,ids:new Map([['10','own@example.org']]),emails:new Ma
 const r=()=>ctx.mtsWrRecord_({id:22,name:'Math',createAt:'2026-12-09 12:00:00',eventSession:{id:33,createUser:{id:20,email:'outside@example.org'}}},{from:'2026-11-25',to:'2026-12-09'});
 const meta={owner:'',ownerId:'',seconds:3600,subject:'Math',errors:0};
 test('record inventory has independent pagination and preserves no-job uncertainty',()=>{
- assert.match(ctx.mtsWrPagePath_('2026-11-25','2026-12-09',25),/offset=25&limit=100$/);
+ assert.match(ctx.mtsWrPagePath_('2026-11-25','2026-12-09',25),/offset=25&limit=500$/);
  const n=ctx.mtsWorkHistoryNote_('','g'),out=ctx.mtsWrApply_(blank(),r(),n,meta,accounts,'g');
  assert.equal(out[at('ID записи')],'22');assert.equal(out[at('Аккаунт')],'outside@example.org');
  assert.equal(out[at('Категория')],'Сторонние аккаунты');assert.equal(out[at('Статус конвертации')],'Не подтверждена историей');
@@ -39,5 +39,5 @@ test('short page is not treated as exhausted; cursor advances by consumed record
  assert.equal(state.recordScan.offset,251);assert.equal(state.recordScan.done,false);
  assert.equal(saved[0][0][at('ID записи')],'22');assert.equal(notes.length,1);
  ctx.mtsWrPage_(sh,state,accounts);
- assert.equal(state.recordScan.done,true);assert.match(calls[0],/offset=250&limit=100$/);assert.match(calls[1],/offset=251&limit=100$/);
+ assert.equal(state.recordScan.done,true);assert.match(calls[0],/offset=250&limit=500$/);assert.match(calls[1],/offset=251&limit=500$/);
 });
