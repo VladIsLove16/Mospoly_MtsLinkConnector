@@ -5,7 +5,7 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const ctx=vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),ctx);
 const headers=Array.from(vm.runInContext('MTS_WORKLOAD.headers',ctx)),at=k=>headers.indexOf(k);
-const sourceHeaders=['ID записи','ID сессии','Дисциплина','Преподаватель','Дата записи','МТС: исходная ссылка','МТС: просмотр записи','Длительность записи','Длительность записи, с','Статус конвертации','Яндекс: статус'];
+const sourceHeaders=['ID записи','ID сессии','Дисциплина','Преподаватель','Дата записи','МТС: исходная ссылка','МТС: просмотр записи','Длительность записи','Длительность записи, с','Статус конвертации','Яндекс: статус','Аккаунт','ID аккаунта','ID конвертации'];
 function item(name='МТС Записи',options={}){
   const values={'ID записи':'123','ID сессии':'456','Дисциплина':'Тест','Преподаватель':'Иванов И. И.','Дата записи':'2026-12-01 12:00:00','Длительность записи':'01:30:00','Статус конвертации':'processing',...options};
   return ctx.mtsWorkloadSourceRow_(name,sourceHeaders,sourceHeaders.map(k=>values[k]||''),2,new Map([['тест\nиванов и. и.',{partner:'РТК ИТ',conflict:false}]]));
@@ -19,7 +19,8 @@ test('source category, partner and issuer; optional planning fields are blank an
   assert.equal(main[at('Плановое время начала')],'');
   assert.equal(main[at('Длительность записи, с')],5400);
   assert.equal(headers.includes('Учебная группа'),false);
-  assert.equal(headers.at(-1),'Инициатор поручения');
+  assert.equal(headers[38],'Инициатор поручения');
+  assert.deepEqual(headers.slice(-5),['Аккаунт','ID аккаунта','Аккаунт конвертации','ID аккаунта конвертации','Принадлежность аккаунта конвертации']);
   const arc=ctx.mtsWorkloadMerge_(null,item('МТС Архив записей'),'run');
   assert.equal(arc[at('Категория')],'Архив ДПО 2025');
   assert.equal(arc[at('Партнёр / проект')],'');
@@ -75,7 +76,7 @@ test('interrupted sheet creation is recoverable without deleting or replacing th
   ctx.SpreadsheetApp={flush:()=>{}};
   const book={getSheetByName:()=>sh,insertSheet:()=>{throw Error('must reuse existing tab');}};
   assert.equal(ctx.mtsWorkloadSheet_(book,true),sh);
-  assert.equal(width,39);assert.equal(last,9);
+  assert.equal(width,44);assert.equal(last,9);
   assert.equal(data[8][38],'Инициатор поручения');
   assert.equal(ctx.mtsWorkloadSheet_(book,true),sh);
   assert.equal(writes,1);assert.equal(inserted,1);
@@ -116,14 +117,14 @@ test('manual command registers the import before opening or creating any destina
 test('reordered headers follow physical columns and repair the displaced discipline heading only',()=>{
   const canonical=Array.from(vm.runInContext('MTS_WORKLOAD_CANONICAL',ctx)),actual=canonical.slice();
   const date=actual.splice(7,1)[0];actual.splice(2,0,date);actual[3]='';
-  const sh={getMaxColumns:()=>39,getLastRow:()=>100,getRange:(r,c,n,m)=>({
+  const sh={getMaxColumns:()=>44,getLastRow:()=>100,getRange:(r,c,n,m)=>({
     getDisplayValue:()=>r===1&&c===1?'МТС — единый реестр записей / v1':r===1&&c===4?'Дисциплина':'',
     getDisplayValues:()=>[actual.slice(c-1,c-1+m)],setValue:v=>{actual[c-1]=v;}
   })};
   assert.equal(ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},true),sh);
   assert.equal(vm.runInContext("MTS_WORKLOAD.headers[2]",ctx),'Дата фактической записи');
   assert.equal(vm.runInContext("MTS_WORKLOAD.headers[3]",ctx),'Дисциплина');
-  vm.runInContext('MTS_WORKLOAD.headers.splice(0,39,...MTS_WORKLOAD_CANONICAL)',ctx);
+  vm.runInContext('MTS_WORKLOAD.headers.splice(0,MTS_WORKLOAD_CANONICAL.length,...MTS_WORKLOAD_CANONICAL)',ctx);
 });
 test('planned duration is fallback, never added twice to actual duration',()=>{
   assert.equal(ctx.mtsWorkloadRemainingSeconds_('5400','02:00:00').seconds,5400);
@@ -136,4 +137,32 @@ test('Russian locale formulas use semicolon separators',()=>{
   assert.match(rows[5][2],/IF\(AND\(B3>0;D3>0/);
   assert.match(rows[5][2],/\/\$F\$3;""\)/);
   assert.equal(rows[2][1],3);
+});
+
+test('local source account is separate from conversion account and a changed job clears old attribution',()=>{
+ const old=ctx.mtsWorkloadMerge_(null,item('МТС Записи',{'Аккаунт':'owner@example.org','ID аккаунта':'100','ID конвертации':'1234'}),'one');
+ assert.equal(old[at('Аккаунт')],'owner@example.org');assert.equal(old[at('ID аккаунта')],'100');
+ old[at('Аккаунт конвертации')]='previous@example.org';old[at('ID аккаунта конвертации')]='200';
+ const next=ctx.mtsWorkloadMerge_(old,item('МТС Записи',{'Аккаунт':'owner@example.org','ID аккаунта':'100','ID конвертации':'5678'}),'two');
+ assert.equal(next[at('Аккаунт конвертации')],'');assert.equal(next[at('ID аккаунта конвертации')],'');
+ assert.equal(next[at('Аккаунт')],'owner@example.org');
+ assert.equal(ctx.mtsWorkloadAccountIdFromLink_('https://my.mts-link.ru/100/200/record-new/456/record-file/123','123','456'),'100');
+ assert.equal(ctx.mtsWorkloadAccountIdFromLink_('https://my.mts-link.ru/100/200/record-new/456/record-file/123','999','456'),'');
+});
+test('existing 39-column reordered registry migrates by appending only new account headers',()=>{
+ const old=Array.from(vm.runInContext('MTS_WORKLOAD_LEGACY_HEADERS',ctx));
+ const date=old.splice(7,1)[0];old.splice(2,0,date);
+ const headersBefore=old.slice();let width=39,lastCol=39,writes=0;
+ const sh={getMaxColumns:()=>width,getLastRow:()=>100,getLastColumn:()=>lastCol,
+  insertColumnsAfter:(w,n)=>{assert.equal(w,39);assert.equal(n,5);width+=n;},
+  getRange:(r,c,n,m)=>({getDisplayValue:()=>r===1&&c===1?'МТС — единый реестр записей / v1':'',
+   getDisplayValues:()=>[old.slice(c-1,c-1+m)],
+   setValues:v=>{assert.equal(r,9);assert.equal(c,40);old.push(...v[0]);lastCol=44;writes++;}})};
+ ctx.SpreadsheetApp={flush:()=>{}};
+ assert.equal(ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},false),sh);
+ assert.deepEqual(old.slice(0,39),headersBefore);
+ assert.deepEqual(old.slice(39),headers.slice(-5));
+ assert.equal(ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},false),sh);
+ assert.equal(writes,1);
+ vm.runInContext('MTS_WORKLOAD.headers.splice(0,MTS_WORKLOAD_CANONICAL.length,...MTS_WORKLOAD_CANONICAL)',ctx);
 });
