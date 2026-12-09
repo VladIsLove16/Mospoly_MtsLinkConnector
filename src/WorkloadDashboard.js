@@ -1,0 +1,98 @@
+/** Refresh the existing workload dashboard inputs, leaving user assumptions,
+ * formulas, chart and original registers untouched. No MTS mutations.
+ * A missing dashboard is deliberately not created by a background trigger.
+ */
+const MTS_WD=Object.freeze({sheet:'МТС Нагрузка',marker:'МТС — Нагрузка и календарный прогноз',first:41,days:180,
+  categories:['Партнёрские занятия','Проектная деятельность РТК ИТ','Архив ДПО 2025','Комиссионные записи'],
+  labels:['Партнёрские занятия','Проектная деятельность','Архив ДПО 2025','Комиссии']});
+function mtsWdSerial_(day){return (Date.parse(day+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;}
+function mtsWdCollect_(rows,notes,s,today){
+  const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),next=mtsWfAddDay_(today,1);
+  const groups=MTS_WD.labels.map(label=>[label,0,0,0,0,0,0,0,0,0]),dated=new Map(),
+    outside=['Вне реестров: история',0,0,'','','','','','',0],
+    history=[0,0,0,0],ownRecords=new Set();
+  const from=mtsWfAddDay_(today,-14),middle=mtsWfAddDay_(today,-7);
+  const add=(day,col,hours)=>{if(!dated.has(day))dated.set(day,[mtsWdSerial_(day),0,0,0]);dated.get(day)[col]+=hours;};
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],get=k=>r[at(k)],src=get('Источник данных'),cat=get('Категория'),mark=get('Отметка импорта'),
+      own=get('Требуется наша конвертация')==='Да',id=mtsWorkloadId_(get('ID записи')),
+      actual=mtsWorkloadSeconds_(get('Длительность записи, с'),get('Длительность записи'))||0,
+      planned=mtsWorkloadSeconds_('',get('Плановая длительность'))||0,
+      day=mtsWfDay_(get('Плановая дата занятия')),status=String(get('Статус конвертации')||'').toLowerCase();
+    if(!get('Ключ реестра'))continue;
+    if(src==='MosRasp'){
+      if(mark===s.generation&&get('Состояние записи')==='Прогнозируется'&&day>=next&&planned>0)
+        add(day,own?2:3,planned/3600);
+      continue;
+    }
+    const local=MTS_WORKLOAD.sources.includes(src)&&own&&mark===s.generation;
+    if(local&&id)ownRecords.add(id);
+    if(local&&!/^Конфликт/.test(String(get('Сверка источника')||''))){
+      const j=MTS_WD.categories.indexOf(cat);
+      if(j>=0){
+        const g=groups[j];
+        if(status==='completed'){g[1]++;g[2]+=actual/3600;}
+        else if(id&&actual>0){g[3]++;g[4]+=actual/3600;if(status==='не проверена')g[5]+=actual/3600;if(['waiting','processing'].includes(status))g[9]+=actual/3600;}
+        else if(planned>0){if(day&&day>=next){g[7]+=planned/3600;if(j===3)add(day,1,planned/3600);}else g[6]+=planned/3600;}
+        else g[8]++;
+      }
+    }
+    if(src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own&&status==='completed'){outside[1]++;outside[2]+=actual/3600;}
+    const relevant=local&&cat==='Партнёрские занятия'||src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own;
+    if(!relevant||!s.history?.done||!actual)continue;
+    const note=mtsWorkHistoryNote_(notes[i]?.[0],s.generation);
+    const jobs=Object.values(note.jobs).filter(j=>['completed','waiting','processing'].includes(j.state)&&j.day>=from&&j.day<today).sort((a,b)=>a.started.localeCompare(b.started));
+    if(jobs.length)history[(local?0:2)+(jobs[0].day<middle?0:1)]+=actual/3600;
+  }
+  return {groups,outside,history,dated:[...dated.values()].sort((a,b)=>a[0]-b[0]),ownRecords,from,middle,next};
+}
+function mtsWdQueue_(book,ownRecords){
+  const sh=book.getSheetByName('МТС Очередь конвертаций');
+  if(!sh||sh.getLastRow()<7)return null;
+  const stamp=sh.getRange(3,2).getDisplayValue();
+  const rows=sh.getRange(6,1,sh.getLastRow()-5,19).getDisplayValues(),h=rows.shift(),
+    a=h.indexOf('ID записи'),b=h.indexOf('Статус конвертации'),c=h.indexOf('Длительность записи'),j=h.indexOf('ID конвертации');
+  if([a,b,c,j].some(x=>x<0))return null;
+  const jobs=new Set(),records=new Set(),externalRecords=new Set();let hours=0,external=0,unknown=0;
+  for(const row of rows){
+    if(!['waiting','processing'].includes(String(row[b]).toLowerCase()))continue;
+    const id=mtsWorkloadId_(row[a]),job=mtsWorkloadId_(row[j]);if(!job||jobs.has(job))continue;
+    jobs.add(job);const sec=mtsWorkloadSeconds_('',row[c])||0;
+    if(!id||!sec)unknown++;
+    // Count each actual video once, even if it has several active jobs.
+    if(id&&!records.has(id)){records.add(id);hours+=sec/3600;}
+    if(id&&!ownRecords.has(id)&&!externalRecords.has(id)){externalRecords.add(id);external+=sec/3600;}
+  }
+  return {stamp,jobs:jobs.size,hours,external,unknown};
+}
+function mtsWorkloadDashboardRefresh_(book,registry,s){
+  const sh=book.getSheetByName(MTS_WD.sheet);if(!sh)return {skipped:'Лист нагрузки отсутствует'};
+  if(sh.getRange(1,1).getDisplayValue()!==MTS_WD.marker||sh.getMaxRows()<220||sh.getMaxColumns()<35||
+     sh.getRange(39,32).getDisplayValue()!=='Дата источника')
+    throw Error('Структура листа нагрузки изменена; данные не перезаписаны.');
+  const today=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd'),first=MTS_WORKLOAD.headerRow+1,n=registry.getLastRow()-first+1;
+  if(n<=0)throw Error('Пустой реестр; прежний снимок сохранён.');
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h);
+  const data=mtsWdCollect_(registry.getRange(first,1,n,h.length).getDisplayValues(),
+    registry.getRange(first,at('Источник прогноза')+1,n,1).getNotes(),s,today);
+  if(data.dated.length>MTS_WD.days)throw Error('Слишком много дат: увеличьте календарный горизонт.');
+  const queue=mtsWdQueue_(book,data.ownRecords);
+  // Never silently substitute missing queue/history measurements with zero.
+  if(!queue)throw Error('Нет читаемого снимка очереди; прежний снимок сохранён.');
+  if(!s.history?.done)throw Error('История не завершена; прежний снимок сохранён.');
+  const status='Снимок обновлён '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+' МСК. История: '+(s.history.coverage?.status||'полнота не проверена')+'. '+(s.forecast?.status||'Расписание не проверено')+'. Очередь: '+queue.stamp+'; без ID/длительности '+queue.unknown+'.';
+  data.outside[9]=queue.external;
+  const dated=Array.from({length:MTS_WD.days},(_,i)=>data.dated[i]||['','','','']);
+  sh.getRange(5,1,4,10).setValues(data.groups);
+  sh.getRange(10,1,2,10).setValues([data.outside,['Вся очередь (снимок '+queue.stamp+')','','',queue.jobs,queue.hours,'','','','',queue.hours]]);
+  sh.getRange(41,32,MTS_WD.days,4).setValues(dated);
+  sh.getRange(14,2).setValue(mtsWdSerial_(data.next));
+  // Refresh only historical inputs, not the user's scenario multipliers or horizons.
+  if(s.history.from<=data.from&&s.history.to>=mtsWfAddDay_(today,-1)){
+    [2,4,6,8].forEach((col,i)=>sh.getRange(17,col-1,1,2).setValues([[
+      (i<2?'Партнёры: ':'Вне реестров: ')+(i%2===0?data.from+' — '+mtsWfAddDay_(data.middle,-1):data.middle+' — '+mtsWfAddDay_(today,-1)),data.history[i]
+    ]]));
+  }else sh.getRange(2,1).setNote('Период истории не покрывает последние 14 полных дней; прошлые недельные значения сохранены.');
+  sh.getRange(2,1).setValue(status);
+  SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
+}
