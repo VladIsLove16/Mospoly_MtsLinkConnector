@@ -31,8 +31,8 @@ function mtsWrApply_(old,r,note,meta,accounts,generation){
   const scope=mtsWorkHistoryAccountScope_(person,accounts);
   note.recordObserved=true;note.recordDay=r.day;note.ownerScope=scope;note.ownerRole=role;
   // Do not change operational values or manually assigned local categories.
-  if(!get('Аккаунт')&&person.label)set('Аккаунт',person.label);
-  if(!get('ID аккаунта')&&person.id)set('ID аккаунта',person.id);
+  if((!local||!get('Аккаунт'))&&person.label)set('Аккаунт',person.label);
+  if((!local||!get('ID аккаунта'))&&person.id)set('ID аккаунта',person.id);
   if(!get('Длительность записи, с')&&meta.seconds)set('Длительность записи, с',meta.seconds);
   if(!get('Длительность записи')&&meta.seconds)set('Длительность записи',mtsRecDurationText_(meta.seconds));
   if(local)return row;
@@ -67,7 +67,7 @@ function mtsWrPage_(sh,s,accounts){
     if(seen.has(r.rid))continue;seen.add(r.rid);b.valid++;
     const dest=idx.byKey.get('record:'+r.rid),old=dest?sh.getRange(dest,1,1,h.length).getDisplayValues()[0]:Array(h.length).fill('');
     const nc=dest?sh.getRange(dest,at('Источник прогноза')+1):null,note=mtsWorkHistoryNote_(nc?nc.getNote():'',s.generation);
-    const meta=mtsWorkHistoryMeta_(r,old);b.metadataErrors+=meta.errors;
+    const meta=mtsWorkHistoryMeta_(r,old,!MTS_WORKLOAD.sources.includes(old[at('Источник данных')]));b.metadataErrors+=meta.errors;
     const row=mtsWrApply_(old,r,note,meta,accounts,s.generation),text=MTS_WORK_HISTORY.prefix+JSON.stringify(note);
     if(dest){sh.getRange(dest,1,1,h.length).setValues([row]);nc.setNote(text);}else append.push({row,text});
   }
