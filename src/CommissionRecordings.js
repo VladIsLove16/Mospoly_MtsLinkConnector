@@ -102,7 +102,7 @@ function mtsCommissionArchiveResolve_(link,members,event,opts,reason){
   const windows=[];
   if(window)windows.push(window);
   else for(let y=Number(period.from.slice(0,4));y<=Number(period.to.slice(0,4));y++)
-    windows.push({from:y+'-01-01',to:y+'-12-31'});
+    windows.push({from:period.from>y+'-01-01'?period.from:y+'-01-01',to:period.to<y+'-12-31'?period.to:y+'-12-31'});
   const matches=new Map();
   for(const w of windows)for(const r of mtsCommissionRecordInventory_(w.from,w.to,ownerId,deadline)){
     if(!mtsCommissionRecordLinkMatch_(link,r))continue;
@@ -599,6 +599,10 @@ function mtsCommissionPass_(book,sh,rows,action){
     const c=mtsRecContext_(sh,item.row);
     try{
       if(mtsCommissionSource_(c)!==item.link)throw Error('Исходная ссылка изменилась.');
+      if(typeof mtsComScheduleEndMs_==='function'&&typeof mtsRecRetryOptional_==='function'){
+        const due=mtsComScheduleEndMs_(name=>mtsRecRetryOptional_(c,name));
+        if(Number.isFinite(due)&&Date.now()<due){stats.deferred++;continue;}
+      }
       const status=c.get('Статус конвертации').toLowerCase(),saved=c.get('ID конвертации');
       const approvedRetry=action==='convert'&&/^cancell?ed$/.test(status)&&saved&&item.retryCanceledId===saved;
       if(action==='convert'&&mtsCommissionTerminal_(status)&&!approvedRetry){stats.terminal++;continue;}
@@ -613,7 +617,13 @@ function mtsCommissionPass_(book,sh,rows,action){
         if(!members)members=mtsRoomsListAll_('organization/members');
         let p;
         try{
-          p=mtsCommissionResolve_(item.link,members,{period:mtsCommissionPeriod_(c.get('Облако Mail: папка назначения'))});
+          const scheduled=typeof mtsComSchedulePeriod_==='function'?mtsComSchedulePeriod_(c):null;
+          p=mtsCommissionResolve_(item.link,members,{period:scheduled||mtsCommissionPeriod_(c.get('Облако Mail: папка назначения'))});
+          if(scheduled){
+            const planned=mtsRecRetryOptional_(c,'Комиссия: плановая дата'),iso=mtsRecTimingIso_(p.session?.startsAt);
+            if(iso&&Utilities.formatDate(new Date(iso),'Europe/Moscow','yyyy-MM-dd')!==planned)
+              throw Error('Дата сессии МТС не совпадает с графиком защиты; требуется сверка.');
+          }
           // Duplicate records in the same register must not create two jobs.
           const ridCol=mtsRecColumns_(sh)[mtsRoomsNormalize_('ID записи')];
           const other=sh.getRange(2,ridCol,sh.getLastRow()-1,1).getDisplayValues()
@@ -724,6 +734,6 @@ function mtsCommissionStop(){
   if(ui.alert('Остановить очередь комиссионных записей','Новые запуски и автоматические проверки прекратятся. Уже принятые МТС задания не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('commission'):0;
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Отложенных запросов отменено: '+canceled+'. Комиссионная очередь выполняется; повторите остановку.');
-  try{mtsCommissionEnd_();}finally{lock.releaseLock();}
+  try{mtsCommissionEnd_();if(typeof MTS_COM_SCHEDULE!=='undefined')PropertiesService.getScriptProperties().setProperty(MTS_COM_SCHEDULE.paused,'true');}finally{lock.releaseLock();}
   ui.alert('Комиссионная очередь остановлена.');return {stopped:true};
 }
