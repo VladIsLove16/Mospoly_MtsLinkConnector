@@ -32,7 +32,8 @@ function mtsWorkloadSeconds_(raw,display){
   return m?Number(m[1])*3600+Number(m[2])*60+Number(m[3]):'';
 }
 function mtsWorkloadMaster_(book){
-  const sh=book.getSheetByName(PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET'));
+  const masterName=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const sh=masterName?book.getSheetByName(masterName):null;
   const out=new Map();
   if(!sh||sh.getLastRow()<2)return out;
   const v=sh.getRange(1,1,sh.getLastRow(),sh.getLastColumn()).getDisplayValues(),h=v[0].map(mtsWorkloadNorm_);
@@ -111,13 +112,14 @@ function mtsWorkloadSheet_(book,create){
   sh.getRange(6,3,2,4).setNumberFormat('0.0');
   sh.getRange(8,1).setValue('План и поручения сохраняются; технические поля обновляются из исходных реестров. Резерв не рассчитан без обоих прогнозов.');
   sh.getRange(hr,1,1,n).setValues([h]).setFontWeight('bold').setBackground('#234b6b').setFontColor('#ffffff').setWrap(true);
-  sh.setFrozenRows(hr);sh.setFrozenColumns(4);
+  sh.setFrozenRows(hr);sh.setFrozenColumns(2);
   sh.setColumnWidths(1,n,140);sh.setColumnWidth(3,300);sh.setColumnWidth(4,230);
   sh.setColumnWidth(10,240);sh.setColumnWidth(18,240);sh.setColumnWidth(n,190);
   sh.getRange(3,1,5,8).setWrap(true);
   sh.getRange(3,2).setBackground('#fff2cc');sh.getRange(3,4).setBackground('#fff2cc');
   sh.getRange(3,6).setBackground('#fff2cc');sh.getRange(3,8).setBackground('#fff2cc');
   sh.getRange(4,2).setBackground('#fff2cc');sh.getRange(4,4).setBackground('#fff2cc');
+  sh.getRange(6,2,2,1).setBackground('#fff2cc');
   sh.hideColumns(33,3);
   return sh;
 }
@@ -142,8 +144,8 @@ function mtsWorkloadMerge_(previous,item,generation){
   const oldKey=String(row[at('Ключ реестра')]||''),oldSource=row[at('Источник данных')];
   if(oldKey&&oldKey!==item.key&&!(oldKey.startsWith('link:')&&item.rid))
     throw Error('Нельзя заменить привязку другой записи.');
-  if(oldSource&&oldSource!==item.name){
-    row[at('Сверка источника')]='Конфликт: один ID в '+oldSource+' и '+item.name;
+  if(oldSource&&(oldSource!==item.name||row[at('Отметка импорта')]===generation&&Number(row[at('Строка источника')])!==item.number)){
+    row[at('Сверка источника')]='Конфликт: один ID в '+oldSource+' (строка '+row[at('Строка источника')]+') и '+item.name+' (строка '+item.number+')';
     row[at('Отметка импорта')]=generation;
     return row;
   }
@@ -153,7 +155,7 @@ function mtsWorkloadMerge_(previous,item,generation){
     if(!row[at(k)])row[at(k)]=v;
   for(const [k,v] of Object.entries(item.values))row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
-  return row;
+  return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
 }
 function mtsWorkloadChunk_(book,sh,s){
   const name=MTS_WORKLOAD.sources[s.source],source=book.getSheetByName(name);
@@ -170,11 +172,14 @@ function mtsWorkloadChunk_(book,sh,s){
     if(items.has(item.key))throw Error('Повтор ID в пакете '+name+'; проверьте исходные строки.');
     items.set(item.key,item);
   }
-  const updates=[],append=[];
+  const updates=[],append=[],claimed=new Set(),aliases=new Set();
   for(const item of items.values()){
     const exact=index.byKey.get(item.key),alias=item.original?index.byLink.get(item.original):undefined;
     if(alias===0||exact&&alias&&exact!==alias)throw Error('Неоднозначная привязка исходной ссылки.');
     const dest=exact||alias;
+    if(dest&&claimed.has(dest)||item.original&&aliases.has(item.original))throw Error('Несколько строк претендуют на одну запись реестра.');
+    if(dest)claimed.add(dest);
+    if(item.original)aliases.add(item.original);
     if(dest)updates.push({dest,item});else append.push(mtsWorkloadMerge_(null,item,s.generation));
   }
   updates.sort((a,b)=>a.dest-b.dest);
@@ -213,7 +218,12 @@ function mtsWorkloadFinish_(sh,s){
     }
     sh.getRange(first,at('Сверка источника')+1,n,1).setValues(notes.map(x=>[x]));
     const range=sh.getRange(MTS_WORKLOAD.headerRow,1,n+1,h.length);
-    if(!sh.getFilter())range.createFilter();
+    const filter=sh.getFilter();
+    if(!filter)range.createFilter();
+    else if(filter.getRange().getLastRow()<range.getLastRow()){
+      const criteria=[];for(let i=1;i<=h.length;i++)criteria.push(filter.getColumnFilterCriteria(i));
+      filter.remove();const next=range.createFilter();criteria.forEach((v,i)=>{if(v)next.setColumnFilterCriteria(i+1,v);});
+    }
   }
   sh.getRange(4,6).setValue(Math.round(sec/360)/10);
   sh.getRange(4,8).setValue(unknown);
