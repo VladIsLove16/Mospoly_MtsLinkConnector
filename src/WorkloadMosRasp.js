@@ -1,0 +1,215 @@
+/** Read-only schedule forecast. Adapted from AutomationTeachingReport
+ * mosrasp.py and apps_script/MosRasp.gs. The full public response is ephemeral;
+ * only matching dated intervals are retained. No MTS submission or upload.
+ */
+const MTS_WF=Object.freeze({source:'MosRasp',url:'https://rasp.dmami.ru/semester.json',
+  bells:[['09:00','10:30'],['10:40','12:10'],['12:20','13:50'],['14:30','16:00'],['16:10','17:40'],['17:50','19:20'],['19:30','21:00']]});
+function mtsWfName_(s){return (mtsWorkloadNorm_(s).match(/[а-яa-z-]+/g)||[]);}
+function mtsWfSameName_(a,b){
+  a=mtsWfName_(a);b=mtsWfName_(b);
+  if(a.length!==3||b.length!==3||a[0]!==b[0])return false;
+  return a.slice(1).every((x,i)=>x===b[i+1]||Math.min(x.length,b[i+1].length)===1&&x[0]===b[i+1][0]);
+}
+function mtsWfDay_(v){
+  const s=String(v||'').trim(),m=/^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s);
+  const d=m?m[3]+'-'+m[2]+'-'+m[1]:s.slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return '';
+  const n=Date.parse(d+'T00:00:00Z');
+  return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===d?d:'';
+}
+function mtsWfAddDay_(day,n){return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);}
+function mtsWfBounds_(now){
+  const today=Utilities.formatDate(new Date(now),'Europe/Moscow','yyyy-MM-dd');
+  const end=today.slice(5,7)==='12'?(Number(today.slice(0,4))+1)+'-01-31':mtsWfAddDay_(today,42);
+  return {today,from:today,to:end,weekEnd:mtsWfAddDay_(today,6)};
+}
+function mtsWfDates_(event,weekday,lo,hi){
+  const from=mtsWfDay_(event.df),to=mtsWfDay_(event.dt),direct=mtsWfDay_(weekday);
+  if(direct&&String(weekday).length===10)return direct>=lo&&direct<=hi?[direct]:[];
+  if(!from||!to||from>to||!/^[1-7]$/.test(String(weekday)))throw Error('Неизвестный интервал/день расписания');
+  if(![null,undefined,'',0,'0',false].includes(event.week)||event.weeks&&String(event.weeks)!=='')throw Error('Непроверенное правило чередования недель');
+  const a=from>lo?from:lo,b=to<hi?to:hi;
+  if(a>b)return [];
+  const dts=event.dts;
+  if(dts!=null&&dts!==''&&!(Array.isArray(dts)&&!dts.length)){
+    const list=Array.isArray(dts)?dts:String(dts).split(/[,;\s]+/).filter(Boolean);
+    const explicit=list.map(mtsWfDay_);
+    if(explicit.length&&explicit.every(Boolean)){
+      if(explicit.some(d=>d<from||d>to||new Date(d+'T00:00:00Z').getUTCDay()!==Number(weekday)%7))throw Error('Даты противоречат сетке');
+      return [...new Set(explicit)].filter(d=>d>=a&&d<=b);
+    }
+    const label=/^(\d{1,2})\s+([а-яё]+)\.?\s*[-–—]\s*(\d{1,2})\s+([а-яё]+)\.?$/i.exec(String(dts).trim());
+    const months=['янв','фев','мар','апр','ма','июн','июл','авг','сен','окт','ноя','дек'];
+    if(!label||Number(label[1])!==Number(from.slice(8))||Number(label[3])!==Number(to.slice(8))||
+      !label[2].toLowerCase().startsWith(months[Number(from.slice(5,7))-1])||
+      !label[4].toLowerCase().startsWith(months[Number(to.slice(5,7))-1]))throw Error('Непроверенный формат dts');
+  }
+  const dates=[];
+  for(let d=a;d<=b;d=mtsWfAddDay_(d,1))if(new Date(d+'T00:00:00Z').getUTCDay()===Number(weekday)%7)dates.push(d);
+  return dates;
+}
+function mtsWfCandidates_(sh,s){
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1,out=new Map();
+  if(n<=0)return out;
+  const read=k=>sh.getRange(first,at(k)+1,n,1).getDisplayValues().map(x=>x[0]);
+  const category=read('Категория'),subject=read('Дисциплина'),teacher=read('Преподаватель'),partner=read('Партнёр / проект'),
+    source=read('Источник данных'),date=read('Дата фактической записи'),id=read('ID записи'),mark=read('Отметка импорта'),
+    notes=sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
+  for(let i=0;i<n;i++){
+    const own=category[i]==='Партнёрские занятия'&&source[i]==='МТС Записи'&&mark[i]===s.generation;
+    const external=category[i]==='Сторонние преподаватели'&&source[i]===MTS_WORK_HISTORY.source&&
+      Object.values(mtsWorkHistoryNote_(notes[i][0],s.generation).jobs).some(j=>['completed','processing','waiting'].includes(j.state));
+    if(!id[i]||!subject[i]||mtsWfName_(teacher[i]).length!==3||(!own&&!external))continue;
+    const day=mtsWfDay_(date[i]);
+    if(!day||day<s.history.from||day>s.history.to)continue;
+    const key=mtsWorkloadNorm_(subject[i])+'\n'+mtsWfName_(teacher[i]).join(' ');
+    const old=out.get(key);
+    if(old){if(old.category!==category[i]||old.partner!==partner[i])old.conflict=true;old.days.add(day);}
+    else out.set(key,{key,category:category[i],subject:subject[i],teacher:teacher[i],partner:partner[i],own,days:new Set([day]),conflict:false});
+  }
+  return out;
+}
+function mtsWfExpand_(payload,candidates,bounds){
+  const contents=payload?.contents;
+  if(!contents||typeof contents!=='object'||!Object.keys(contents).length)throw Error('MosRasp: пустой или неизвестный формат contents');
+  const bySubject=new Map(),seen=new Set(),slots=new Map(),diag={groups:0,matched:0,rejected:0,ambiguous:0,unmatched:0};
+  for(const c of candidates.values()){if(c.conflict)continue;const k=mtsWorkloadNorm_(c.subject);if(!bySubject.has(k))bySubject.set(k,[]);bySubject.get(k).push(c);}
+  const started=Date.now();
+  for(const entry of Object.values(contents)){
+    if(Date.now()-started>60000)throw Error('MosRasp: превышен бюджет разбора; частичный прогноз не опубликован');
+    const g=entry?.group,grid=entry?.grid;if(!g||!grid||typeof grid!=='object'){diag.rejected++;continue;}
+    const gfrom=mtsWfDay_(g.dateFrom),gto=mtsWfDay_(g.dateTo);
+    if(!gfrom||!gto||gfrom>gto){diag.rejected++;continue;}
+    const lo=gfrom>bounds.from?gfrom:bounds.from,hi=gto<bounds.to?gto:bounds.to;if(lo>hi)continue;
+    diag.groups++;
+    for(const [weekday,periods] of Object.entries(grid))for(const [pair,events] of Object.entries(periods||{})){
+      if(!Array.isArray(events))continue;
+      for(const event of events){
+        const subject=mtsWorkloadNorm_(event?.sbj||event?.subject),pool=bySubject.get(subject)||[];
+        if(!pool.length)continue;
+        const names=String(event.teacher||'').split(',');
+        const matches=pool.filter(c=>names.some(n=>mtsWfSameName_(c.teacher,n)));
+        if(matches.length>1){diag.ambiguous++;continue;}if(!matches.length)continue;
+        const c=matches[0],p=Number(pair);
+        if(!Number.isInteger(p)||p<1||p>7||g.evening&&String(g.evening)!=='0'&&p>=6){diag.rejected++;continue;}
+        let dates;try{dates=mtsWfDates_(event,weekday,lo,hi);}catch(_){diag.rejected++;continue;}
+        if(!dates.length)continue;
+        seen.add(c.key);
+        for(const day of dates){
+          const key=c.key+'\n'+day+'\n'+p;
+          if(slots.has(key))continue; // same teacher/discipline/slot across groups
+          slots.set(key,{c,day,p});diag.matched++;
+        }
+      }
+    }
+  }
+  diag.unmatched=[...candidates.values()].filter(c=>!seen.has(c.key)).length;
+  // Consecutive pairs of the same discipline/teacher are one expected block;
+  // sum actual teaching minutes, excluding the break.
+  const groups=new Map();
+  for(const x of slots.values()){const k=x.c.key+'\n'+x.day;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(x);}
+  const result=[];
+  for(const xs of groups.values()){
+    xs.sort((a,b)=>a.p-b.p);let block=null;
+    for(const x of xs){
+      if(!block||x.p!==block.last+1){block={c:x.c,day:x.day,start:MTS_WF.bells[x.p-1][0],last:x.p,seconds:5400};result.push(block);}
+      else{block.last=x.p;block.seconds+=5400;}
+    }
+  }
+  result.sort((a,b)=>(a.day+a.start+a.c.key).localeCompare(b.day+b.start+b.c.key));
+  return {rows:result,diag};
+}
+function mtsWfKey_(x){
+  return 'mos:'+Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,x.c.key+'\n'+x.day+'\n'+x.start)).replace(/=+$/,'');
+}
+function mtsWfRow_(old,x,s,key){
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),r=old?old.slice():Array(h.length).fill('');
+  const set=(k,v)=>r[at(k)]=mtsWorkloadText_(v);
+  if(old&&old[at('Источник данных')]!==MTS_WF.source)throw Error('Ключ прогноза принадлежит другому источнику.');
+  for(const [k,v] of Object.entries({'Категория':x.c.category,'Партнёр / проект':x.c.partner,'Дисциплина':x.c.subject,
+    'Преподаватель':x.c.teacher,'Плановая дата занятия':x.day,'Плановое время начала':x.start,
+    'Плановая длительность':mtsRecDurationText_(x.seconds),'Состояние записи':'Прогнозируется',
+    'Источник прогноза':'MosRasp + наблюдавшиеся занятия за 14 дней; условный план, не гарантия записи',
+    'Требуется наша конвертация':x.c.own?'Да':'Нет','Источник данных':MTS_WF.source,
+    'Ключ реестра':key,'Отметка импорта':s.generation,'Сверка источника':'Точное совпадение дисциплины и ФИО/инициалов'}))set(k,v);
+  if(x.c.own&&!r[at('Инициатор поручения')])set('Инициатор поручения','Григорий Николаевич');
+  return r;
+}
+function mtsWfFetch_(){
+  const response=UrlFetchApp.fetch(MTS_WF.url,{muteHttpExceptions:true,headers:{Accept:'application/json',Referer:'https://rasp.dmami.ru/'}});
+  const code=response.getResponseCode();
+  if(code!==200){const e=Error('MosRasp HTTP '+code);e.httpCode=code;throw e;}
+  return JSON.parse(response.getContentText().replace(/^\uFEFF/,''));
+}
+function mtsWfRun_(sh,s){
+  const bounds=mtsWfBounds_(Date.now()),candidates=mtsWfCandidates_(sh,s);
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,width=h.length;
+  if(!candidates.size)return {status:'Нет подтверждённых совпадений для прогноза',own:null,external:null};
+  // Fetch once, discard semester payload after filtering, write only a bounded set.
+  const expanded=mtsWfExpand_(mtsWfFetch_(),candidates,bounds);
+  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены',diag:expanded.diag,own:null,external:null};
+  if(expanded.rows.length>5000)throw Error('MosRasp: более 5000 подходящих блоков; сократите горизонт.');
+  const index=mtsWorkloadIndex_(sh),n=sh.getLastRow()-first+1,rows=n>0?sh.getRange(first,1,n,width).getDisplayValues():[];
+  const actual=new Map(),oldPlans=new Map(),planned=new Map();
+  const dayKey=(r,day)=>mtsWorkloadNorm_(r[at('Дисциплина')])+'\n'+mtsWfName_(r[at('Преподаватель')]).join(' ')+'\n'+day;
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],src=r[at('Источник данных')],day=mtsWfDay_(r[at('Дата фактической записи')]),plan=mtsWfDay_(r[at('Плановая дата занятия')]);
+    if(r[at('ID записи')]&&day&&['Партнёрские занятия','Сторонние преподаватели'].includes(r[at('Категория')])){const k=dayKey(r,day);if(!actual.has(k))actual.set(k,[]);actual.get(k).push(i);}
+    if(src===MTS_WF.source&&plan){const k=dayKey(r,plan);if(!oldPlans.has(k))oldPlans.set(k,[]);oldPlans.get(k).push(i);}
+  }
+  for(const x of expanded.rows){const k=x.c.key+'\n'+x.day;planned.set(k,(planned.get(k)||0)+1);}
+  const updates=new Map(),append=[],freshKeys=new Set();let own=0,external=0,matched=0,ambiguous=0;
+  // Retain expired forecasts. Reconcile only a unique same-day, subject,
+  // full name and scope match; no guesses if there are several recordings.
+  for(const [k,ii] of oldPlans){
+    const aa=actual.get(k)||[];
+    if(ii.length!==1||aa.length!==1)continue;
+    const p=rows[ii[0]],a=rows[aa[0]];
+    if(p[at('Категория')]!==a[at('Категория')]||p[at('Требуется наша конвертация')]!==a[at('Требуется наша конвертация')])continue;
+    const next=a.slice();for(const name of ['Плановая дата занятия','Плановое время начала','Плановая длительность','Источник прогноза'])if(!next[at(name)])next[at(name)]=p[at(name)];
+    updates.set(aa[0]+first,next);
+    const retired=p.slice();retired[at('Состояние записи')]='Сопоставлена с фактической записью';
+    retired[at('Сверка источника')]='Факт ID '+a[at('ID записи')]+'. Не учитывается повторно.';
+    updates.set(ii[0]+first,retired);matched++;
+  }
+  for(const x of expanded.rows){
+    const key=mtsWfKey_(x),k=x.c.key+'\n'+x.day;freshKeys.add(key);
+    const aa=actual.get(k)||[],dest=index.byKey.get(key);
+    if(aa.length){
+      if(aa.length===1&&planned.get(k)===1&&rows[aa[0]][at('Категория')]===x.c.category){
+        const r=(updates.get(aa[0]+first)||rows[aa[0]]).slice();
+        for(const [name,v] of [['Плановая дата занятия',x.day],['Плановое время начала',x.start],['Плановая длительность',mtsRecDurationText_(x.seconds)],['Источник прогноза','MosRasp; совпадение ФИО, дисциплины и даты']])if(!r[at(name)])r[at(name)]=v;
+        updates.set(aa[0]+first,r);
+      }else ambiguous++;
+      continue; // don't count a known actual day twice
+    }
+    const r=mtsWfRow_(dest?rows[dest-first]:null,x,s,key);
+    if(dest)updates.set(dest,r);else append.push(r);
+    if(x.day<=bounds.weekEnd){if(x.c.own)own+=x.seconds;else external+=x.seconds;}
+  }
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],key=r[at('Ключ реестра')];
+    if(r[at('Источник данных')]!==MTS_WF.source||freshKeys.has(key)||updates.has(i+first)||r[at('Состояние записи')]==='Сопоставлена с фактической записью')continue;
+    const next=r.slice(),day=mtsWfDay_(r[at('Плановая дата занятия')]);
+    next[at('Состояние записи')]=day&&day<bounds.today?'Запись не обнаружена':'Не подтверждена новым расписанием';
+    updates.set(i+first,next);
+  }
+  const safe=r=>r.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
+  const ordered=[...updates].sort((a,b)=>a[0]-b[0]);
+  for(let i=0;i<ordered.length;){
+    let j=i+1;while(j<ordered.length&&j-i<100&&ordered[j][0]===ordered[j-1][0]+1)j++;
+    sh.getRange(ordered[i][0],1,j-i,width).setValues(ordered.slice(i,j).map(x=>safe(x[1])));i=j;
+  }
+  if(append.length){
+    const start=sh.getLastRow()+1,end=start+append.length-1;
+    if(end>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),end-sh.getMaxRows());
+    for(let i=0;i<append.length;i+=100){const part=append.slice(i,i+100),range=sh.getRange(start+i,1,part.length,width);range.setNumberFormat('@');range.setValues(part.map(safe));}
+  }
+  SpreadsheetApp.flush();
+  const diag=expanded.diag,partial=!!(diag.rejected||diag.ambiguous||diag.unmatched||ambiguous);
+  // Known matched schedules are lower-coverage scenarios, not a complete
+  // organization forecast. Do not silently fill editable weekly totals.
+  return {status:partial?'MosRasp: частичный прогноз':'MosRasp: прогноз по наблюдавшимся занятиям',from:bounds.from,to:bounds.to,
+    weekEnd:bounds.weekEnd,own:Math.round(own/360)/10,external:Math.round(external/360)/10,blocks:expanded.rows.length,
+    added:append.length,matched,ambiguous,diag};
+}
