@@ -26,6 +26,7 @@ function onOpen(){
 
   const monitoring=ui.createMenu('Мониторинг')
     .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
+    .addItem('Обновить единый реестр записей','mtsLogged_mtsWorkloadFromMenu')
     .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
     .addItem('Самопроверка — проверить реальные данные','mtsLogged_mtsSelfCheck')
     .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
@@ -675,3 +676,5 @@ function mtsLogged_mtsSelfCheck(){return mtsMenuAuditRun_('Мониторинг'
 function mtsLogged_mtsManualConversionCancelFromMenu(){
   return mtsMenuAuditRun_('Конвертация','Отменить отложенные ручные запросы',()=>mtsManualConversionCancelFromMenu());
 }
+
+function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить единый реестр записей',()=>mtsWorkloadFromMenu());}
