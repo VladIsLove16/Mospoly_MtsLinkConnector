@@ -1,0 +1,28 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const ctx=vm.createContext({mtsRecDurationText_:s=>String(s)});
+vm.runInContext(['RecordingTiming.js','WorkloadRegistry.js','WorkloadHistory.js','WorkloadRecordInventory.js','WorkloadMosRasp.js','WorkloadDashboard.js'].map(x=>fs.readFileSync(path.join(__dirname,'../src',x),'utf8')).join('\n'),ctx);
+const h=Array.from(vm.runInContext('MTS_WORKLOAD.headers',ctx)),at=k=>h.indexOf(k),blank=()=>Array(h.length).fill('');
+const accounts={valid:true,ids:new Map([['10','own@example.org']]),emails:new Map([['own@example.org','10']]),localIds:new Set(),localEmails:new Set()};
+const r=()=>ctx.mtsWrRecord_({id:22,name:'Math',createAt:'2026-12-09 12:00:00',eventSession:{id:33,createUser:{id:20,email:'outside@example.org'}}},{from:'2026-11-25',to:'2026-12-09'});
+const meta={owner:'',ownerId:'',seconds:3600,subject:'Math',errors:0};
+test('record inventory has independent pagination and preserves no-job uncertainty',()=>{
+ assert.match(ctx.mtsWrPagePath_('2026-11-25','2026-12-09',25),/offset=25&limit=25$/);
+ const n=ctx.mtsWorkHistoryNote_('','g'),out=ctx.mtsWrApply_(blank(),r(),n,meta,accounts,'g');
+ assert.equal(out[at('ID записи')],'22');assert.equal(out[at('Аккаунт')],'outside@example.org');
+ assert.equal(out[at('Категория')],'Сторонние аккаунты');assert.equal(out[at('Статус конвертации')],'Не подтверждена историей');
+ assert.equal(out[at('Требуется наша конвертация')],'Нет');assert.match(n.ownerRole,/Создатель сессии/);
+});
+test('original owner takes precedence over organizer; local operational status preserved',()=>{
+ const old=blank();old[at('Источник данных')]='МТС Записи';old[at('Статус конвертации')]='completed';old[at('ID записи')]='22';
+ const n=ctx.mtsWorkHistoryNote_('','g');
+ const out=ctx.mtsWrApply_(old,r(),n,{...meta,owner:'own@example.org',ownerId:'10'},accounts,'g');
+ assert.equal(out[at('Статус конвертации')],'completed');assert.equal(out[at('Аккаунт')],'own@example.org');
+ assert.equal(n.ownerRole,'Владелец файла');assert.equal(n.ownerScope,'В списке МТС Аккаунты');
+});
+test('latency deduplicates jobs, excludes waiting and distinguishes elapsed from video hours',()=>{
+ const row=blank();row[at('Длительность записи, с')]='3600';
+ const note='MTS_HISTORY_V1:'+JSON.stringify({generation:'g',jobs:{a:{state:'completed',started:'2026-12-01T10:00:00Z',end:'2026-12-01T12:00:00Z'},b:{state:'waiting',started:'2026-12-01T10:00:00Z'}}});
+ const x=ctx.mtsWdLatency_([row,row],[[note],[note]],'g');
+ assert.equal(x.n,1);assert.equal(x.video,1);assert.equal(x.elapsed,2);assert.equal(x.median,2);
+});
