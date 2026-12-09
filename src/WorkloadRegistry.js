@@ -372,7 +372,7 @@ function mtsWorkloadContinue(){
     // existing read-only import once after upgrade, rather than silently mixing schemas.
     if(s.history&&s.history.version!==MTS_WORK_HISTORY.version){
       s.source=0;s.next=2;s.scanned=0;s.updated=0;s.generation=Utilities.getUuid();
-      for(const k of ['history','historySummarized','historyTotals','forecast','forecastPending','pd','pdChecked','pdWeekly'])delete s[k];
+      for(const k of ['history','recordScan','historySummarized','historyTotals','forecast','forecastPending','pd','pdChecked','pdWeekly'])delete s[k];
       s.summaryRepaired=false;mtsWorkloadSave_(s);
     }
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
@@ -396,7 +396,13 @@ function mtsWorkloadContinue(){
         do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
         while(!h.done&&Date.now()-began<25000);
       }
-      if(s.history?.done){
+      if(s.history?.done&&!s.recordScan?.done){
+        const started=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
+        mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0));
+        do{mtsWrPage_(sh,s,accounts);s.retries=0;mtsWorkloadSave_(s);}
+        while(!s.recordScan.done&&Date.now()-started<25000);
+      }
+      if(s.history?.done&&s.recordScan?.done){
         if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
         // Give the schedule fetch/parse a separate execution budget.
         // Existing local and history data are already checkpointed.
