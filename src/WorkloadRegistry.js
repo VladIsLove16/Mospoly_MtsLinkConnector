@@ -362,6 +362,11 @@ function mtsWorkloadContinue(){
           s.forecastPending=true;mtsWorkloadSave_(s);
         }else{
           mtsWfSummary_(sh,s.forecast);
+          if(!s.pdChecked){
+            try{s.pd=mtsWfPdPlan_(book);}catch(e){s.pd=null;s.pdError=String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200);}
+            s.pdChecked=true;mtsWorkloadSave_(s);
+          }
+          mtsWfPdSummary_(sh,s.pd);
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
           mtsWorkloadFinish_(sh,s);
         }
