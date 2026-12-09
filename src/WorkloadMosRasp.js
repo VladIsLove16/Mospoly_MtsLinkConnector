@@ -215,3 +215,62 @@ function mtsWfRun_(sh,s){
     weekEnd:bounds.weekEnd,own:Math.round(own/360)/10,external:Math.round(external/360)/10,blocks:expanded.rows.length,
     added:append.length,matched,ambiguous,diag};
 }
+
+function mtsWfSummary_(sh,f){
+  const values=[f.status||'MosRasp: нет данных',f.from&&f.weekEnd?f.from+' — '+f.weekEnd:'',
+    f.own==null?'':f.own,f.external==null?'':f.external,f.blocks==null?'':f.blocks];
+  const r=sh.getRange(8,10,1,5);
+  r.setValues([values.map(v=>typeof v==='number'?v:mtsWorkloadText_(v))]);
+  r.setWrap(true);
+  r.setNotes([[
+    (f.error||'Частичный прогноз по наблюдавшимся занятиям, не гарантия записи. Не включает ПД и нераспознанное расписание. Не подставляется автоматически вместо полной недельной нагрузки.').slice(0,500),
+    'Ближайшие семь календарных дней, начиная с текущего дня.',
+    'Наши часы видео по совпавшим занятиям MosRasp, без ПД.',
+    'Часы сторонних занятий по совпавшим наблюдавшимся конвертациям; не вся организация.',
+    'Число блоков за полный горизонт до '+(f.to||'—')+'. Диагностика: '+JSON.stringify(f.diag||{})
+  ]]);
+}
+function mtsWfPdPlan_(book){
+  const registry=book.getSheetByName('МТС Партнёры');if(!registry||registry.getLastRow()<2)return null;
+  const data=registry.getRange(1,1,registry.getLastRow(),registry.getLastColumn()).getDisplayValues(),h=data[0].map(mtsWorkloadNorm_);
+  const at=k=>h.indexOf(k),p=data.slice(1).filter(r=>mtsWorkloadNorm_(r[at('партнер')])==='ртк ит пд');
+  if(p.length!==1)return null;
+  const u=String(p[0][at('таблица')]||''),m=/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]+)/.exec(u),
+    tab=p[0][at('лист')];if(!m||!tab)return null;
+  const src=SpreadsheetApp.openById(m[1]).getSheetByName(tab);if(!src||src.getLastRow()<2)return null;
+  const header=src.getRange(1,1,1,src.getLastColumn()).getDisplayValues()[0].map(mtsWorkloadNorm_);
+  const teacher=header.indexOf('фио'),plan=header.findIndex(k=>/^плановое количество ак\.?\s*часов/.test(k)),
+    mon=header.indexOf('понедельник'),wed=header.indexOf('среда');
+  if(teacher<0||plan<0||mon<0||wed<0)return null;
+  const n=src.getLastRow()-1,read=i=>src.getRange(2,i+1,n,1).getDisplayValues().map(x=>x[0]);
+  const names=read(teacher),plans=read(plan),monday=read(mon),wednesday=read(wed);
+  return mtsWfPdTotals_(names,plans,monday,wednesday,header[plan]);
+}
+function mtsWfPdTotals_(names,plans,monday,wednesday,label){
+  let hours=0,unknown=0,people=0,slotSeconds=0,invalid=0;
+  for(let i=0;i<names.length;i++){
+    if(!String(names[i]||'').trim())continue;people++;
+    const p=String(plans[i]??'').trim().replace(',','.'),v=Number(p);
+    if(p!==''&&Number.isFinite(v)&&v>=0)hours+=v;else unknown++;
+    for(const text of [monday[i],wednesday[i]]){
+      const seen=new Set();
+      for(const line of String(text||'').split(/\n+/).filter(x=>x.trim())){
+        const m=/^\s*(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})\s*$/.exec(line);
+        if(!m){invalid++;continue;}
+        const a=Number(m[1])*60+Number(m[2]),b=Number(m[3])*60+Number(m[4]),k=a+':'+b;
+        if(a<0||b<=a||Number(m[1])>23||Number(m[3])>23||Number(m[2])>59||Number(m[4])>59){invalid++;continue;}
+        if(!seen.has(k)){slotSeconds+=(b-a)*60;seen.add(k);}
+      }
+    }
+  }
+  return {people,academic:hours,videoHours:hours*.75,slotsPerWeek:slotSeconds/3600,unknown,invalid,label};
+}
+function mtsWfPdSummary_(sh,p){
+  const r=sh.getRange(1,10,1,5);
+  if(!p){r.setValues([['ПД: план не подтверждён','','','','']]);return;}
+  r.setValues([['ПД: план из таблицы партнёра',p.people,p.academic,p.videoHours,p.slotsPerWeek]]);
+  r.setNotes([['Недельный прогноз не рассчитан: слоты — доступность, плановые часы не распределены по датам.','Преподавателей в источнике.',
+    'Академических часов: '+p.label+'. Без плана: '+p.unknown,'Астрономические часы всего плана; не остаток и не фактическое видео.',
+    'Максимальный объём доступных слотов за неделю, не ожидаемая нагрузка. Нераспознанных интервалов: '+p.invalid]]);
+  r.setWrap(true);
+}
