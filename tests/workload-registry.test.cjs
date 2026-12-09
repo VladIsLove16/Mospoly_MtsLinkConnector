@@ -112,3 +112,28 @@ test('manual command registers the import before opening or creating any destina
   c.mtsWorkloadContinue=()=>{assert.equal(scheduled,true);assert.equal(held,false);return JSON.parse(saved);};
   assert.equal(c.mtsWorkloadFromMenu().sheetId,'');
 });
+
+test('reordered headers follow physical columns and repair the displaced discipline heading only',()=>{
+  const canonical=Array.from(vm.runInContext('MTS_WORKLOAD_CANONICAL',ctx)),actual=canonical.slice();
+  const date=actual.splice(7,1)[0];actual.splice(2,0,date);actual[3]='';
+  const sh={getMaxColumns:()=>39,getLastRow:()=>100,getRange:(r,c,n,m)=>({
+    getDisplayValue:()=>r===1&&c===1?'МТС — единый реестр записей / v1':r===1&&c===4?'Дисциплина':'',
+    getDisplayValues:()=>[actual.slice(c-1,c-1+m)],setValue:v=>{actual[c-1]=v;}
+  })};
+  assert.equal(ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},true),sh);
+  assert.equal(vm.runInContext("MTS_WORKLOAD.headers[2]",ctx),'Дата фактической записи');
+  assert.equal(vm.runInContext("MTS_WORKLOAD.headers[3]",ctx),'Дисциплина');
+  vm.runInContext('MTS_WORKLOAD.headers.splice(0,39,...MTS_WORKLOAD_CANONICAL)',ctx);
+});
+test('planned duration is fallback, never added twice to actual duration',()=>{
+  assert.equal(ctx.mtsWorkloadRemainingSeconds_('5400','02:00:00').seconds,5400);
+  assert.equal(ctx.mtsWorkloadRemainingSeconds_('','02:00:00').seconds,7200);
+  assert.equal(ctx.mtsWorkloadRemainingSeconds_('','02:00:00').estimated,true);
+  assert.equal(ctx.mtsWorkloadRemainingSeconds_('','').seconds,0);
+});
+test('Russian locale formulas use semicolon separators',()=>{
+  const rows=ctx.mtsWorkloadBootstrapValues_(';');
+  assert.match(rows[5][2],/IF\(AND\(B3>0;D3>0/);
+  assert.match(rows[5][2],/\/\$F\$3;""\)/);
+  assert.equal(rows[2][1],3);
+});
