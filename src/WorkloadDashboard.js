@@ -38,8 +38,8 @@ function mtsWdDailyConversion_(rows,notes,generation,today){
         completed=days.has(ended);
       if(!requested&&!completed)continue;
       if(!hours)unknown++;
-      if(requested){const a=days.get(j.day);a[4]++;a[5]+=hours;if(outside){a[0]++;a[1]+=hours;}}
-      if(completed){const a=days.get(ended);a[6]++;a[7]+=hours;if(outside){a[2]++;a[3]+=hours;}}
+      if(requested){const a=days.get(j.day);a[4]++;a[5]+=hours;if(outside){a[0]++;a[1]+=hours;}else{a[2]++;a[3]+=hours;}}
+      if(completed){const a=days.get(ended);a[6]++;a[7]+=hours;}
     }
   }
   const data=[...days],sum=Array(8).fill(0);
@@ -52,7 +52,7 @@ function mtsWdDailyConversionWrite_(sh,rows,notes,s,today){
   if(!s.history?.done||s.history.from>mtsWfAddDay_(today,-14)||s.history.to<today)return {skipped:'Недостаточный период истории'};
   const d=mtsWdDailyConversion_(rows,notes,s.generation,today);
   const values=[[marker,'','','','','','','',''],
-    ['Дата','Сторонние: запросы, шт.','Сторонние: запросы, ч','Сторонние: готово, шт.','Сторонние: готово, ч','Все: запросы, шт.','Все: запросы, ч','Все: готово, шт.','Все: готово, ч'],
+    ['Дата','Сторонние: запросы, шт.','Сторонние: запросы, ч','Прочие: запросы, шт.','Прочие: запросы, ч','Все: запросы, шт.','Все: запросы, ч','Все: готово, шт.','Все: готово, ч'],
     ...d.data.map(([day,a])=>[day,...a]),['Среднее / 14 дней',...d.sum.map(v=>v/14)],['Итого / 14 дней',...d.sum],
     ['Выборка доступной истории; сегодня исключено из среднего. Без длительности: '+d.unknown+' заданий.','','','','','','','','']];
   // The live block has merged title/footer; write only their top-left cells.
