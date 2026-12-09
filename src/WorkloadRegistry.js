@@ -151,7 +151,8 @@ function mtsWorkloadMerge_(previous,item,generation){
   const oldKey=String(row[at('Ключ реестра')]||''),oldSource=row[at('Источник данных')];
   if(oldKey&&oldKey!==item.key&&!(oldKey.startsWith('link:')&&item.rid))
     throw Error('Нельзя заменить привязку другой записи.');
-  if(oldSource&&(oldSource!==item.name||row[at('Отметка импорта')]===generation&&Number(row[at('Строка источника')])!==item.number)){
+  const wasExternal=oldSource==='История конвертаций МТС';
+  if(oldSource&&!wasExternal&&(oldSource!==item.name||row[at('Отметка импорта')]===generation&&Number(row[at('Строка источника')])!==item.number)){
     row[at('Сверка источника')]='Конфликт: один ID в '+oldSource+' (строка '+row[at('Строка источника')]+') и '+item.name+' (строка '+item.number+')';
     row[at('Отметка импорта')]=generation;
     return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
@@ -159,7 +160,7 @@ function mtsWorkloadMerge_(previous,item,generation){
   // Manual classification and planning fields survive refresh. A blank
   // partner can be filled from an exact, unambiguous master match later.
   for(const [k,v] of [['Категория',item.category],['Партнёр / проект',item.partner],['Инициатор поручения',item.initiator]])
-    if(!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
+    if(wasExternal||!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
   for(const [k,v] of Object.entries(item.values))row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
   return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
@@ -237,7 +238,7 @@ function mtsWorkloadFinish_(sh,s){
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
   sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
-    '. История организации и MosRasp пока не импортированы.');
+    '. История организации: '+(s.history?.done?'получена за '+s.history.from+' — '+s.history.to:'не завершена')+'. MosRasp пока не импортирован.');
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
@@ -262,11 +263,27 @@ function mtsWorkloadContinue(){
       sh.getRange(2,1).setValue('Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
     }
-    if(s.source>=MTS_WORKLOAD.sources.length)mtsWorkloadFinish_(sh,s);
+    if(s.source>=MTS_WORKLOAD.sources.length){
+      if(!s.history?.done){
+        const h=mtsWorkHistoryInit_(s);
+        sh.getRange(2,1).setValue('История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
+        mtsWorkloadSave_(s);
+        // Keep each API page resumable, and do not hold the lock through a
+        // full two-week scan. The next invocation continues automatically.
+        mtsWorkHistoryPage_(sh,s);mtsWorkloadSave_(s);
+      }
+      if(s.history?.done){mtsWorkHistorySummary_(sh,s);mtsWorkloadFinish_(sh,s);}
+    }
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
     if(s.phase==='running')mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
     return s;
   }catch(e){
+    const code=Number(e?.httpCode)||0;
+    if(s.history&&!s.history.done&&([429,502,503,504].includes(code))&&s.history.retries<4){
+      s.history.retries++;mtsWorkloadSave_(s);
+      if(sh)sh.getRange(2,1).setValue('История МТС: временная ошибка HTTP '+code+'; автоматический повтор '+s.history.retries+'/4.');
+      mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,120000);return s;
+    }
     s.phase='error';s.error=mtsWorkloadText_(String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,250));
     mtsWorkloadSave_(s);if(sh)sh.getRange(2,1).setValue('Импорт прерван: '+s.error+'; повторите команду обновления.');
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);return s;
