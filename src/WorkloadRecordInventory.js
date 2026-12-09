@@ -2,7 +2,7 @@
  * GET /records with offset/limit. Match by original record ID, never by title.
  * Missing conversion history means unknown, not proof that no MP4 exists.
  */
-const MTS_RECORD_SCAN=Object.freeze({limit:100,maxPages:500,pageBudgetMs:80000});
+const MTS_RECORD_SCAN=Object.freeze({limit:500,maxPages:500,runBudgetMs:270000});
 function mtsWrPagePath_(from,to,offset){
   return 'records?from='+encodeURIComponent(from+' 00:00:00')+'&to='+encodeURIComponent(to+' 23:59:59')+
     '&offset='+offset+'&limit='+MTS_RECORD_SCAN.limit;
@@ -53,23 +53,23 @@ function mtsWrApply_(old,r,note,meta,accounts,generation){
   set('Сверка источника',role+'; '+scope+(meta.errors?'; метаданные частичные':'')+'. Отсутствие задания не доказывает отсутствие MP4.');
   return row;
 }
-function mtsWrPage_(sh,s,accounts){
+function mtsWrPage_(sh,s,accounts,deadline){
   const b=s.recordScan||(s.recordScan={offset:0,seen:0,valid:0,skipped:0,metadataErrors:0});
   if(b.done)return b;
-  if(b.offset/MTS_RECORD_SCAN.limit>=MTS_RECORD_SCAN.maxPages)throw Error('Лимит страниц /records; полнота не подтверждена.');
+  if((b.requests||0)>=MTS_RECORD_SCAN.maxPages)throw Error('Лимит страниц /records; полнота не подтверждена.');
   const items=mtsRoomsItems_(mtsRoomsApi_('get',mtsWrPagePath_(s.history.from,s.history.to,b.offset),undefined,{retry429:false}));
   if(items.length>MTS_RECORD_SCAN.limit)throw Error('API /records превышает limit.');
   const fingerprint=items.map(x=>String(x?.id||'')).join(',');
   if(items.length&&fingerprint===b.previous)throw Error('API /records повторяет страницу.');
   // One bulk read, one grouped write per contiguous range. Do not lose
   // the existing cursor when deploying a larger page size mid-import.
-  const started=Date.now(),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=Math.max(0,sh.getLastRow()-first+1);
+  const stop=deadline||Date.now()+MTS_RECORD_SCAN.runBudgetMs,h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=Math.max(0,sh.getLastRow()-first+1);
   const rows=n?sh.getRange(first,1,n,h.length).getDisplayValues():[],notes=n?sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes():[];
   const idx=new Map(),append=[],updates=[],seen=new Set();let consumed=0;
   for(let i=0;i<rows.length;i++){const key=rows[i][at('Ключ реестра')];if(!key)continue;if(idx.has(key))throw Error('Повтор ключа реестра.');idx.set(key,i);}
   for(const item of items){
     // Offset advances only for consumed results, even on a partial page.
-    if(consumed&&Date.now()-started>=MTS_RECORD_SCAN.pageBudgetMs)break;
+    if(consumed&&Date.now()>=stop)break;
     consumed++;
     const r=mtsWrRecord_(item,s.history);if(!r){b.skipped++;continue;}
     if(seen.has(r.rid))continue;seen.add(r.rid);b.valid++;
@@ -93,7 +93,7 @@ function mtsWrPage_(sh,s,accounts){
     const range=sh.getRange(dest,1,append.length,h.length);range.setNumberFormat('@');range.setValues(append.map(x=>x.row));
     sh.getRange(dest,at('Источник прогноза')+1,append.length,1).setNotes(append.map(x=>[x.text]));
   }
-  SpreadsheetApp.flush();b.seen+=consumed;b.previous=consumed===items.length?fingerprint:'';b.offset+=consumed;
+  SpreadsheetApp.flush();b.seen+=consumed;b.previous=consumed===items.length?fingerprint:'';b.offset+=consumed;b.requests=(b.requests||0)+1;
   // A short response is not proof of exhaustion (server may cap limit).
   b.done=items.length===0;return b;
 }
