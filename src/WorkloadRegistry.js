@@ -270,7 +270,7 @@ function mtsWorkloadFinish_(sh,s){
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
   sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
-    '. История организации: '+(s.history?.done?'получена за '+s.history.from+' — '+s.history.to:'не завершена')+'. MosRasp пока не импортирован.');
+    '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. MosRasp пока не импортирован.');
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
