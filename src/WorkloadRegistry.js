@@ -367,6 +367,7 @@ function mtsWorkloadContinue(){
             s.pdChecked=true;mtsWorkloadSave_(s);
           }
           mtsWfPdSummary_(sh,s.pd);
+          s.pdWeekly=mtsWfPdWeeklySummary_(book,sh,s.pd);
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
           mtsWorkloadFinish_(sh,s);
         }

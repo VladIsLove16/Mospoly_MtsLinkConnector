@@ -269,8 +269,46 @@ function mtsWfPdSummary_(sh,p){
   const r=sh.getRange(1,10,1,5);
   if(!p){r.setValues([['ПД: план не подтверждён','','','','']]);return;}
   r.setValues([['ПД: план из таблицы партнёра',p.people,p.academic,p.videoHours,p.slotsPerWeek]]);
-  r.setNotes([['Недельный прогноз не рассчитан: слоты — доступность, плановые часы не распределены по датам.','Преподавателей в источнике.',
+  r.setNotes([['Плановые часы не распределены по датам. Средняя нагрузка рассчитывается отдельно по допущению о числе недель.','Преподавателей в источнике.',
     'Академических часов: '+p.label+'. Без плана: '+p.unknown,'Астрономические часы всего плана; не остаток и не фактическое видео.',
     'Максимальный объём доступных слотов за неделю, не ожидаемая нагрузка. Нераспознанных интервалов: '+p.invalid]]);
   r.setWrap(true);
+}
+
+function mtsWfPdAverageFormulas_(separator){
+  const sep=separator===';'?';':',';
+  const pd='=IFERROR(IF(AND(ISNUMBER(M1),ISNUMBER(P1),P1>0,M1>=0),M1/P1,""),"")';
+  const own='=IFERROR(IF(AND(ISNUMBER(L8),ISNUMBER(R1),L8>=0,R1>=0),L8+R1,""),"")';
+  return [pd,own].map(x=>sep===';'?x.replace(/,/g,';'):x);
+}
+function mtsWfPdWeeklySummary_(book,sh,p){
+  // Keep the editable assumption outside the existing inputs B4/D4.
+  // Never publish a partial subtotal as the total organization load.
+  const range=sh.getRange(1,15,1,4),old=range.getValues()[0];
+  const label='ПД: период плана, недель',result='ПД: средние ч/нед';
+  if(old[0]!==''&&old[0]!==label||old[2]!==''&&old[2]!==result||
+    old[0]===''&&old[1]!==''||old[2]===''&&old[3]!=='')return {skipped:'Заняты ячейки O1:R1'};
+  const weeks=old[0]===label?old[1]:4;
+  const sep=typeof book.getSpreadsheetLocale==='function'&&/^ru/i.test(book.getSpreadsheetLocale())?';':',';
+  const [pd,own]=mtsWfPdAverageFormulas_(sep);
+  range.setValues([[label,weeks,result,p&&p.unknown===0?pd:'']]);
+  range.setNotes([[
+    'Допущение: четыре недели с 07.12, подтверждено только для одной строки источника. Измените период при уточнении плана.',
+    'Редактируемое допущение, не фактическое расписание. Среднее за весь период плана.',
+    'Плановые астрономические часы / число недель. Не остаток и не гарантированный объём записи.',
+    p&&p.unknown?'Часть планов не заполнена: среднее не подтверждено.':'Равномерное распределение плана; не определяет даты отдельных занятий.'
+  ]]);
+  range.setWrap(true);
+  sh.getRange(1,16).setBackground('#fff2cc');
+  sh.getRange(1,18).setNumberFormat('0.0');
+  const summary=sh.getRange(8,15,1,2),existing=summary.getValues()[0],title='Партнёры + ПД, ч/нед (сценарий)';
+  if(existing[0]!==''&&existing[0]!==title||existing[0]===''&&existing[1]!=='')return {skipped:'Заняты ячейки O8:P8'};
+  summary.setValues([[title,own]]);
+  summary.setNotes([[
+    'Частичный сценарий: совпавшие занятия MosRasp на ближайшие семь дней + средний план ПД за весь период. Не полный прогноз.',
+    'Не включает нераспознанные партнёрские занятия, комиссии, архив и стороннюю нагрузку. Не подставляется в B4 автоматически.'
+  ]]);
+  summary.setWrap(true);
+  sh.getRange(8,16).setNumberFormat('0.0');
+  return {weeks};
 }
