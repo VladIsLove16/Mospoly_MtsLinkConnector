@@ -109,6 +109,7 @@ function mtsWfResolveCandidates_(observations,payload,bounds){
       }
     }
   }
+  const resolved=[];
   for(const x of observations){
     let teacher=x.teacher,inferred=false;
     if(!teacher){
@@ -118,8 +119,15 @@ function mtsWfResolveCandidates_(observations,payload,bounds){
       if(!unresolved.has(k)&&canonical.length===1){teacher=canonical[0];inferred=true;diag.inferred++;}
       else {diag.unidentified++;if(pool.length>1||unresolved.has(k))diag.ambiguous++;continue;}
     }else diag.identified++;
+    resolved.push({...x,teacher,inferred});
+  }
+  // Prefer a complete name where initials unambiguously identify it.
+  // Never merge two different full names merely through shared initials.
+  resolved.sort((a,b)=>Number(mtsWfName_(b.teacher).slice(1).every(p=>p.length>1))-Number(mtsWfName_(a.teacher).slice(1).every(p=>p.length>1)));
+  for(const x of resolved){
+    const teacher=x.teacher,inferred=x.inferred;
     const matching=[...out.values()].filter(c=>c.subjectKey===x.subject&&mtsWfSameName_(c.teacher,teacher));
-    if(matching.length>1){diag.ambiguous++;continue;}
+    if(matching.length>1){diag.ambiguous++;diag.unidentified++;continue;}
     const old=matching[0],key=old?.key||x.subject+'\n'+mtsWfName_(teacher).join(' ');
     if(old){if(old.category!==x.category||old.own!==x.own)old.conflict=true;old.days.add(x.day);old.recordIds.add(x.id);old.inferredOnly=old.inferredOnly&&inferred;}
     else out.set(key,{key,subjectKey:x.subject,subject:x.rawSubject,teacher,category:x.category,partner:x.partner,own:x.own,
@@ -212,18 +220,18 @@ function mtsWfSessionProbe_(){
   }catch(_){return {status:'Сессия: источник недоступен или формат не подтверждён',payload:null};}
 }
 function mtsWfRun_(sh,s){
-  const bounds=mtsWfBounds_(Date.now());
+  const bounds=mtsWfBounds_(Date.now());bounds.from=mtsWfAddDay_(bounds.today,1);
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,width=h.length;
   // Fetch once, discard semester payload after filtering, write only a bounded set.
   const semester=mtsWfFetch_(),session=mtsWfSessionProbe_(),contents={...semester.contents};
   if(session.payload)for(const [k,v] of Object.entries(session.payload.contents))contents['exam:'+k]=v;
   const resolved=mtsWfCandidates_(sh,s,{contents}),candidates=resolved.candidates;
-  if(!candidates.size)return {status:'Нет однозначно сопоставимых дисциплин и преподавателей',diag:resolved.diag,own:null,external:null};
+  if(!candidates.size)return {status:'Нет однозначно сопоставимых дисциплин и преподавателей. '+session.status,from:bounds.from,to:bounds.to,diag:{observations:resolved.diag,candidates:0},own:null,external:null};
   const expanded=mtsWfExpand_({contents},candidates,bounds);
   Object.assign(expanded.diag,{observations:resolved.diag,candidates:candidates.size});
   const january=expanded.rows.filter(x=>x.day.slice(5,7)==='01').length;
   const sessionStatus=session.status+'; январских совпадений: '+january;
-  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены. '+sessionStatus,diag:expanded.diag,own:null,external:null};
+  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены. '+sessionStatus,from:bounds.from,to:bounds.to,diag:expanded.diag,own:null,external:null};
   if(expanded.rows.length>5000)throw Error('MosRasp: более 5000 подходящих блоков; сократите горизонт.');
   const index=mtsWorkloadIndex_(sh),n=sh.getLastRow()-first+1,rows=n>0?sh.getRange(first,1,n,width).getDisplayValues():[];
   const actual=new Map(),oldPlans=new Map(),planned=new Map();
