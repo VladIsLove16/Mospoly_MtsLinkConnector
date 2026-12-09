@@ -3,27 +3,68 @@
  * The note is replaced for a new observation window, not accumulated forever.
  * Never equate conversion submitter with lecturer. No external download URLs.
  */
-const MTS_WORK_HISTORY=Object.freeze({source:'История конвертаций МТС',pageSize:25,prefix:'MTS_HISTORY_V1:',days:14});
+const MTS_WORK_HISTORY=Object.freeze({source:'История конвертаций МТС',pageSize:25,prefix:'MTS_HISTORY_V1:',days:14,version:2});
+const MTS_HISTORY_ACCOUNT=Object.freeze({
+  own:'В списке МТС Аккаунты',external:'Вне списка МТС Аккаунты',
+  unknown:'Не подтверждён',conflict:'Конфликт аккаунтов'
+});
+function mtsWorkHistoryAccounts_(book){
+  const ids=new Map(),emails=new Map(),sh=book.getSheetByName('МТС Аккаунты');
+  if(!sh||sh.getLastRow()<2)return {ids,emails,valid:false};
+  const v=sh.getRange(1,1,sh.getLastRow(),sh.getLastColumn()).getDisplayValues(),h=v[0];
+  const i=h.indexOf('ID аккаунта'),e=h.indexOf('Email');
+  if(i<0||e<0)return {ids,emails,valid:false};
+  for(const row of v.slice(1)){
+    const id=mtsWorkloadId_(row[i]),email=String(row[e]||'').trim().toLowerCase();
+    if(id)ids.set(id,email);
+    if(email){if(emails.has(email)&&emails.get(email)!==id)emails.set(email,null);else emails.set(email,id);}
+  }
+  return {ids,emails,valid:ids.size>0};
+}
+function mtsWorkHistoryUser_(user){
+  const id=mtsWorkloadId_(user?.id),email=String(user?.email||'').trim();
+  return {id,email,label:email||String(user?.name||user?.nickname||'').trim()||(id?'ID '+id:'')};
+}
+function mtsWorkHistoryAccountScope_(user,accounts){
+  if(!accounts?.valid||!user?.id)return MTS_HISTORY_ACCOUNT.unknown;
+  const email=String(user.email||'').toLowerCase(),known=accounts.ids.get(user.id);
+  if(accounts.ids.has(user.id)){
+    if(known&&email&&known!==email)return MTS_HISTORY_ACCOUNT.conflict;
+    return MTS_HISTORY_ACCOUNT.own;
+  }
+  if(email&&accounts.emails.has(email))return MTS_HISTORY_ACCOUNT.conflict;
+  return MTS_HISTORY_ACCOUNT.external;
+}
+function mtsWorkHistoryAccountCategory_(jobs){
+  const scopes=new Set(Object.values(jobs).map(j=>j.accountScope||MTS_HISTORY_ACCOUNT.unknown));
+  if(scopes.size===1&&scopes.has(MTS_HISTORY_ACCOUNT.external))return 'Сторонние аккаунты';
+  if(scopes.size===1&&scopes.has(MTS_HISTORY_ACCOUNT.own))return 'Наш аккаунт вне реестров';
+  return 'Вне реестров — аккаунт не подтверждён';
+}
 function mtsWorkHistoryDay_(value){
   const iso=mtsRecTimingIso_(value);
   return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','yyyy-MM-dd'):'';
 }
 function mtsWorkHistoryBounds_(now){
   const today=Utilities.formatDate(new Date(now),'Europe/Moscow','yyyy-MM-dd'),ms=Date.parse(today+'T00:00:00Z');
-  return {from:new Date(ms-14*86400000).toISOString().slice(0,10),to:new Date(ms-86400000).toISOString().slice(0,10)};
+  return {from:new Date(ms-14*86400000).toISOString().slice(0,10),to:today};
 }
 function mtsWorkHistoryInit_(s){
-  if(!s.history)s.history={...mtsWorkHistoryBounds_(Date.now()),page:1,seen:0,skipped:0,metadataErrors:0,retries:0,mode:'all',valid:0,completed:0,diagnostics:{}};
+  if(!s.history||s.history.version!==MTS_WORK_HISTORY.version)s.history={...mtsWorkHistoryBounds_(Date.now()),version:MTS_WORK_HISTORY.version,page:1,seen:0,skipped:0,metadataErrors:0,retries:0,mode:'all',valid:0,completed:0,diagnostics:{}};
   if(!s.history.mode)s.history.mode='legacy';
   return s.history;
 }
-function mtsWorkHistoryJob_(x,bounds){
+function mtsWorkHistoryJob_(x,bounds,accounts){
   const id=mtsWorkloadId_(x?.id),rid=mtsWorkloadId_(x?.recordFile?.id),sid=mtsWorkloadId_(x?.recordFile?.eventSession?.id);
   const started=mtsRecTimingIso_(x?.fileSystem?.createAt||x?.createAt||x?.createdAt),day=mtsWorkHistoryDay_(started);
-  if(!id||!rid||!sid||!day||day<bounds.from||day>bounds.to)return null;
-  const state=String(x.state||'').trim().toLowerCase(),end=mtsRecTimingIso_(x.convertedAt);
+  const state=String(x?.state||'').trim().toLowerCase(),end=mtsRecTimingIso_(x?.convertedAt),endDay=mtsWorkHistoryDay_(end);
+  const inWindow=d=>!!d&&d>=bounds.from&&d<=bounds.to;
+  if(!id||!rid||!sid||!day||!inWindow(day)&&!(state==='completed'&&inWindow(endDay)))return null;
+  const user=mtsWorkHistoryUser_(x.fileSystem?.user||x.user);
+  const accountScope=mtsWorkHistoryAccountScope_(user,accounts);
   const p=x.progress==null||x.progress===''?NaN:Number(x.progress);
   return {id,rid,sid,started,day,state:state||'unknown',end:state==='completed'&&end&&Date.parse(end)>=Date.parse(started)?end:'',
+    accountId:user.id,accountEmail:user.email,accountLabel:user.label,accountScope,
     progress:Number.isFinite(p)&&p>=0&&p<=100?p:'',
     subject:String(x.recordFile.eventSession.name||'').trim(),teacher:String(x.recordFile.eventSession.description||'').trim()};
 }
@@ -36,19 +77,29 @@ function mtsWorkHistoryRemember_(note,job){
   const previous=note.jobs[job.id];
   if(previous&&(previous.rid!==job.rid||previous.sid!==job.sid||previous.started!==job.started))
     throw Error('ID конвертации связан с разными записями или временем запуска.');
-  note.jobs[job.id]={rid:job.rid,sid:job.sid,started:job.started,day:job.day,state:job.state,end:job.end};
+  const conflict=previous?.accountConflict||!!(previous?.accountId&&job.accountId&&previous.accountId!==job.accountId);
+  note.jobs[job.id]={rid:job.rid,sid:job.sid,started:job.started,day:job.day,state:job.state,end:job.end,
+    accountId:conflict?'':job.accountId||previous?.accountId||'',
+    accountEmail:conflict?'':job.accountEmail||previous?.accountEmail||'',
+    accountLabel:conflict?'':job.accountLabel||previous?.accountLabel||'',
+    accountScope:conflict?MTS_HISTORY_ACCOUNT.conflict:(job.accountId?job.accountScope:previous?.accountScope)||MTS_HISTORY_ACCOUNT.unknown,
+    accountConflict:conflict};
   if(Object.keys(note.jobs).length>200)throw Error('Более 200 попыток для одной записи; необходима сверка.');
   return note;
 }
 function mtsWorkHistoryMeta_(job,old){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h);
   const data={subject:job.subject||old[at('Дисциплина')]||'',teacher:job.teacher||old[at('Преподаватель')]||'',
+    owner:old[at('Аккаунт')]||'',ownerId:mtsWorkloadId_(old[at('ID аккаунта')]),
     date:old[at('Дата фактической записи')]||'',seconds:mtsWorkloadSeconds_(old[at('Длительность записи, с')],old[at('Длительность записи')]),size:old[at('Размер исходной записи, МБ')]||'',errors:0};
-  if(!data.seconds||!data.date||!data.subject||!data.teacher){
+  if(!data.seconds||!data.date||!data.subject||!data.teacher||!data.owner||!data.ownerId){
     try{
       const f=mtsRoomsApi_('get','fileSystem/file/'+job.rid);
       if(String(f?.id||'')!==job.rid||f.eventSession?.id!=null&&String(f.eventSession.id)!==job.sid)
         throw Error('Не подтверждён исходный файл.');
+      const owner=mtsWorkHistoryUser_(f.user);
+      if(owner.id&&data.ownerId&&data.ownerId!==owner.id){data.errors++;}
+      else if(owner.id){data.ownerId=owner.id;data.owner=owner.email||data.owner||owner.label;}
       const fields=mtsRecSourceFields_(f);
       const iso=mtsRecTimingIso_(f.createAt||f.createdAt);
       data.date=data.date||(iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','yyyy-MM-dd HH:mm:ss'):'');
@@ -74,7 +125,16 @@ function mtsWorkHistoryApply_(old,job,note,meta,generation){
   if(get('ID записи')&&String(get('ID записи'))!==job.rid||get('ID сессии')&&String(get('ID сессии'))!==job.sid)
     throw Error('История МТС не совпадает с ID записи/сессии реестра.');
   mtsWorkHistoryRemember_(note,job);
+  const account=note.jobs[job.id];
+  const setAccount=a=>{
+    set('Аккаунт конвертации',a.accountLabel||'');
+    set('ID аккаунта конвертации',a.accountId||'');
+    set('Принадлежность аккаунта конвертации',a.accountScope||MTS_HISTORY_ACCOUNT.unknown);
+  };
+  if(meta.owner)set('Аккаунт',meta.owner);
+  if(meta.ownerId)set('ID аккаунта',meta.ownerId);
   if(!external){
+    if(String(get('ID конвертации'))===job.id)setAccount(account);
     // Local registers are authoritative for our operational status; only fill
     // missing source metadata, never adopt another job or change the issuer.
     if(!get('Длительность записи, с')&&meta.seconds)set('Длительность записи, с',meta.seconds);
@@ -82,15 +142,16 @@ function mtsWorkHistoryApply_(old,job,note,meta,generation){
     return row;
   }
   const latest=Object.entries(note.jobs).sort((a,b)=>b[1].started.localeCompare(a[1].started)||b[0].localeCompare(a[0]))[0];
-  set('Категория','Сторонние преподаватели');set('Требуется наша конвертация','Нет');
+  set('Категория',mtsWorkHistoryAccountCategory_(note.jobs));set('Требуется наша конвертация','Нет');
   set('Источник данных',MTS_WORK_HISTORY.source);set('Ключ реестра','record:'+job.rid);set('ID записи',job.rid);set('ID сессии',job.sid);
   set('Состояние записи','Запись найдена');set('Дисциплина',meta.subject);set('Преподаватель',meta.teacher);
   set('Дата фактической записи',meta.date);set('Длительность записи, с',meta.seconds||'');
   set('Длительность записи',meta.seconds?mtsRecDurationText_(meta.seconds):'');set('Размер исходной записи, МБ',meta.size);
-  set('Источник прогноза','История МТС; принадлежность вне трёх наших реестров');
+  set('Источник прогноза','История МТС; запись отсутствует в трёх исходных реестрах');
   set('Отметка импорта',generation);
   set('Сверка источника',meta.errors?'История МТС: метаданные получены частично.':'История МТС; преподаватель — описание встречи, если доступно.');
   if(latest[0]===job.id){
+    setAccount(account);
     set('ID конвертации',job.id);set('Статус конвертации',job.state);
     set('Прогресс конвертации, %',job.progress);
     set('Время запроса, МСК',Utilities.formatDate(new Date(job.started),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'));
@@ -119,7 +180,7 @@ function mtsWorkHistoryObserve_(b,item,job){
 function mtsWorkHistoryAdvance_(b,list,fingerprint){
   b.seen+=list.length;b.previous=fingerprint;b.page++;b.retries=0;
   if(list.length>=MTS_WORK_HISTORY.pageSize){b.done=false;return;}
-  if(b.mode!=='completedProbe'&&!b.completed){
+  if(b.mode!=='completedProbe'){
     b.mode='completedProbe';b.page=1;b.previous='';b.done=false;return;
   }
   b.done=true;
@@ -137,16 +198,16 @@ function mtsWorkHistoryCoverage_(expected,ids,b){
   return {expected:expected.size,matched:expected.size-missing,missing,
     status:!b.valid?'Нет подтверждённых данных':missing?'Неполная история':expected.size?'Сверено с локальными ID':'Полнота не проверена'};
 }
-function mtsWorkHistoryPage_(sh,s){
+function mtsWorkHistoryPage_(sh,s,book){
   const b=mtsWorkHistoryInit_(s),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),width=h.length;
   if(b.page>500)throw Error('История МТС: превышена граница 500 страниц; полнота не подтверждена.');
   const list=mtsRoomsItems_(mtsRoomsApi_('get',mtsWorkHistoryPath_(b),undefined,{retry429:false}));
   if(list.length>MTS_WORK_HISTORY.pageSize)throw Error('МТС вернул превышение размера страницы.');
   const fingerprint=list.map(x=>String(x?.id||'')).join(',');
   if(list.length&&fingerprint===b.previous)throw Error('МТС повторяет страницу истории; импорт остановлен.');
-  const idx=mtsWorkloadIndex_(sh),groups=new Map();
+  const idx=mtsWorkloadIndex_(sh),groups=new Map(),accounts=mtsWorkHistoryAccounts_(book);
   for(const item of list){
-    const job=mtsWorkHistoryJob_(item,b);
+    const job=mtsWorkHistoryJob_(item,b,accounts);
     mtsWorkHistoryObserve_(b,item,job);
     if(!job){b.skipped++;continue;}
     if(!groups.has(job.rid))groups.set(job.rid,[]);
@@ -181,10 +242,11 @@ function mtsWorkHistoryPage_(sh,s){
   SpreadsheetApp.flush();mtsWorkHistoryAdvance_(b,list,fingerprint);
   return b;
 }
-function mtsWorkHistorySummary_(sh,s){
+function mtsWorkHistorySummary_(sh,s,book){
   const b=s.history;if(!b?.done)return;
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
-  const totals={own:{jobs:0,records:0,seconds:0,unknown:0},external:{jobs:0,records:0,seconds:0,unknown:0}},ids=new Map(),expected=new Set();
+  const empty=()=>({jobs:0,records:0,seconds:0,unknown:0});
+  const totals={own:empty(),external:empty(),unclassified:empty()},ids=new Map(),expected=new Set(),queueExpected=new Set();
   if(n>0){
     const read=k=>sh.getRange(first,at(k)+1,n,1).getDisplayValues().map(x=>x[0]);
     const scope=read('Требуется наша конвертация'),duration=read('Длительность записи, с'),localIds=read('ID конвертации'),localDates=read('Время запроса, МСК'),localStates=read('Статус конвертации'),notes=sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
@@ -193,7 +255,7 @@ function mtsWorkHistorySummary_(sh,s){
       if(scope[i]==='Да'&&id&&localStates[i].toLowerCase()==='completed'&&day>=b.from&&day<=b.to)expected.add(id);
       const note=mtsWorkHistoryNote_(notes[i][0],s.generation),jobs=Object.entries(note.jobs);
       if(!jobs.length)continue;
-      const t=scope[i]==='Да'?totals.own:totals.external;
+      const t=scope[i]==='Да'?totals.own:mtsWorkHistoryAccountCategory_(note.jobs)==='Сторонние аккаунты'?totals.external:totals.unclassified;
       for(const [id,j] of jobs){
         if(ids.has(id)&&ids.get(id)!==j.rid)throw Error('Один ID конвертации в нескольких исходных записях.');
         ids.set(id,j.rid);t.jobs++;
@@ -203,16 +265,30 @@ function mtsWorkHistorySummary_(sh,s){
       const sec=Number(duration[i]);if(sec>0)t.seconds+=sec;else t.unknown++;
     }
   }
-  const coverage=mtsWorkHistoryCoverage_(expected,ids,b);b.coverage=coverage;
+  // Compare the history traversal against the separate visible queue snapshot.
+  // The snapshot is a witness, not a proof of complete API visibility.
+  const queue=book?.getSheetByName('МТС Очередь конвертаций');
+  if(queue&&queue.getLastRow()>6){
+    const v=queue.getRange(6,1,queue.getLastRow()-5,Math.min(queue.getLastColumn(),19)).getDisplayValues(),h=v[0];
+    const c=h.indexOf('ID конвертации'),d=h.indexOf('Дата и время запроса, МСК'),st=h.indexOf('Статус конвертации');
+    if(c>=0&&d>=0&&st>=0)for(const r of v.slice(1)){
+      const id=mtsWorkloadId_(r[c]),day=mtsWorkHistoryLocalDay_(r[d]);
+      if(id&&day>=b.from&&day<=b.to&&['waiting','processing'].includes(String(r[st]).toLowerCase())){
+        queueExpected.add(id);expected.add(id);
+      }
+    }
+  }
+  const coverage=mtsWorkHistoryCoverage_(expected,ids,b);
+  coverage.queueExpected=queueExpected.size;coverage.queueMatched=[...queueExpected].filter(id=>ids.has(id)).length;b.coverage=coverage;
   sh.getRange(3,10,5,5).setValues([
     ['История МТС',b.from+' — '+b.to,'Заданий API','Уникальных записей*','Известные ч видео'],
     ['Наши','',''+totals.own.jobs,totals.own.records,Math.round(totals.own.seconds/360)/10],
-    ['Вне реестров','',''+totals.external.jobs,totals.external.records,Math.round(totals.external.seconds/360)/10],
-    ['Без длительности: наши / вне реестров',totals.own.unknown+' / '+totals.external.unknown,'Пропущено строк',b.skipped,''],
-    [coverage.status,'Локальные ID: '+coverage.matched+'/'+coverage.expected,'Ошибок метаданных',b.metadataErrors,'']
+    ['Сторонние аккаунты вне реестров','',''+totals.external.jobs,totals.external.records,Math.round(totals.external.seconds/360)/10],
+    ['Прочие записи вне реестров','',''+totals.unclassified.jobs,totals.unclassified.records,Math.round(totals.unclassified.seconds/360)/10],
+    [coverage.status,'Известные ID: '+coverage.matched+'/'+coverage.expected,'Очередь: совпало',coverage.queueMatched+'/'+coverage.queueExpected,'']
   ]);
   sh.getRange(3,10,1,5).setFontWeight('bold').setBackground('#e4ebf3');
   sh.getRange(3,10,5,5).setWrap(true);
-  sh.getRange(7,10).setNote('Проверено ответов: '+b.seen+'; принято строк: '+(b.valid||0)+'; диагностика: '+JSON.stringify(b.diagnostics||{})+'. Ноль не считается доказательством отсутствия нагрузки. Время от запроса до MP4 включает ожидание.');
+  sh.getRange(7,10).setNote('Проверено ответов: '+b.seen+'; принято строк: '+(b.valid||0)+'; диагностика: '+JSON.stringify(b.diagnostics||{})+'; пропущено ответов: '+b.skipped+'; ошибок метаданных: '+b.metadataErrors+'; записей без длительности: '+JSON.stringify({own:totals.own.unknown,external:totals.external.unknown,unclassified:totals.unclassified.unknown})+'. Повторные выдачи двух запросов не являются отдельными заданиями. Ноль не считается доказательством отсутствия нагрузки. Время от запроса до MP4 включает ожидание.');
   s.historyTotals=totals;
 }
