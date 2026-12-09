@@ -159,12 +159,6 @@ function mtsWorkloadSheet_(book,create){
     }
     if(new Set(actual).size===n&&MTS_WORKLOAD_CANONICAL.every(k=>actual.includes(k))){
       h.splice(0,n,...actual);
-      // Display labels are compatible aliases; internal schema remains stable.
-      const display={'Дисциплина':'Дисциплина / название','Преподаватель':'Преподаватель / заметка'};
-      for(const [key,label] of Object.entries(display)){
-        const cell=sh.getRange(hr,h.indexOf(key)+1);
-        if(cell.getDisplayValue()!==label)cell.setValue(label);
-      }
       return sh;
     }
   }
@@ -189,6 +183,14 @@ function mtsWorkloadSheet_(book,create){
   sh.getRange(1,1,hr,n).setValues(template);
   SpreadsheetApp.flush();
   return sh;
+}
+function mtsWorkloadDisplayHeaders_(sh){
+  const h=MTS_WORKLOAD.headers,hr=MTS_WORKLOAD.headerRow;
+  const display={'Дисциплина':'Дисциплина / название','Преподаватель':'Преподаватель / заметка'};
+  for(const [key,label] of Object.entries(display)){
+    const cell=sh.getRange(hr,h.indexOf(key)+1);
+    if(cell.getDisplayValue()!==label)cell.setValue(label);
+  }
 }
 function mtsWorkloadCompactRows_(sh,first,count){
   if(count<=0)return;
@@ -216,7 +218,7 @@ function mtsWorkloadFormat_(sh){
 function mtsWorkloadTransient_(e){
   const code=Number(e?.httpCode)||0;
   return [429,502,503,504].includes(code)||
-    /слишком долго|timed?\s*out|timeout|service unavailable|internal error|internal server error|внутренн.*ошибк|временно недоступ|service spreadsheets failed|сервис.*таблиц.*не удалось/i.test(String(e?.message||e));
+    /слишком долго|timed?\s*out|timeout|service unavailable|internal error|internal server error|внутренн.*ошибк|ошибка сервера|повторите попытку позже|временно недоступ|service spreadsheets failed|сервис.*таблиц.*не удалось/i.test(String(e?.message||e));
 }
 function mtsWorkloadStatusSafe_(sh,note){
   if(!sh)return;
@@ -444,6 +446,7 @@ function mtsWorkloadContinue(){
           catch(e){s.dashboard={error:String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200)};
             try{const dash=book.getSheetByName('МТС Нагрузка');if(dash&&dash.getRange(1,1).getDisplayValue()===MTS_WD.marker)
               dash.getRange(2,1).setValue('Не удалось обновить снимок; проверьте прежние данные: '+s.dashboard.error);}catch(_){}}
+          mtsWorkloadDisplayHeaders_(sh);
           mtsWorkloadCompactRows_(sh,MTS_WORKLOAD.headerRow+1,Math.max(0,sh.getLastRow()-MTS_WORKLOAD.headerRow));
           mtsWorkloadFinish_(sh,s);
         }
