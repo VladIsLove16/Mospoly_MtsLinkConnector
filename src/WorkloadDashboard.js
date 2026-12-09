@@ -22,6 +22,49 @@ function mtsWdLatency_(rows,notes,generation){
   const q=(a,p)=>a.length?a[Math.floor((a.length-1)*p)]:'';
   return {n:ids.size,video:video/3600,elapsed:elapsed/3600,median:q(ratios,.5),p25:q(ratios,.25),p75:q(ratios,.75),p90:q(ratios,.9),medianHours:q(times,.5),weighted:video>0?elapsed/video:''};
 }
+// Distinct jobs, grouped independently by submission and completion date.
+// Counts are jobs, not distinct recordings; retries consume capacity too.
+function mtsWdDailyConversion_(rows,notes,generation,today){
+  const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),days=new Map(),seen=new Set();let unknown=0;
+  for(let i=14;i>=0;i--)days.set(mtsWfAddDay_(today,-i),Array(8).fill(0));
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],hours=(mtsWorkloadSeconds_(r[at('Длительность записи, с')],r[at('Длительность записи')])||0)/3600;
+    const note=mtsWorkHistoryNote_(notes[i]?.[0],generation);
+    for(const [id,j] of Object.entries(note.jobs)){
+      if(seen.has(id))continue;seen.add(id);
+      const outside=j.accountScope===MTS_HISTORY_ACCOUNT.external,
+        requested=['completed','processing','waiting'].includes(j.state)&&days.has(j.day),
+        ended=j.state==='completed'&&j.end?mtsWorkHistoryDay_(j.end):'',
+        completed=days.has(ended);
+      if(!requested&&!completed)continue;
+      if(!hours)unknown++;
+      if(requested){const a=days.get(j.day);a[4]++;a[5]+=hours;if(outside){a[0]++;a[1]+=hours;}}
+      if(completed){const a=days.get(ended);a[6]++;a[7]+=hours;if(outside){a[2]++;a[3]+=hours;}}
+    }
+  }
+  const data=[...days],sum=Array(8).fill(0);
+  for(const [,a] of data.slice(0,14))for(let i=0;i<8;i++)sum[i]+=a[i];
+  return {data,sum,unknown};
+}
+function mtsWdDailyConversionWrite_(sh,rows,notes,s,today){
+  const marker='История конвертаций по дням — часы видео',area=sh.getRange(3,19,20,9),old=area.getDisplayValues();
+  if(old[0][0]!==marker&&!old.every(r=>r.every(v=>!v)))return {skipped:'Заняты S3:AA22'};
+  if(!s.history?.done||s.history.from>mtsWfAddDay_(today,-14)||s.history.to<today)return {skipped:'Недостаточный период истории'};
+  const d=mtsWdDailyConversion_(rows,notes,s.generation,today);
+  const values=[[marker,'','','','','','','',''],
+    ['Дата','Сторонние: запросы, шт.','Сторонние: запросы, ч','Сторонние: готово, шт.','Сторонние: готово, ч','Все: запросы, шт.','Все: запросы, ч','Все: готово, шт.','Все: готово, ч'],
+    ...d.data.map(([day,a])=>[day,...a]),['Среднее / 14 дней',...d.sum.map(v=>v/14)],['Итого / 14 дней',...d.sum],
+    ['Выборка доступной истории; сегодня исключено из среднего. Без длительности: '+d.unknown+' заданий.','','','','','','','','']];
+  // The live block has merged title/footer; write only their top-left cells.
+  sh.getRange(3,19).setValue(values[0][0]);
+  sh.getRange(4,19,17,9).setValues(values.slice(1,18));
+  sh.getRange(21,19,1,9).setValues([values[18]]);
+  sh.getRange(22,19).setValue(values[19][0]);
+  sh.getRange(3,19,2,9).setFontWeight('bold').setBackground('#e4ebf3').setWrap(true);
+  sh.getRange(20,19,2,9).setFontWeight('bold').setBackground('#e4ebf3');
+  sh.getRange(5,20,17,8).setNumberFormat('0.0');
+  return {updated:true,unknown:d.unknown};
+}
 function mtsWdSerial_(day){return (Date.parse(day+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;}
 function mtsWdCollect_(rows,notes,s,today){
   const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),next=mtsWfAddDay_(today,1);
@@ -142,6 +185,7 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
     sh.getRange(24,13,2,4).setFontWeight('bold').setBackground('#e4ebf3');
     sh.getRange(26,14,3,3).setNumberFormat('0.0');
   }
+  mtsWdDailyConversionWrite_(sh,rows,notes,s,today);
   sh.getRange(2,1).setValue(status+' Онлайн-записи: '+(s.recordScan?.done?s.recordScan.valid+' ответов с ID и датой; полнота не доказана.':'выборка не завершена.'));
   SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
 }
