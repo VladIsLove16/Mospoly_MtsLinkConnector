@@ -100,15 +100,15 @@ function mtsWorkHistoryRemember_(note,job){
   if(Object.keys(note.jobs).length>200)throw Error('Более 200 попыток для одной записи; необходима сверка.');
   return note;
 }
-function mtsWorkHistoryMeta_(job,old){
+function mtsWorkHistoryMeta_(job,old,forceOwnerLookup){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h);
   const data={subject:job.subject||old[at('Дисциплина')]||'',teacher:job.teacher||old[at('Преподаватель')]||'',
-    owner:old[at('Аккаунт')]||'',ownerId:mtsWorkloadId_(old[at('ID аккаунта')]),
+    owner:forceOwnerLookup?'':old[at('Аккаунт')]||'',ownerId:forceOwnerLookup?'':mtsWorkloadId_(old[at('ID аккаунта')]),
     date:old[at('Дата фактической записи')]||'',seconds:mtsWorkloadSeconds_(old[at('Длительность записи, с')],old[at('Длительность записи')]),size:old[at('Размер исходной записи, МБ')]||'',errors:0};
-  if(!data.seconds||!data.date||!data.subject||!data.teacher||!data.owner||!data.ownerId){
+  if(forceOwnerLookup||!data.seconds||!data.date||!data.subject||!data.teacher||!data.owner||!data.ownerId){
     try{
       const f=mtsRoomsApi_('get','fileSystem/file/'+job.rid);
-      if(String(f?.id||'')!==job.rid||f.eventSession?.id!=null&&String(f.eventSession.id)!==job.sid)
+      if(String(f?.id||'')!==job.rid||job.sid&&f.eventSession?.id!=null&&String(f.eventSession.id)!==job.sid)
         throw Error('Не подтверждён исходный файл.');
       const owner=mtsWorkHistoryUser_(f.user);
       if(owner.id&&data.ownerId&&data.ownerId!==owner.id){data.errors++;}
@@ -122,7 +122,7 @@ function mtsWorkHistoryMeta_(job,old){
       data.teacher=data.teacher||String(f.eventSession?.description||'');
     }catch(_){data.errors++;}
   }
-  if(!data.teacher||!data.subject){
+  if(job.sid&&(!data.teacher||!data.subject)){
     try{
       const session=mtsRoomsApi_('get','eventsessions/'+job.sid);
       if(String(session?.id||'')!==job.sid)throw Error('Не подтверждена сессия.');
