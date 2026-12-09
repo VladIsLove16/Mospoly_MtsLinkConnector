@@ -13,5 +13,14 @@ test('daily history separates requests and completions, excludes today from aver
  assert.equal(r.sum[2],1);assert.equal(r.sum[3],2);assert.equal(r.sum[4],2);assert.equal(r.sum[5],4);
  assert.equal(r.sum[6],1);assert.equal(r.sum[7],2);
  assert.equal(r.data[14][1][0],1);assert.equal(r.data[14][1][6],1);
- assert.equal(r.data.find(([day])=>day==='2026-12-03')[1][3],2);
+ assert.equal(r.data.find(([day])=>day==='2026-12-03')[1][7],2);
+});
+
+test('direction totals exclude finite archive and commission jobs from recurring inputs',()=>{
+ const h=Array.from(vm.runInContext('MTS_WORKLOAD.headers',ctx)),row=(category,partner,own)=>{const a=Array(h.length).fill('');
+ for(const [k,v] of Object.entries({'Категория':category,'Партнёр / проект':partner,'Требуется наша конвертация':own,'Длительность записи, с':'3600'}))a[h.indexOf(k)]=v;return a;};
+ const rows=[row('Партнёрские занятия','РТК ИТ','Да'),row('Проектная деятельность РТК ИТ','РТК ИТ','Да'),row('Архив ДПО 2025','','Да'),row('Комиссионные записи','','Да'),row('Сторонние аккаунты','','Нет')];
+ const notes=rows.map((_,i)=>['MTS_HISTORY_V1:'+JSON.stringify({generation:'g',jobs:{[i]:{day:'2026-12-08',state:'completed',end:'2026-12-08T10:00:00Z',accountScope:i===4?'Вне списка МТС Аккаунты':'В списке МТС Аккаунты'}}})]);
+ const r=ctx.mtsWdDirections_(rows,notes,'g','2026-12-09');
+ assert.deepEqual(Array.from(r.hours),[1,1,0,1,1,1,0]);assert.equal(r.done,5);
 });
