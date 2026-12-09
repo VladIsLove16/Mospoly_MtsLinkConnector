@@ -57,7 +57,7 @@ function mtsWfCandidates_(sh,s){
     notes=sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
   for(let i=0;i<n;i++){
     const own=category[i]==='Партнёрские занятия'&&source[i]==='МТС Записи'&&mark[i]===s.generation;
-    const external=category[i]==='Сторонние преподаватели'&&source[i]===MTS_WORK_HISTORY.source&&
+    const external=category[i]==='Сторонние аккаунты'&&source[i]===MTS_WORK_HISTORY.source&&
       Object.values(mtsWorkHistoryNote_(notes[i][0],s.generation).jobs).some(j=>['completed','processing','waiting'].includes(j.state));
     if(!id[i]||!subject[i]||mtsWfName_(teacher[i]).length!==3||(!own&&!external))continue;
     const day=mtsWfDay_(date[i]);
@@ -154,7 +154,7 @@ function mtsWfRun_(sh,s){
   const dayKey=(r,day)=>mtsWorkloadNorm_(r[at('Дисциплина')])+'\n'+mtsWfName_(r[at('Преподаватель')]).join(' ')+'\n'+day;
   for(let i=0;i<rows.length;i++){
     const r=rows[i],src=r[at('Источник данных')],day=mtsWfDay_(r[at('Дата фактической записи')]),plan=mtsWfDay_(r[at('Плановая дата занятия')]);
-    if(r[at('ID записи')]&&day&&['Партнёрские занятия','Сторонние преподаватели'].includes(r[at('Категория')])){const k=dayKey(r,day);if(!actual.has(k))actual.set(k,[]);actual.get(k).push(i);}
+    if(r[at('ID записи')]&&day&&['Партнёрские занятия','Сторонние аккаунты'].includes(r[at('Категория')])){const k=dayKey(r,day);if(!actual.has(k))actual.set(k,[]);actual.get(k).push(i);}
     if(src===MTS_WF.source&&plan){const k=dayKey(r,plan);if(!oldPlans.has(k))oldPlans.set(k,[]);oldPlans.get(k).push(i);}
   }
   for(const x of expanded.rows){const k=x.c.key+'\n'+x.day;planned.set(k,(planned.get(k)||0)+1);}
