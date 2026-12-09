@@ -2,7 +2,7 @@
  * GET /records with offset/limit. Match by original record ID, never by title.
  * Missing conversion history means unknown, not proof that no MP4 exists.
  */
-const MTS_RECORD_SCAN=Object.freeze({limit:50,maxPages:500});
+const MTS_RECORD_SCAN=Object.freeze({limit:25,maxPages:500});
 function mtsWrPagePath_(from,to,offset){
   return 'records?from='+encodeURIComponent(from+' 00:00:00')+'&to='+encodeURIComponent(to+' 23:59:59')+
     '&offset='+offset+'&limit='+MTS_RECORD_SCAN.limit;
@@ -31,8 +31,8 @@ function mtsWrApply_(old,r,note,meta,accounts,generation){
   const scope=mtsWorkHistoryAccountScope_(person,accounts);
   note.recordObserved=true;note.recordDay=r.day;note.ownerScope=scope;note.ownerRole=role;
   // Do not change operational values or manually assigned local categories.
-  if((!local||!get('Аккаунт'))&&person.label)set('Аккаунт',person.label);
-  if((!local||!get('ID аккаунта'))&&person.id)set('ID аккаунта',person.id);
+  if(!local||!get('Аккаунт'))set('Аккаунт',person.label||'');
+  if(!local||!get('ID аккаунта'))set('ID аккаунта',person.id||'');
   if(!get('Длительность записи, с')&&meta.seconds)set('Длительность записи, с',meta.seconds);
   if(!get('Длительность записи')&&meta.seconds)set('Длительность записи',mtsRecDurationText_(meta.seconds));
   if(local)return row;
@@ -68,7 +68,7 @@ function mtsWrPage_(sh,s,accounts){
     const dest=idx.byKey.get('record:'+r.rid),old=dest?sh.getRange(dest,1,1,h.length).getDisplayValues()[0]:Array(h.length).fill('');
     const nc=dest?sh.getRange(dest,at('Источник прогноза')+1):null,note=mtsWorkHistoryNote_(nc?nc.getNote():'',s.generation);
     const meta=mtsWorkHistoryMeta_(r,old,!MTS_WORKLOAD.sources.includes(old[at('Источник данных')]));b.metadataErrors+=meta.errors;
-    const row=mtsWrApply_(old,r,note,meta,accounts,s.generation),text=MTS_WORK_HISTORY.prefix+JSON.stringify(note);
+    const row=mtsWrApply_(old,r,note,meta,accounts,s.generation).map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v),text=MTS_WORK_HISTORY.prefix+JSON.stringify(note);
     if(dest){sh.getRange(dest,1,1,h.length).setValues([row]);nc.setNote(text);}else append.push({row,text});
   }
   if(append.length){
