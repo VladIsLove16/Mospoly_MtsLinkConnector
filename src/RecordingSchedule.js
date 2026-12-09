@@ -172,6 +172,7 @@ function mtsRecordingScheduleWindow_(date){
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
 function mtsRecordingSchedulePending_(allowed){
   allowed=allowed||mtsRecordingScheduleModes_();
+  if(allowed.convert&&typeof mtsComSchedulePendingRows_==='function'&&mtsComSchedulePendingRows_(SpreadsheetApp.getActiveSpreadsheet()).length)return true;
   if(typeof mtsCommissionYdPending_==='function'&&mtsCommissionYdPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
@@ -300,6 +301,10 @@ function mtsRecordingScheduleRun_(mode){
        Date.now()<ctx.deadline)report.upload=mtsAutoUpload_(ctx);
     if(allowed.uploadCheck&&Date.now()<ctx.deadline)
       report.uploadCheck=mtsAutoCheckUploads_(ctx);
+    if(mode==='poll'&&allowed.convert&&typeof mtsComSchedulePoll_==='function'&&Date.now()<ctx.deadline-60000){
+      try{report.commissionSchedule=mtsComSchedulePoll_(SpreadsheetApp.getActiveSpreadsheet(),ctx.deadline);}
+      catch(e){log('ошибка','Графики комиссий: '+mtsArchiveMetaError_(e));}
+    }
     Logger.log(JSON.stringify(report));
     log('выполнено',(report.discover
         ?'Новых записей: '+(report.discover.added||0)+', ':'')+
