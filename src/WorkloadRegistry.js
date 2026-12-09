@@ -16,7 +16,7 @@ const MTS_WORKLOAD=Object.freeze({
     'Требуется наша конвертация','Прогнозируемая дата завершения','Пакет записей',
     'Источник данных','Строка источника','МТС: исходная ссылка','MP4 ссылка',
     'МТС: диагностика','Яндекс: ошибка','Длительность записи, с',
-    'Ключ реестра','Отметка импорта','Сверка источника','Комментарий','Инициатор поручения']
+    'Ключ реестра','Отметка импорта','Сверка источника','Приоритет поручения','Комментарий','Инициатор поручения']
 });
 function mtsWorkloadAt_(h){return name=>h.indexOf(name);}
 function mtsWorkloadText_(v){
@@ -100,7 +100,7 @@ function mtsWorkloadSheet_(book,create){
   sh.getRange(2,1).setValue('Импорт не начат');
   sh.getRange(3,1,1,8).setValues([['Конвертеров (сценарий)',3,'Обработка × мин',1,'Обработка × макс',2,'Обслуживание, %',10]]);
   sh.getRange(4,1,1,8).setValues([['Наши новые ч/нед (прогноз)','','Сторонние ч/нед (прогноз)','','Накоплено ч к конвертации','','Без длительности, записей','']]);
-  sh.getRange(5,1,1,6).setValues([['Сценарий','Часов работы/нед','Мощность мин, ч видео','Мощность макс, ч видео','Резерв мин, ч/нед','Резерв макс, ч/нед']]);
+  sh.getRange(5,1,1,8).setValues([['Сценарий','Часов работы/нед','Мощность мин, ч видео','Мощность макс, ч видео','Резерв мин, ч/нед','Резерв макс, ч/нед','Срок остатка мин, кал. дн.','Срок остатка макс, кал. дн.']]);
   sh.getRange(6,1,2,2).setValues([['Рабочие дни (24 ч × 5)',120],['Круглосуточно (24 × 7)',168]]);
   // Inputs are explicit assumptions, not measured provider limits.
   for(const r of [6,7]){
@@ -108,14 +108,21 @@ function mtsWorkloadSheet_(book,create){
     sh.getRange(r,4).setFormula('=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$D$3,""),"")');
     sh.getRange(r,5).setFormula('=IF(OR(B4="",D4="",C'+r+'=""),"",C'+r+'-$B$4-$D$4)');
     sh.getRange(r,6).setFormula('=IF(OR(B4="",D4="",D'+r+'=""),"",D'+r+'-$B$4-$D$4)');
+    sh.getRange(r,7).setFormula('=IF(OR(F4="",F'+r+'=""),"",IF(F'+r+'<=0,"Нет резерва",ROUNDUP($F$4/F'+r+'*7,0)))');
+    sh.getRange(r,8).setFormula('=IF(OR(F4="",E'+r+'=""),"",IF(E'+r+'<=0,"Нет резерва",ROUNDUP($F$4/E'+r+'*7,0)))');
   }
   sh.getRange(6,3,2,4).setNumberFormat('0.0');
-  sh.getRange(8,1).setValue('План и поручения сохраняются; технические поля обновляются из исходных реестров. Резерв не рассчитан без обоих прогнозов.');
+  sh.getRange(8,1).setValue('Жёлтые ячейки — допущения. Срок остатка — грубая оценка в календарных днях; приоритеты пока не моделируются. Прогнозные нагрузки необходимо заполнить.');
   sh.getRange(hr,1,1,n).setValues([h]).setFontWeight('bold').setBackground('#234b6b').setFontColor('#ffffff').setWrap(true);
   sh.setFrozenRows(hr);sh.setFrozenColumns(2);
   sh.setColumnWidths(1,n,140);sh.setColumnWidth(3,300);sh.setColumnWidth(4,230);
   sh.setColumnWidth(10,240);sh.setColumnWidth(18,240);sh.setColumnWidth(n,190);
   sh.getRange(3,1,5,8).setWrap(true);
+  sh.getRange(5,1,1,8).setFontWeight('bold').setBackground('#e4ebf3');
+  sh.getRange(3,2).setNote('Наблюдаемое число, не подтверждённый лимит МТС.');
+  sh.getRange(3,8).setNote('10% — начальное условное значение; замените фактической оценкой.');
+  sh.getRange(4,2).setNote('Астрономические часы новых наших записей за неделю, включая ПД.');
+  sh.getRange(4,4).setNote('Астрономические часы сторонних конвертаций за неделю. Пустое значение означает, что нагрузка неизвестна.');
   sh.getRange(3,2).setBackground('#fff2cc');sh.getRange(3,4).setBackground('#fff2cc');
   sh.getRange(3,6).setBackground('#fff2cc');sh.getRange(3,8).setBackground('#fff2cc');
   sh.getRange(4,2).setBackground('#fff2cc');sh.getRange(4,4).setBackground('#fff2cc');
@@ -147,12 +154,12 @@ function mtsWorkloadMerge_(previous,item,generation){
   if(oldSource&&(oldSource!==item.name||row[at('Отметка импорта')]===generation&&Number(row[at('Строка источника')])!==item.number)){
     row[at('Сверка источника')]='Конфликт: один ID в '+oldSource+' (строка '+row[at('Строка источника')]+') и '+item.name+' (строка '+item.number+')';
     row[at('Отметка импорта')]=generation;
-    return row;
+    return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
   }
   // Manual classification and planning fields survive refresh. A blank
   // partner can be filled from an exact, unambiguous master match later.
   for(const [k,v] of [['Категория',item.category],['Партнёр / проект',item.partner],['Инициатор поручения',item.initiator]])
-    if(!row[at(k)])row[at(k)]=v;
+    if(!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
   for(const [k,v] of Object.entries(item.values))row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
   return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
@@ -177,7 +184,7 @@ function mtsWorkloadChunk_(book,sh,s){
     const exact=index.byKey.get(item.key),alias=item.original?index.byLink.get(item.original):undefined;
     if(alias===0||exact&&alias&&exact!==alias)throw Error('Неоднозначная привязка исходной ссылки.');
     const dest=exact||alias;
-    if(dest&&claimed.has(dest)||item.original&&aliases.has(item.original))throw Error('Несколько строк претендуют на одну запись реестра.');
+    if((dest&&claimed.has(dest))||(item.original&&aliases.has(item.original)))throw Error('Несколько строк претендуют на одну запись реестра.');
     if(dest)claimed.add(dest);
     if(item.original)aliases.add(item.original);
     if(dest)updates.push({dest,item});else append.push(mtsWorkloadMerge_(null,item,s.generation));
@@ -243,12 +250,15 @@ function mtsWorkloadContinue(){
   try{
     const book=SpreadsheetApp.openById(s.bookId);sh=mtsWorkloadSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
-    // One bounded source chunk per invocation, never an API POST.
+    // Short bounded batches from one source per invocation, never an API POST.
     // Schedule first: termination at the execution limit can replay the
     // same batch, which upserts by immutable record/link identity.
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,360000);
     if(s.source<MTS_WORKLOAD.sources.length){
-      mtsWorkloadChunk_(book,sh,s);mtsWorkloadSave_(s);
+      // A short time budget, with at most one source handled in this invocation.
+      const started=Date.now(),source=s.source;
+      do{mtsWorkloadChunk_(book,sh,s);mtsWorkloadSave_(s);}
+      while(s.source===source&&Date.now()-started<35000);
       sh.getRange(2,1).setValue('Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
     }
