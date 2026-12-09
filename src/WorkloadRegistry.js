@@ -411,6 +411,12 @@ function mtsWorkloadContinue(){
           mtsWfPdSummary_(sh,s.pd);
           s.pdWeekly=mtsWfPdWeeklySummary_(book,sh,s.pd);
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
+          // Dashboard refresh is a secondary read-only reporting step; do not
+          // fail an otherwise complete registry import if dashboard is edited.
+          try{s.dashboard=mtsWorkloadDashboardRefresh_(book,sh,s);}
+          catch(e){s.dashboard={error:String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200)};
+            try{const dash=book.getSheetByName('МТС Нагрузка');if(dash&&dash.getRange(1,1).getDisplayValue()===MTS_WD.marker)
+              dash.getRange(2,1).setValue('Не удалось обновить снимок; проверьте прежние данные: '+s.dashboard.error);}catch(_){}}
           mtsWorkloadFinish_(sh,s);
         }
       }
