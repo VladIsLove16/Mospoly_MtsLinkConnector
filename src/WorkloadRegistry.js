@@ -294,6 +294,7 @@ function mtsWorkloadFinish_(sh,s){
         stale++;notes[i]='Не найдено при последнем полном импорте; строка сохранена.';continue;
       }
       if(/^Конфликт/.test(notes[i])){conflicts++;continue;}
+      if(source[i]==='MosRasp')continue; // recurring forecast is a separate inflow, never the existing backlog
       if(scope[i]!=='Да'||status[i].toLowerCase()==='completed')continue;
       const d=mtsWorkloadRemainingSeconds_(durations[i],plans[i]);if(d.seconds>0){sec+=d.seconds;if(d.estimated)estimated++;}else unknown++;
     }
@@ -312,7 +313,7 @@ function mtsWorkloadFinish_(sh,s){
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
   sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
-    '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. MosRasp пока не импортирован.');
+    '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. '+(s.forecast?.status||'MosRasp пока не импортирован')+'.');
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
@@ -333,6 +334,10 @@ function mtsWorkloadContinue(){
     if(!sh||s.sheetId&&String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
     if(!s.sheetId){s.sheetId=String(sh.getSheetId());s.formatPending=true;mtsWorkloadSave_(s);}
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
+    if(s.forecastPending&&!s.forecast){
+      mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий');
+      s.forecast=mtsWfRun_(sh,s);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
+    }
     if(s.source<MTS_WORKLOAD.sources.length){
       const started=Date.now();
       do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
@@ -350,9 +355,16 @@ function mtsWorkloadContinue(){
         while(!h.done&&Date.now()-began<25000);
       }
       if(s.history?.done){
-        mtsWorkHistorySummary_(sh,s);
-        if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
-        mtsWorkloadFinish_(sh,s);
+        if(!s.historySummarized){mtsWorkHistorySummary_(sh,s);s.historySummarized=true;mtsWorkloadSave_(s);}
+        // Give the schedule fetch/parse a separate execution budget.
+        // Existing local and history data are already checkpointed.
+        if(!s.forecast){
+          s.forecastPending=true;mtsWorkloadSave_(s);
+        }else{
+          mtsWfSummary_(sh,s.forecast);
+          if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
+          mtsWorkloadFinish_(sh,s);
+        }
       }
     }
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
@@ -372,6 +384,11 @@ function mtsWorkloadContinue(){
       mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,Math.min(600000,60000*Math.pow(2,attempts-1)));
       mtsWorkloadStatusSafe_(sh,'Временная ошибка: '+note+'; автоматический повтор '+attempts+'/6.');
       return s;
+    }
+    if(s.forecastPending&&!s.forecast){
+      s.forecast={status:'MosRasp: прогноз не получен',error:note,own:null,external:null};s.forecastPending=false;s.retries=0;
+      mtsWorkloadSave_(s);mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
+      mtsWorkloadStatusSafe_(sh,'MosRasp: '+note+'; сохранены данные реестра, прогноз не подтверждён.');return s;
     }
     s.phase='error';mtsWorkloadSave_(s);
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
