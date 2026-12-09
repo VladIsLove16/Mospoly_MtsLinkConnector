@@ -84,7 +84,8 @@ function onOpen(){
       .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
       .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
       .addItem('Комиссионные: заполнить по ссылкам — выделенные', 'mtsLogged_mtsCommissionFindSelected')
-      .addItem('Комиссионные: заполнить по ссылкам — весь лист', 'mtsLogged_mtsCommissionFindAll'))
+      .addItem('Комиссионные: заполнить по ссылкам — весь лист', 'mtsLogged_mtsCommissionFindAll')
+      .addItem('Комиссионные 2026-2027: импорт графиков и конвертация','mtsLogged_mtsCommissionScheduleFromMenu'))
     .addSubMenu(ui.createMenu('Права онлайн-записей')
       .addItem('Подготовить план: сотрудники Московского Политеха',
         'mtsLogged_mtsRecAccessPrepareFromMenu')
@@ -678,3 +679,5 @@ function mtsLogged_mtsManualConversionCancelFromMenu(){
 }
 
 function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить единый реестр записей',()=>mtsWorkloadFromMenu());}
+
+function mtsLogged_mtsCommissionScheduleFromMenu(){return mtsMenuAuditRun_('Поиск записей','Комиссионные 2026-2027: импорт графиков и конвертация',()=>mtsCommissionScheduleFromMenu());}

@@ -195,7 +195,8 @@ test('menu keeps record data repair separate from searching',()=>{
   const ctx=vm.createContext({SpreadsheetApp:{getUi:()=>({createMenu})}});
   vm.runInContext(menuSource,ctx);ctx.onOpen();
   const search=menus.get('Поиск записей').items.map(x=>x.callback);
-  assert.equal(search.length,6);
+  assert.equal(search.length,7);
+  assert.ok(search.includes('mtsLogged_mtsCommissionScheduleFromMenu'));
   assert.ok(search.includes('mtsLogged_mtsCommissionFindSelected'));
   assert.ok(search.includes('mtsLogged_mtsCommissionFindAll'));
   assert.ok(search.includes('mtsLogged_mtsArchiveDiscoverFromMenu'));
