@@ -58,7 +58,7 @@ function mtsWorkloadSourceRow_(name,h,row,number,master){
   if(name==='МТС Архив записей'){
     category='Архив ДПО 2025';initiator='Екатерина Сергеевна';
   }else if(name==='Комиссионные записи'){
-    category='Комиссионные записи';initiator='Дмитрий Григорьевич';
+    category='Комиссионные записи';initiator=get('Инициатор поручения')||'Дмитрий Григорьевич';
   }else{
     const found=master.get(mtsWorkloadNorm_(get('Дисциплина'))+'\n'+mtsWorkloadNorm_(get('Преподаватель')));
     if(found&&!found.conflict){
@@ -67,10 +67,14 @@ function mtsWorkloadSourceRow_(name,h,row,number,master){
       }else partner=found.partner;
     }else note='Партнёр не подтверждён однозначным совпадением основного листа.';
   }
-  return {key,original:original||(!rid?link:''),rid,sid,name,number,category,partner,initiator,
+  const planDate=get('Комиссия: плановая дата'),planStart=get('Комиссия: начало'),planSeconds=Number(get('Комиссия: длительность, с'));
+  const plan=planDate?{'Плановая дата занятия':planDate,'Плановое время начала':planStart,
+    'Плановая длительность':planSeconds>0?mtsRecDurationText_(planSeconds):'','Источник прогноза':get('Комиссия: источник графика'),
+    'Пакет записей':get('Пакет записей')}:{};
+  return {key,original:original||(!rid?link:''),rid,sid,name,number,category,partner,initiator,plan,
     values:{
       'Дисциплина':get('Дисциплина')||get('Название записи'),'Преподаватель':get('Преподаватель'),
-      'Дата фактической записи':get('Дата записи'),'Состояние записи':rid?'Запись найдена':'Ожидается поиск записи',
+      'Дата фактической записи':get('Дата записи'),'Состояние записи':rid?'Запись найдена':planDate&&Date.parse(planDate+'T'+(get('Комиссия: окончание')||'23:59')+':00+03:00')>Date.now()?'Прогнозируется':get('Статус поиска записи')||'Ожидается поиск записи',
       'МТС: просмотр записи':link||original,'Длительность записи':get('Длительность записи'),
       'Статус конвертации':get('Статус конвертации'),'Прогресс конвертации, %':get('Прогресс конвертации, %'),
       'Время запроса, МСК':get('Конвертация: начало МСК')||get('Время запроса, МСК'),
@@ -161,6 +165,7 @@ function mtsWorkloadMerge_(previous,item,generation){
   // partner can be filled from an exact, unambiguous master match later.
   for(const [k,v] of [['Категория',item.category],['Партнёр / проект',item.partner],['Инициатор поручения',item.initiator]])
     if(wasExternal||!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
+  for(const [k,v] of Object.entries(item.plan||{}))if(!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
   for(const [k,v] of Object.entries(item.values))row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
   return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
