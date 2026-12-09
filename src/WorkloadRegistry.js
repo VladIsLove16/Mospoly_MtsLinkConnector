@@ -1,0 +1,272 @@
+/** Unified planning/recording view. Existing registers remain authoritative.
+ * Only reads source sheets. Never submits, cancels, downloads or uploads.
+ * A persistent cursor and bounded batches make the import resumable.
+ */
+const MTS_WORKLOAD=Object.freeze({
+  sheet:'МТС Единый реестр записей',marker:'МТС — единый реестр записей / v1',
+  key:'MTS_WORKLOAD_JOB_V1',handler:'mtsWorkloadContinue',headerRow:9,chunk:100,
+  sources:['МТС Записи','МТС Архив записей','Комиссионные записи'],
+  headers:['Категория','Партнёр / проект','Дисциплина','Преподаватель',
+    'Плановая дата занятия','Плановое время начала','Плановая длительность',
+    'Дата фактической записи','Состояние записи','МТС: просмотр записи',
+    'Длительность записи','Статус конвертации','Прогресс конвертации, %',
+    'Время запроса, МСК','Время конвертации','Размер исходной записи, МБ',
+    'Размер MP4, МБ','Яндекс: открыть файл','Яндекс: статус',
+    'ID записи','ID сессии','ID конвертации','Источник прогноза',
+    'Требуется наша конвертация','Прогнозируемая дата завершения','Пакет записей',
+    'Источник данных','Строка источника','МТС: исходная ссылка','MP4 ссылка',
+    'МТС: диагностика','Яндекс: ошибка','Длительность записи, с',
+    'Ключ реестра','Отметка импорта','Сверка источника','Комментарий','Инициатор поручения']
+});
+function mtsWorkloadAt_(h){return name=>h.indexOf(name);}
+function mtsWorkloadText_(v){
+  const s=String(v??'').trim();
+  return /^[=+@\-\t\r]/.test(s)?"'"+s:s;
+}
+function mtsWorkloadNorm_(v){return String(v??'').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
+function mtsWorkloadId_(v){return /^[1-9]\d*$/.test(String(v||''))?String(v):'';}
+function mtsWorkloadSeconds_(raw,display){
+  const n=Number(String(raw??'').replace(',','.'));
+  if(n>0&&Number.isFinite(n))return n;
+  const m=/^(\d+):([0-5]\d):([0-5]\d)$/.exec(String(display||''));
+  return m?Number(m[1])*3600+Number(m[2])*60+Number(m[3]):'';
+}
+function mtsWorkloadMaster_(book){
+  const sh=book.getSheetByName(PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET'));
+  const out=new Map();
+  if(!sh||sh.getLastRow()<2)return out;
+  const v=sh.getRange(1,1,sh.getLastRow(),sh.getLastColumn()).getDisplayValues(),h=v[0].map(mtsWorkloadNorm_);
+  const idx=name=>h.indexOf(name),title=idx('дисциплина'),teacher=idx('преподаватель'),partner=idx('партнер');
+  if(title<0||teacher<0||partner<0)return out;
+  for(const row of v.slice(1)){
+    const p=String(row[partner]||'').trim(),t=mtsWorkloadNorm_(row[title]),u=mtsWorkloadNorm_(row[teacher]);
+    if(!p||!t||!u)continue;
+    const k=t+'\n'+u,old=out.get(k);
+    if(!old)out.set(k,{partner:p,conflict:false});
+    else if(mtsWorkloadNorm_(old.partner)!==mtsWorkloadNorm_(p))old.conflict=true;
+  }
+  return out;
+}
+function mtsWorkloadSourceRow_(name,h,row,number,master){
+  const at=mtsWorkloadAt_(h),get=k=>String(row[at(k)]??'').trim();
+  const rid=mtsWorkloadId_(get('ID записи')),original=get('МТС: исходная ссылка'),
+    sid=mtsWorkloadId_(get('ID сессии')),link=get('МТС: просмотр записи');
+  if(!rid&&!original&&!link)return null;
+  const key=rid?'record:'+rid:'link:'+(original||link);
+  let category='Партнёрские занятия',partner='',initiator='Григорий Николаевич',note='';
+  if(name==='МТС Архив записей'){
+    category='Архив ДПО 2025';initiator='Екатерина Сергеевна';
+  }else if(name==='Комиссионные записи'){
+    category='Комиссионные записи';initiator='Дмитрий Григорьевич';
+  }else{
+    const found=master.get(mtsWorkloadNorm_(get('Дисциплина'))+'\n'+mtsWorkloadNorm_(get('Преподаватель')));
+    if(found&&!found.conflict){
+      if(mtsWorkloadNorm_(found.partner)==='ртк ит пд'){
+        category='Проектная деятельность РТК ИТ';partner='РТК ИТ';
+      }else partner=found.partner;
+    }else note='Партнёр не подтверждён однозначным совпадением основного листа.';
+  }
+  return {key,original:original||(!rid?link:''),rid,sid,name,number,category,partner,initiator,
+    values:{
+      'Дисциплина':get('Дисциплина')||get('Название записи'),'Преподаватель':get('Преподаватель'),
+      'Дата фактической записи':get('Дата записи'),'Состояние записи':rid?'Запись найдена':'Ожидается поиск записи',
+      'МТС: просмотр записи':link||original,'Длительность записи':get('Длительность записи'),
+      'Статус конвертации':get('Статус конвертации'),'Прогресс конвертации, %':get('Прогресс конвертации, %'),
+      'Время запроса, МСК':get('Конвертация: начало МСК')||get('Время запроса, МСК'),
+      'Время конвертации':get('Время конвертации'),'Размер исходной записи, МБ':get('Размер исходной записи, МБ'),
+      'Размер MP4, МБ':get('Размер MP4, МБ'),'Яндекс: открыть файл':get('Яндекс: открыть файл'),
+      'Яндекс: статус':get('Яндекс: статус'),'ID записи':rid,'ID сессии':sid,'ID конвертации':get('ID конвертации'),
+      'Требуется наша конвертация':'Да','Источник данных':name,'Строка источника':number,
+      'МТС: исходная ссылка':original,'MP4 ссылка':get('MP4 ссылка'),
+      'МТС: диагностика':get('МТС: диагностика'),'Яндекс: ошибка':get('Яндекс: ошибка'),
+      'Длительность записи, с':mtsWorkloadSeconds_(get('Длительность записи, с'),get('Длительность записи')),
+      'Сверка источника':note||'Подтверждена исходным листом'
+    }};
+}
+function mtsWorkloadSheet_(book,create){
+  let sh=book.getSheetByName(MTS_WORKLOAD.sheet);
+  const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
+  if(sh){
+    if(sh.getRange(1,1).getDisplayValue()!==MTS_WORKLOAD.marker||
+       JSON.stringify(sh.getRange(hr,1,1,n).getDisplayValues()[0])!==JSON.stringify(h))
+      throw Error('Лист единого реестра имеет другую структуру; ничего не изменено.');
+    return sh;
+  }
+  if(!create)return null;
+  sh=book.insertSheet(MTS_WORKLOAD.sheet);
+  if(sh.getMaxColumns()<n)sh.insertColumnsAfter(sh.getMaxColumns(),n-sh.getMaxColumns());
+  sh.getRange(1,1).setValue(MTS_WORKLOAD.marker).setFontWeight('bold');
+  sh.getRange(2,1).setValue('Импорт не начат');
+  sh.getRange(3,1,1,8).setValues([['Конвертеров (сценарий)',3,'Обработка × мин',1,'Обработка × макс',2,'Обслуживание, %',10]]);
+  sh.getRange(4,1,1,8).setValues([['Наши новые ч/нед (прогноз)','','Сторонние ч/нед (прогноз)','','Накоплено ч к конвертации','','Без длительности, записей','']]);
+  sh.getRange(5,1,1,6).setValues([['Сценарий','Часов работы/нед','Мощность мин, ч видео','Мощность макс, ч видео','Резерв мин, ч/нед','Резерв макс, ч/нед']]);
+  sh.getRange(6,1,2,2).setValues([['Рабочие дни (24 ч × 5)',120],['Круглосуточно (24 × 7)',168]]);
+  // Inputs are explicit assumptions, not measured provider limits.
+  for(const r of [6,7]){
+    sh.getRange(r,3).setFormula('=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$F$3,""),"")');
+    sh.getRange(r,4).setFormula('=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$D$3,""),"")');
+    sh.getRange(r,5).setFormula('=IF(OR(B4="",D4="",C'+r+'=""),"",C'+r+'-$B$4-$D$4)');
+    sh.getRange(r,6).setFormula('=IF(OR(B4="",D4="",D'+r+'=""),"",D'+r+'-$B$4-$D$4)');
+  }
+  sh.getRange(6,3,2,4).setNumberFormat('0.0');
+  sh.getRange(8,1).setValue('План и поручения сохраняются; технические поля обновляются из исходных реестров. Резерв не рассчитан без обоих прогнозов.');
+  sh.getRange(hr,1,1,n).setValues([h]).setFontWeight('bold').setBackground('#234b6b').setFontColor('#ffffff').setWrap(true);
+  sh.setFrozenRows(hr);sh.setFrozenColumns(4);
+  sh.setColumnWidths(1,n,140);sh.setColumnWidth(3,300);sh.setColumnWidth(4,230);
+  sh.setColumnWidth(10,240);sh.setColumnWidth(18,240);sh.setColumnWidth(n,190);
+  sh.getRange(3,1,5,8).setWrap(true);
+  sh.getRange(3,2).setBackground('#fff2cc');sh.getRange(3,4).setBackground('#fff2cc');
+  sh.getRange(3,6).setBackground('#fff2cc');sh.getRange(3,8).setBackground('#fff2cc');
+  sh.getRange(4,2).setBackground('#fff2cc');sh.getRange(4,4).setBackground('#fff2cc');
+  sh.hideColumns(33,3);
+  return sh;
+}
+function mtsWorkloadState_(){const raw=PropertiesService.getScriptProperties().getProperty(MTS_WORKLOAD.key);return raw?JSON.parse(raw):null;}
+function mtsWorkloadSave_(s){PropertiesService.getScriptProperties().setProperty(MTS_WORKLOAD.key,JSON.stringify(s));}
+function mtsWorkloadIndex_(sh){
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
+  const byKey=new Map(),byLink=new Map(),rows=[];
+  if(n<=0)return {byKey,byLink,rows};
+  // Read only identity columns, not the full technical table.
+  const key=sh.getRange(first,at('Ключ реестра')+1,n,1).getDisplayValues();
+  const link=sh.getRange(first,at('МТС: исходная ссылка')+1,n,1).getDisplayValues();
+  for(let i=0;i<n;i++){
+    const k=String(key[i][0]||''),l=String(link[i][0]||''),r=first+i;
+    if(k){if(byKey.has(k))throw Error('Повтор ключа в едином реестре: '+k.slice(0,100));byKey.set(k,r);rows.push(r);}
+    if(l){if(byLink.has(l))byLink.set(l,0);else byLink.set(l,r);}
+  }
+  return {byKey,byLink,rows};
+}
+function mtsWorkloadMerge_(previous,item,generation){
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),row=previous?previous.slice():Array(h.length).fill('');
+  const oldKey=String(row[at('Ключ реестра')]||''),oldSource=row[at('Источник данных')];
+  if(oldKey&&oldKey!==item.key&&!(oldKey.startsWith('link:')&&item.rid))
+    throw Error('Нельзя заменить привязку другой записи.');
+  if(oldSource&&oldSource!==item.name){
+    row[at('Сверка источника')]='Конфликт: один ID в '+oldSource+' и '+item.name;
+    row[at('Отметка импорта')]=generation;
+    return row;
+  }
+  // Manual classification and planning fields survive refresh. A blank
+  // partner can be filled from an exact, unambiguous master match later.
+  for(const [k,v] of [['Категория',item.category],['Партнёр / проект',item.partner],['Инициатор поручения',item.initiator]])
+    if(!row[at(k)])row[at(k)]=v;
+  for(const [k,v] of Object.entries(item.values))row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
+  row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
+  return row;
+}
+function mtsWorkloadChunk_(book,sh,s){
+  const name=MTS_WORKLOAD.sources[s.source],source=book.getSheetByName(name);
+  if(!source)throw Error('Отсутствует исходный лист '+name);
+  const last=source.getLastRow();
+  if(s.next>last){s.source++;s.next=2;return 0;}
+  const width=source.getLastColumn(),h=source.getRange(1,1,1,width).getDisplayValues()[0];
+  if(!h.includes('ID записи'))throw Error('Нет ID записи на '+name);
+  const count=Math.min(MTS_WORKLOAD.chunk,last-s.next+1),data=source.getRange(s.next,1,count,width).getDisplayValues();
+  const master=name==='МТС Записи'?mtsWorkloadMaster_(book):new Map(),index=mtsWorkloadIndex_(sh),items=new Map();
+  for(let i=0;i<data.length;i++){
+    const item=mtsWorkloadSourceRow_(name,h,data[i],s.next+i,master);
+    if(!item)continue;
+    if(items.has(item.key))throw Error('Повтор ID в пакете '+name+'; проверьте исходные строки.');
+    items.set(item.key,item);
+  }
+  const updates=[],append=[];
+  for(const item of items.values()){
+    const exact=index.byKey.get(item.key),alias=item.original?index.byLink.get(item.original):undefined;
+    if(alias===0||exact&&alias&&exact!==alias)throw Error('Неоднозначная привязка исходной ссылки.');
+    const dest=exact||alias;
+    if(dest)updates.push({dest,item});else append.push(mtsWorkloadMerge_(null,item,s.generation));
+  }
+  updates.sort((a,b)=>a.dest-b.dest);
+  for(let i=0;i<updates.length;){
+    let j=i+1;while(j<updates.length&&updates[j].dest===updates[j-1].dest+1)j++;
+    const range=sh.getRange(updates[i].dest,1,j-i,MTS_WORKLOAD.headers.length);
+    const old=range.getValues(),v=old.map((r,k)=>mtsWorkloadMerge_(r,updates[i+k].item,s.generation));
+    range.setValues(v);i=j;
+  }
+  if(append.length){
+    const first=Math.max(sh.getLastRow()+1,MTS_WORKLOAD.headerRow+1),end=first+append.length-1;
+    if(end>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),end-sh.getMaxRows());
+    const range=sh.getRange(first,1,append.length,MTS_WORKLOAD.headers.length);
+    range.setNumberFormat('@');range.setValues(append);
+  }
+  SpreadsheetApp.flush();s.next+=count;s.scanned+=count;s.updated+=updates.length+append.length;
+  return count;
+}
+function mtsWorkloadFinish_(sh,s){
+  const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
+  let sec=0,unknown=0,stale=0,conflicts=0;
+  if(n>0){
+    // Summary and stale marker use a few columns only; do not read MP4 URLs.
+    const read=k=>sh.getRange(first,at(k)+1,n,1).getDisplayValues().map(x=>x[0]);
+    const keys=read('Ключ реестра'),marks=read('Отметка импорта'),source=read('Источник данных'),
+      scope=read('Требуется наша конвертация'),status=read('Статус конвертации'),
+      durations=read('Длительность записи, с'),notes=read('Сверка источника');
+    for(let i=0;i<n;i++){
+      if(!keys[i])continue;
+      if(MTS_WORKLOAD.sources.includes(source[i])&&marks[i]!==s.generation){
+        stale++;notes[i]='Не найдено при последнем полном импорте; строка сохранена.';continue;
+      }
+      if(/^Конфликт/.test(notes[i])){conflicts++;continue;}
+      if(scope[i]!=='Да'||status[i].toLowerCase()==='completed')continue;
+      const d=Number(durations[i]);if(d>0)sec+=d;else unknown++;
+    }
+    sh.getRange(first,at('Сверка источника')+1,n,1).setValues(notes.map(x=>[x]));
+    const range=sh.getRange(MTS_WORKLOAD.headerRow,1,n+1,h.length);
+    if(!sh.getFilter())range.createFilter();
+  }
+  sh.getRange(4,6).setValue(Math.round(sec/360)/10);
+  sh.getRange(4,8).setValue(unknown);
+  s.phase='done';s.stale=stale;s.conflicts=conflicts;
+  sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
+    '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
+    '. История организации и MosRasp пока не импортированы.');
+  mtsWorkloadSave_(s);
+}
+function mtsWorkloadContinue(){
+  mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+  const s=mtsWorkloadState_();
+  if(!s||s.phase!=='running')return {skipped:true};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000)){mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler);return {deferred:true};}
+  let sh;
+  try{
+    const book=SpreadsheetApp.openById(s.bookId);sh=mtsWorkloadSheet_(book,false);
+    if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
+    // One bounded source chunk per invocation, never an API POST.
+    // Schedule first: termination at the execution limit can replay the
+    // same batch, which upserts by immutable record/link identity.
+    mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,360000);
+    if(s.source<MTS_WORKLOAD.sources.length){
+      mtsWorkloadChunk_(book,sh,s);mtsWorkloadSave_(s);
+      sh.getRange(2,1).setValue('Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
+        '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
+    }
+    if(s.source>=MTS_WORKLOAD.sources.length)mtsWorkloadFinish_(sh,s);
+    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+    if(s.phase==='running')mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
+    return s;
+  }catch(e){
+    s.phase='error';s.error=mtsWorkloadText_(String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,250));
+    mtsWorkloadSave_(s);if(sh)sh.getRange(2,1).setValue('Импорт прерван: '+s.error+'; повторите команду обновления.');
+    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);return s;
+  }finally{lock.releaseLock();}
+}
+function mtsWorkloadFromMenu(){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Новый импорт не начат.');
+  let sh;
+  try{
+    sh=mtsWorkloadSheet_(book,true);
+    let s=mtsWorkloadState_();
+    if(s&&['running','error'].includes(s.phase)&&s.bookId===book.getId()&&s.sheetId===String(sh.getSheetId())){
+      s.phase='running';delete s.error;
+    }else s={bookId:book.getId(),sheetId:String(sh.getSheetId()),source:0,next:2,
+      generation:Utilities.getUuid(),phase:'running',scanned:0,updated:0};
+    mtsWorkloadSave_(s);
+    sh.getRange(2,1).setValue('Запланирован импорт: '+(MTS_WORKLOAD.sources[s.source]||'итоги')+'; строка '+s.next);
+    mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
+  }finally{lock.releaseLock();}
+  book.setActiveSheet(sh);
+  return mtsWorkloadContinue();
+}
