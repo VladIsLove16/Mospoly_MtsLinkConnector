@@ -235,6 +235,9 @@ function mtsWorkloadMerge_(previous,item,generation){
   for(const [k,v] of [['Категория',item.category],['Партнёр / проект',item.partner],['Инициатор поручения',item.initiator]])
     if(wasExternal||!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
   for(const [k,v] of Object.entries(item.plan||{}))if(!row[at(k)])row[at(k)]=mtsWorkloadText_(v);
+  if(item.values['ID конвертации']!==undefined&&String(row[at('ID конвертации')]||'')!==String(item.values['ID конвертации']||'')){
+    for(const k of ['Аккаунт конвертации','ID аккаунта конвертации','Принадлежность аккаунта конвертации'])row[at(k)]='';
+  }
   for(const [k,v] of Object.entries(item.values)){
     // Preserve independently fetched ownership when a source has no value.
     if((k==='Аккаунт'||k==='ID аккаунта')&&!v)continue;
@@ -323,6 +326,9 @@ function mtsWorkloadFinish_(sh,s){
         stale++;notes[i]='Не найдено при последнем полном импорте; строка сохранена.';continue;
       }
       if(/^Конфликт/.test(notes[i])){conflicts++;continue;}
+      if(source[i]==='История конвертаций МТС'&&marks[i]!==s.generation){
+        notes[i]='История: не подтверждено в текущей выборке; строка сохранена.';continue;
+      }
       if(source[i]==='MosRasp')continue; // recurring forecast is a separate inflow, never the existing backlog
       if(scope[i]!=='Да'||status[i].toLowerCase()==='completed')continue;
       const d=mtsWorkloadRemainingSeconds_(durations[i],plans[i]);if(d.seconds>0){sec+=d.seconds;if(d.estimated)estimated++;}else unknown++;
@@ -362,6 +368,13 @@ function mtsWorkloadContinue(){
     sh=mtsWorkloadSheet_(book,!s.sheetId);
     if(!sh||s.sheetId&&String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
     if(!s.sheetId){s.sheetId=String(sh.getSheetId());s.formatPending=true;mtsWorkloadSave_(s);}
+    // A previous-generation cursor did not contain account data. Replay the
+    // existing read-only import once after upgrade, rather than silently mixing schemas.
+    if(s.history&&s.history.version!==MTS_WORK_HISTORY.version){
+      s.source=0;s.next=2;s.scanned=0;s.updated=0;s.generation=Utilities.getUuid();
+      for(const k of ['history','historySummarized','historyTotals','forecast','forecastPending','pd','pdChecked','pdWeekly'])delete s[k];
+      s.summaryRepaired=false;mtsWorkloadSave_(s);
+    }
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
     if(s.forecastPending&&!s.forecast){
       mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий');
@@ -379,12 +392,12 @@ function mtsWorkloadContinue(){
         const h=mtsWorkHistoryInit_(s);
         mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
         mtsWorkloadSave_(s);
-        const began=Date.now();
-        do{mtsWorkHistoryPage_(sh,s,book);s.retries=0;mtsWorkloadSave_(s);}
+        const began=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
+        do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
         while(!h.done&&Date.now()-began<25000);
       }
       if(s.history?.done){
-        if(!s.historySummarized){mtsWorkHistorySummary_(sh,s);s.historySummarized=true;mtsWorkloadSave_(s);}
+        if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
         // Give the schedule fetch/parse a separate execution budget.
         // Existing local and history data are already checkpointed.
         if(!s.forecast){
