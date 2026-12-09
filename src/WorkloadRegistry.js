@@ -88,51 +88,78 @@ function mtsWorkloadSourceRow_(name,h,row,number,master){
       'Сверка источника':note||'Подтверждена исходным листом'
     }};
 }
+function mtsWorkloadBootstrapValues_(){
+  const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
+  const rows=Array.from({length:hr},()=>Array(n).fill(''));
+  const put=(r,v)=>v.forEach((x,i)=>rows[r-1][i]=x);
+  put(1,[MTS_WORKLOAD.marker]);put(2,['Импорт не начат']);
+  put(3,['Конвертеров (сценарий)',3,'Обработка × мин',1,'Обработка × макс',2,'Обслуживание, %',10]);
+  put(4,['Наши новые ч/нед (прогноз)','','Сторонние ч/нед (прогноз)','','Накоплено ч к конвертации','','Без длительности, записей','']);
+  put(5,['Сценарий','Часов работы/нед','Мощность мин, ч видео','Мощность макс, ч видео','Резерв мин, ч/нед','Резерв макс, ч/нед','Срок остатка мин, кал. дн.','Срок остатка макс, кал. дн.']);
+  put(6,['Рабочие дни (24 ч × 5)',120]);put(7,['Круглосуточно (24 × 7)',168]);
+  for(const r of [6,7]){
+    const x=rows[r-1];
+    x[2]='=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$F$3,""),"")';
+    x[3]='=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$D$3,""),"")';
+    x[4]='=IF(OR(B4="",D4="",C'+r+'=""),"",C'+r+'-$B$4-$D$4)';
+    x[5]='=IF(OR(B4="",D4="",D'+r+'=""),"",D'+r+'-$B$4-$D$4)';
+    x[6]='=IF(OR(F4="",F'+r+'=""),"",IF(F'+r+'<=0,"Нет резерва",ROUNDUP($F$4/F'+r+'*7,0)))';
+    x[7]='=IF(OR(F4="",E'+r+'=""),"",IF(E'+r+'<=0,"Нет резерва",ROUNDUP($F$4/E'+r+'*7,0)))';
+  }
+  put(8,['Жёлтые ячейки — допущения. Срок остатка — грубая оценка в календарных днях; приоритеты пока не моделируются. Прогнозные нагрузки необходимо заполнить.']);
+  put(hr,h);return rows;
+}
 function mtsWorkloadSheet_(book,create){
   let sh=book.getSheetByName(MTS_WORKLOAD.sheet);
   const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
-  if(sh){
-    if(sh.getRange(1,1).getDisplayValue()!==MTS_WORKLOAD.marker||
-       JSON.stringify(sh.getRange(hr,1,1,n).getDisplayValues()[0])!==JSON.stringify(h))
+  if(!sh){if(!create)return null;sh=book.insertSheet(MTS_WORKLOAD.sheet);}
+  const width=sh.getMaxColumns(),last=sh.getLastRow();
+  if(width>=n&&last>=hr&&sh.getRange(1,1).getDisplayValue()===MTS_WORKLOAD.marker&&
+      JSON.stringify(sh.getRange(hr,1,1,n).getDisplayValues()[0])===JSON.stringify(h))return sh;
+  // A timed-out insertSheet may have committed the empty tab. Only recover
+  // a genuinely empty sheet or our own exact partial bootstrap. Never clear
+  // a populated sheet or overwrite manually edited cells.
+  if(!create||last>hr)throw Error('Лист единого реестра имеет другую структуру; ничего не изменено.');
+  const template=mtsWorkloadBootstrapValues_();
+  if(last){
+    const range=sh.getRange(1,1,last,Math.min(width,n)),v=range.getValues(),formulas=range.getFormulas();
+    if(v[0][0]!==MTS_WORKLOAD.marker||sh.getLastColumn()>n)
       throw Error('Лист единого реестра имеет другую структуру; ничего не изменено.');
-    return sh;
+    for(let i=0;i<v.length;i++)for(let j=0;j<v[i].length;j++){
+      const actual=formulas[i][j]||v[i][j];
+      if(actual!==''&&actual!==template[i][j])throw Error('Частично заполненный реестр содержит изменённые данные; ничего не изменено.');
+    }
   }
-  if(!create)return null;
-  sh=book.insertSheet(MTS_WORKLOAD.sheet);
-  if(sh.getMaxColumns()<n)sh.insertColumnsAfter(sh.getMaxColumns(),n-sh.getMaxColumns());
-  sh.getRange(1,1).setValue(MTS_WORKLOAD.marker).setFontWeight('bold');
-  sh.getRange(2,1).setValue('Импорт не начат');
-  sh.getRange(3,1,1,8).setValues([['Конвертеров (сценарий)',3,'Обработка × мин',1,'Обработка × макс',2,'Обслуживание, %',10]]);
-  sh.getRange(4,1,1,8).setValues([['Наши новые ч/нед (прогноз)','','Сторонние ч/нед (прогноз)','','Накоплено ч к конвертации','','Без длительности, записей','']]);
-  sh.getRange(5,1,1,8).setValues([['Сценарий','Часов работы/нед','Мощность мин, ч видео','Мощность макс, ч видео','Резерв мин, ч/нед','Резерв макс, ч/нед','Срок остатка мин, кал. дн.','Срок остатка макс, кал. дн.']]);
-  sh.getRange(6,1,2,2).setValues([['Рабочие дни (24 ч × 5)',120],['Круглосуточно (24 × 7)',168]]);
-  // Inputs are explicit assumptions, not measured provider limits.
-  for(const r of [6,7]){
-    sh.getRange(r,3).setFormula('=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$F$3,""),"")');
-    sh.getRange(r,4).setFormula('=IFERROR(IF(AND(B3>0,D3>0,F3>=D3,H3>=0,H3<=100),$B$3*B'+r+'*(1-$H$3/100)/$D$3,""),"")');
-    sh.getRange(r,5).setFormula('=IF(OR(B4="",D4="",C'+r+'=""),"",C'+r+'-$B$4-$D$4)');
-    sh.getRange(r,6).setFormula('=IF(OR(B4="",D4="",D'+r+'=""),"",D'+r+'-$B$4-$D$4)');
-    sh.getRange(r,7).setFormula('=IF(OR(F4="",F'+r+'=""),"",IF(F'+r+'<=0,"Нет резерва",ROUNDUP($F$4/F'+r+'*7,0)))');
-    sh.getRange(r,8).setFormula('=IF(OR(F4="",E'+r+'=""),"",IF(E'+r+'<=0,"Нет резерва",ROUNDUP($F$4/E'+r+'*7,0)))');
-  }
-  sh.getRange(6,3,2,4).setNumberFormat('0.0');
-  sh.getRange(8,1).setValue('Жёлтые ячейки — допущения. Срок остатка — грубая оценка в календарных днях; приоритеты пока не моделируются. Прогнозные нагрузки необходимо заполнить.');
-  sh.getRange(hr,1,1,n).setValues([h]).setFontWeight('bold').setBackground('#234b6b').setFontColor('#ffffff').setWrap(true);
+  if(width<n)sh.insertColumnsAfter(width,n-width);
+  // One rectangular write, not dozens of individual calls. If it commits
+  // but the response is lost, the exact header proves completion on retry.
+  sh.getRange(1,1,hr,n).setValues(template);
+  SpreadsheetApp.flush();
+  return sh;
+}
+function mtsWorkloadFormat_(sh){
+  const n=MTS_WORKLOAD.headers.length,hr=MTS_WORKLOAD.headerRow;
+  sh.getRange(1,1).setFontWeight('bold');
+  sh.getRange(hr,1,1,n).setFontWeight('bold').setBackground('#234b6b').setFontColor('#ffffff').setWrap(true);
   sh.setFrozenRows(hr);sh.setFrozenColumns(2);
   sh.setColumnWidths(1,n,140);sh.setColumnWidth(3,300);sh.setColumnWidth(4,230);
   sh.setColumnWidth(10,240);sh.setColumnWidth(18,240);sh.setColumnWidth(n,190);
   sh.getRange(3,1,5,8).setWrap(true);
   sh.getRange(5,1,1,8).setFontWeight('bold').setBackground('#e4ebf3');
+  sh.getRange(6,3,2,4).setNumberFormat('0.0');
   sh.getRange(3,2).setNote('Наблюдаемое число, не подтверждённый лимит МТС.');
   sh.getRange(3,8).setNote('10% — начальное условное значение; замените фактической оценкой.');
-  sh.getRange(4,2).setNote('Астрономические часы новых наших записей за неделю, включая ПД.');
-  sh.getRange(4,4).setNote('Астрономические часы сторонних конвертаций за неделю. Пустое значение означает, что нагрузка неизвестна.');
-  sh.getRange(3,2).setBackground('#fff2cc');sh.getRange(3,4).setBackground('#fff2cc');
-  sh.getRange(3,6).setBackground('#fff2cc');sh.getRange(3,8).setBackground('#fff2cc');
-  sh.getRange(4,2).setBackground('#fff2cc');sh.getRange(4,4).setBackground('#fff2cc');
-  sh.getRange(6,2,2,1).setBackground('#fff2cc');
-  sh.hideColumns(33,3);
-  return sh;
+  for(const r of ['B3','D3','F3','H3','B4','D4','B6:B7'])sh.getRange(r).setBackground('#fff2cc');
+  sh.hideColumns(33,3);SpreadsheetApp.flush();
+}
+function mtsWorkloadTransient_(e){
+  const code=Number(e?.httpCode)||0;
+  return [429,502,503,504].includes(code)||
+    /слишком долго|timed?\s*out|timeout|service unavailable|internal error|internal server error|внутренн.*ошибк|временно недоступ|service spreadsheets failed|сервис.*таблиц.*не удалось/i.test(String(e?.message||e));
+}
+function mtsWorkloadStatusSafe_(sh,note){
+  if(!sh)return;
+  try{sh.getRange(2,1).setValue(note);}catch(_){/* Persisted state and trigger take precedence over a display write. */}
 }
 function mtsWorkloadState_(){const raw=PropertiesService.getScriptProperties().getProperty(MTS_WORKLOAD.key);return raw?JSON.parse(raw):null;}
 function mtsWorkloadSave_(s){PropertiesService.getScriptProperties().setProperty(MTS_WORKLOAD.key,JSON.stringify(s));}
@@ -247,70 +274,80 @@ function mtsWorkloadFinish_(sh,s){
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
-  mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
-  const s=mtsWorkloadState_();
-  if(!s||s.phase!=='running')return {skipped:true};
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(1000)){mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler);return {deferred:true};}
-  let sh;
+  if(!lock.tryLock(1000)){
+    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+    mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler);return {deferred:true};
+  }
+  let sh,s;
   try{
-    const book=SpreadsheetApp.openById(s.bookId);sh=mtsWorkloadSheet_(book,false);
-    if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
-    // Short bounded batches from one source per invocation, never an API POST.
-    // Schedule first: termination at the execution limit can replay the
-    // same batch, which upserts by immutable record/link identity.
+    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+    s=mtsWorkloadState_();
+    if(!s||s.phase!=='running')return {skipped:true};
+    // Arm watchdog BEFORE the first Spreadsheet service call.
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,360000);
+    const book=SpreadsheetApp.openById(s.bookId);
+    sh=mtsWorkloadSheet_(book,!s.sheetId);
+    if(!sh||s.sheetId&&String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
+    if(!s.sheetId){s.sheetId=String(sh.getSheetId());s.formatPending=true;mtsWorkloadSave_(s);}
     if(s.source<MTS_WORKLOAD.sources.length){
-      // A short time budget, with at most one source handled in this invocation.
       const started=Date.now(),source=s.source;
-      do{mtsWorkloadChunk_(book,sh,s);mtsWorkloadSave_(s);}
+      do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
       while(s.source===source&&Date.now()-started<35000);
-      sh.getRange(2,1).setValue('Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
+      mtsWorkloadStatusSafe_(sh,'Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
     }
     if(s.source>=MTS_WORKLOAD.sources.length){
       if(!s.history?.done){
         const h=mtsWorkHistoryInit_(s);
-        sh.getRange(2,1).setValue('История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
+        mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
         mtsWorkloadSave_(s);
-        // Keep each API page resumable, and do not hold the lock through a
-        // full two-week scan. The next invocation continues automatically.
         const began=Date.now();
-        do{mtsWorkHistoryPage_(sh,s);mtsWorkloadSave_(s);}
+        do{mtsWorkHistoryPage_(sh,s);s.retries=0;mtsWorkloadSave_(s);}
         while(!h.done&&Date.now()-began<25000);
       }
-      if(s.history?.done){mtsWorkHistorySummary_(sh,s);mtsWorkloadFinish_(sh,s);}
+      if(s.history?.done){
+        mtsWorkHistorySummary_(sh,s);
+        if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
+        mtsWorkloadFinish_(sh,s);
+      }
     }
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
     if(s.phase==='running')mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
     return s;
   }catch(e){
-    const code=Number(e?.httpCode)||0;
-    if(s.history&&!s.history.done&&([429,502,503,504].includes(code))&&s.history.retries<4){
-      s.history.retries++;mtsWorkloadSave_(s);
-      if(sh)sh.getRange(2,1).setValue('История МТС: временная ошибка HTTP '+code+'; автоматический повтор '+s.history.retries+'/4.');
-      mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,120000);return s;
+    if(!s)throw e;
+    const note=mtsWorkloadText_(String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,250));
+    // Reload last checkpoint, not a cursor partially advanced in memory.
+    s=mtsWorkloadState_()||s;
+    s.error=note;
+    const attempts=(Number(s.retries)||0)+1;
+    s.retries=attempts;
+    if(mtsWorkloadTransient_(e)&&attempts<=6){
+      s.phase='running';mtsWorkloadSave_(s);
+      mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+      mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,Math.min(600000,60000*Math.pow(2,attempts-1)));
+      mtsWorkloadStatusSafe_(sh,'Временная ошибка: '+note+'; автоматический повтор '+attempts+'/6.');
+      return s;
     }
-    s.phase='error';s.error=mtsWorkloadText_(String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,250));
-    mtsWorkloadSave_(s);if(sh)sh.getRange(2,1).setValue('Импорт прерван: '+s.error+'; повторите команду обновления.');
-    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);return s;
+    s.phase='error';mtsWorkloadSave_(s);
+    mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+    mtsWorkloadStatusSafe_(sh,'Импорт прерван: '+note+'; повторите команду обновления.');
+    return s;
   }finally{lock.releaseLock();}
 }
 function mtsWorkloadFromMenu(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),lock=LockService.getScriptLock();
+  const book=SpreadsheetApp.getActiveSpreadsheet(),bookId=book.getId(),lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Новый импорт не начат.');
-  let sh;
   try{
-    sh=mtsWorkloadSheet_(book,true);
     let s=mtsWorkloadState_();
-    if(s&&['running','error'].includes(s.phase)&&s.bookId===book.getId()&&s.sheetId===String(sh.getSheetId())){
-      s.phase='running';delete s.error;
-    }else s={bookId:book.getId(),sheetId:String(sh.getSheetId()),source:0,next:2,
-      generation:Utilities.getUuid(),phase:'running',scanned:0,updated:0};
+    if(s&&['running','error'].includes(s.phase)&&s.bookId===bookId){
+      s.phase='running';s.retries=0;delete s.error;
+    }else s={bookId,sheetId:'',source:0,next:2,
+      generation:Utilities.getUuid(),phase:'running',scanned:0,updated:0,retries:0};
+    // Commit request and continuation before any sheet creation or formatting.
     mtsWorkloadSave_(s);
-    sh.getRange(2,1).setValue('Запланирован импорт: '+(MTS_WORKLOAD.sources[s.source]||'итоги')+'; строка '+s.next);
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
   }finally{lock.releaseLock();}
-  book.setActiveSheet(sh);
   return mtsWorkloadContinue();
 }
