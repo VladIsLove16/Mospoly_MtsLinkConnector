@@ -13,12 +13,13 @@ function mtsWorkHistoryBounds_(now){
   return {from:new Date(ms-14*86400000).toISOString().slice(0,10),to:new Date(ms-86400000).toISOString().slice(0,10)};
 }
 function mtsWorkHistoryInit_(s){
-  if(!s.history)s.history={...mtsWorkHistoryBounds_(Date.now()),page:1,seen:0,skipped:0,metadataErrors:0,retries:0};
+  if(!s.history)s.history={...mtsWorkHistoryBounds_(Date.now()),page:1,seen:0,skipped:0,metadataErrors:0,retries:0,mode:'all',valid:0,completed:0,diagnostics:{}};
+  if(!s.history.mode)s.history.mode='legacy';
   return s.history;
 }
 function mtsWorkHistoryJob_(x,bounds){
   const id=mtsWorkloadId_(x?.id),rid=mtsWorkloadId_(x?.recordFile?.id),sid=mtsWorkloadId_(x?.recordFile?.eventSession?.id);
-  const started=mtsRecTimingIso_(x?.fileSystem?.createAt||x?.createAt),day=mtsWorkHistoryDay_(started);
+  const started=mtsRecTimingIso_(x?.fileSystem?.createAt||x?.createAt||x?.createdAt),day=mtsWorkHistoryDay_(started);
   if(!id||!rid||!sid||!day||day<bounds.from||day>bounds.to)return null;
   const state=String(x.state||'').trim().toLowerCase(),end=mtsRecTimingIso_(x.convertedAt);
   const p=x.progress==null||x.progress===''?NaN:Number(x.progress);
@@ -97,15 +98,56 @@ function mtsWorkHistoryApply_(old,job,note,meta,generation){
   }
   return row;
 }
+function mtsWorkHistoryPath_(b){
+  // The documented "to" boundary has not been verified on our tenant.
+  // Use the same from-only route as the live organization queue and enforce
+  // the exact fourteen complete Moscow days locally. The alternative flag
+  // is a diagnostic fallback, not an assertion of its server-side semantics.
+  return 'converted-records?from='+b.from+'&isUncompleted='+(b.mode==='completedProbe'?'false':'true')+
+    '&perPage='+MTS_WORK_HISTORY.pageSize+'&page='+b.page;
+}
+function mtsWorkHistoryObserve_(b,item,job){
+  const d=b.diagnostics||(b.diagnostics={});
+  const state=String(item?.state||'unknown').toLowerCase();
+  const states=d.states||(d.states={});
+  states[state]=(states[state]||0)+1;
+  if(job){b.valid=(b.valid||0)+1;if(job.state==='completed')b.completed=(b.completed||0)+1;return;}
+  if(!mtsWorkloadId_(item?.id)||!mtsWorkloadId_(item?.recordFile?.id)||!mtsWorkloadId_(item?.recordFile?.eventSession?.id))d.missingIdentity=(d.missingIdentity||0)+1;
+  else if(!mtsRecTimingIso_(item?.fileSystem?.createAt||item?.createAt||item?.createdAt))d.missingTime=(d.missingTime||0)+1;
+  else d.outsideWindow=(d.outsideWindow||0)+1;
+}
+function mtsWorkHistoryAdvance_(b,list,fingerprint){
+  b.seen+=list.length;b.previous=fingerprint;b.page++;b.retries=0;
+  if(list.length>=MTS_WORK_HISTORY.pageSize){b.done=false;return;}
+  if(b.mode!=='completedProbe'&&!b.completed){
+    b.mode='completedProbe';b.page=1;b.previous='';b.done=false;return;
+  }
+  b.done=true;
+}
+function mtsWorkHistoryLocalDay_(value){
+  const s=String(value||'').trim(),m=/^(\d{2})\.(\d{2})\.(\d{4})(?:\s|$)/.exec(s);
+  if(m)return m[3]+'-'+m[2]+'-'+m[1];
+  // Date-only and local display timestamps use the workbook's Moscow date;
+  // offset-aware timestamps are converted explicitly.
+  if(/^\d{4}-\d{2}-\d{2}(?:$| \d{2}:)/.test(s))return s.slice(0,10);
+  return mtsWorkHistoryDay_(s);
+}
+function mtsWorkHistoryCoverage_(expected,ids,b){
+  const missing=[...expected].filter(id=>!ids.has(id)).length;
+  return {expected:expected.size,matched:expected.size-missing,missing,
+    status:!b.valid?'Нет подтверждённых данных':missing?'Неполная история':expected.size?'Сверено с локальными ID':'Полнота не проверена'};
+}
 function mtsWorkHistoryPage_(sh,s){
   const b=mtsWorkHistoryInit_(s),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),width=h.length;
-  const list=mtsRoomsItems_(mtsRoomsApi_('get','converted-records?from='+b.from+'&to='+b.to+'&isUncompleted=true&perPage='+MTS_WORK_HISTORY.pageSize+'&page='+b.page));
+  if(b.page>500)throw Error('История МТС: превышена граница 500 страниц; полнота не подтверждена.');
+  const list=mtsRoomsItems_(mtsRoomsApi_('get',mtsWorkHistoryPath_(b),undefined,{retry429:false}));
   if(list.length>MTS_WORK_HISTORY.pageSize)throw Error('МТС вернул превышение размера страницы.');
   const fingerprint=list.map(x=>String(x?.id||'')).join(',');
   if(list.length&&fingerprint===b.previous)throw Error('МТС повторяет страницу истории; импорт остановлен.');
   const idx=mtsWorkloadIndex_(sh),groups=new Map();
   for(const item of list){
     const job=mtsWorkHistoryJob_(item,b);
+    mtsWorkHistoryObserve_(b,item,job);
     if(!job){b.skipped++;continue;}
     if(!groups.has(job.rid))groups.set(job.rid,[]);
     groups.get(job.rid).push(job);
@@ -136,18 +178,19 @@ function mtsWorkHistoryPage_(sh,s){
     range.setNumberFormat('@');range.setValues(append.map(x=>safe(x.row)));
     sh.getRange(first,at('Источник прогноза')+1,append.length,1).setNotes(append.map(x=>[x.text]));
   }
-  SpreadsheetApp.flush();b.seen+=list.length;b.previous=fingerprint;b.page++;b.retries=0;
-  b.done=list.length<MTS_WORK_HISTORY.pageSize;
+  SpreadsheetApp.flush();mtsWorkHistoryAdvance_(b,list,fingerprint);
   return b;
 }
 function mtsWorkHistorySummary_(sh,s){
   const b=s.history;if(!b?.done)return;
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
-  const totals={own:{jobs:0,records:0,seconds:0,unknown:0},external:{jobs:0,records:0,seconds:0,unknown:0}},ids=new Map();
+  const totals={own:{jobs:0,records:0,seconds:0,unknown:0},external:{jobs:0,records:0,seconds:0,unknown:0}},ids=new Map(),expected=new Set();
   if(n>0){
     const read=k=>sh.getRange(first,at(k)+1,n,1).getDisplayValues().map(x=>x[0]);
-    const scope=read('Требуется наша конвертация'),duration=read('Длительность записи, с'),notes=sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
+    const scope=read('Требуется наша конвертация'),duration=read('Длительность записи, с'),localIds=read('ID конвертации'),localDates=read('Время запроса, МСК'),localStates=read('Статус конвертации'),notes=sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
     for(let i=0;i<n;i++){
+      const day=mtsWorkHistoryLocalDay_(localDates[i]),id=mtsWorkloadId_(localIds[i]);
+      if(scope[i]==='Да'&&id&&localStates[i].toLowerCase()==='completed'&&day>=b.from&&day<=b.to)expected.add(id);
       const note=mtsWorkHistoryNote_(notes[i][0],s.generation),jobs=Object.entries(note.jobs);
       if(!jobs.length)continue;
       const t=scope[i]==='Да'?totals.own:totals.external;
@@ -160,14 +203,16 @@ function mtsWorkHistorySummary_(sh,s){
       const sec=Number(duration[i]);if(sec>0)t.seconds+=sec;else t.unknown++;
     }
   }
+  const coverage=mtsWorkHistoryCoverage_(expected,ids,b);b.coverage=coverage;
   sh.getRange(3,10,5,5).setValues([
     ['История МТС',b.from+' — '+b.to,'Заданий API','Уникальных записей*','Известные ч видео'],
     ['Наши','',''+totals.own.jobs,totals.own.records,Math.round(totals.own.seconds/360)/10],
     ['Вне реестров','',''+totals.external.jobs,totals.external.records,Math.round(totals.external.seconds/360)/10],
     ['Без длительности: наши / вне реестров',totals.own.unknown+' / '+totals.external.unknown,'Пропущено строк',b.skipped,''],
-    ['* completed / processing / waiting; повторные ID учтены как задания, не как новые записи.','', 'Ошибок метаданных',b.metadataErrors,'']
+    [coverage.status,'Локальные ID: '+coverage.matched+'/'+coverage.expected,'Ошибок метаданных',b.metadataErrors,'']
   ]);
   sh.getRange(3,10,1,5).setFontWeight('bold').setBackground('#e4ebf3');
   sh.getRange(3,10,5,5).setWrap(true);
+  sh.getRange(7,10).setNote('Проверено ответов: '+b.seen+'; принято строк: '+(b.valid||0)+'; диагностика: '+JSON.stringify(b.diagnostics||{})+'. Ноль не считается доказательством отсутствия нагрузки. Время от запроса до MP4 включает ожидание.');
   s.historyTotals=totals;
 }
