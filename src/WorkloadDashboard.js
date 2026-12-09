@@ -65,6 +65,77 @@ function mtsWdDailyConversionWrite_(sh,rows,notes,s,today){
   sh.getRange(5,20,17,8).setNumberFormat('0.0');
   return {updated:true,unknown:d.unknown};
 }
+// Submission workload by direction, independent of recording creation date.
+// Archive and commission requests are finite work, not the recurring inflow.
+function mtsWdDirections_(rows,notes,generation,today){
+  const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),from=mtsWfAddDay_(today,-14),seen=new Set(),h=Array(7).fill(0);
+  let done=0,unknown=0;
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],get=k=>r[at(k)],hours=(mtsWorkloadSeconds_(get('Длительность записи, с'),get('Длительность записи'))||0)/3600;
+    for(const [id,j] of Object.entries(mtsWorkHistoryNote_(notes[i]?.[0],generation).jobs)){
+      if(seen.has(id))continue;seen.add(id);
+      const ended=j.state==='completed'&&j.end?mtsWorkHistoryDay_(j.end):'';
+      if(ended>=from&&ended<today)done+=hours;
+      if(j.day<from||j.day>=today||!['completed','processing','waiting'].includes(j.state))continue;
+      if(!hours)unknown++;
+      let k=6;const cat=get('Категория'),own=get('Требуется наша конвертация')==='Да';
+      if(j.accountScope===MTS_HISTORY_ACCOUNT.external)k=5;
+      else if(own&&cat==='Партнёрские занятия')k=mtsWorkloadNorm_(get('Партнёр / проект'))==='ртк ит'?0:2;
+      else if(own&&cat==='Проектная деятельность РТК ИТ')k=1;
+      else if(own&&cat==='Архив ДПО 2025')k=3;
+      else if(own&&cat==='Комиссионные записи')k=4;
+      h[k]+=hours;
+    }
+  }
+  return {hours:h,done,unknown};
+}
+function mtsWdOverviewRefresh_(book,sh,rows,notes,s,today,data){
+  if(!s.recordScan?.done||!s.history?.done||s.history.from>data.from||s.history.to<today)return;
+  const marker=sh.getRange(3,29).getDisplayValue();
+  if(!marker.startsWith('Входящая нагрузка и мощность — снимок '))return;
+  const d=mtsWdDirections_(rows,notes,s.generation,today),g=data.groups,actual=g.reduce((n,x)=>n+x[4],0);
+  const stamp=Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm');
+  sh.getRange(3,29).setValue('Входящая нагрузка и мощность — снимок '+stamp);
+  sh.getRange(5,30,7,1).setValues(d.hours.map(v=>[v]));
+  sh.getRange(7,29).setValue('Другие партнёры');
+  sh.getRange(11,29).setValue('Связанные / прочие вне реестров');
+  sh.getRange(14,30).setValue(d.done);
+  sh.getRange(17,30,3,1).setValues([[actual],[g[3][6]],[g[3][7]]]);
+  if(s.pd&&s.pd.unknown===0&&Number.isFinite(s.pd.videoHours))sh.getRange(21,30).setValue(s.pd.videoHours);
+  const o=book.getSheetByName('МТС Нагрузка — обзор');
+  if(!o||o.getRange(1,1).getDisplayValue()!=='МТС Линк: состояние нагрузки')return;
+  // Update values only; formulas, navigation, layout and chart remain intact.
+  for(const [r,v] of [[5,g[2][4]],[6,g[3][4]],[8,g[0][4]],[9,g[1][4]]])o.getRange(r,9).setValue(v);
+  o.getRange(2,1).setValue('Снимок '+stamp+' МСК • история '+data.from+' — '+mtsWfAddDay_(today,-1)+' • полнота не подтверждена; сценарный прогноз');
+  const p=s.forecast?.pdSchedule;
+  o.getRange(33,6).setValue((p?p.status+'. Совпали преподаватели с положительным планом: '+(p.matched??0)+' из '+(p.roster??'—')+'; будущие часы по совпадениям: '+(p.matchedHours??'—')+'. ':'ПД: сверка MosRasp не завершена. ')+
+    'Полный план не равен остатку. Даты и объём непокрытых занятий требуют сверки; расчёт по плану остаётся сценарным.');
+}
+function mtsWdPdCalendar_(book,s){
+  const p=s.forecast?.pdSchedule;
+  if(!p)return {skipped:'ПД: расписание не получено'};
+  const name='МТС ПД — расписание',marker='ПД РТК ИТ — сверка плана с MosRasp';
+  let sh=book.getSheetByName(name);
+  if(!sh)sh=book.insertSheet(name);
+  if(sh.getLastRow()&&sh.getRange(1,1).getDisplayValue()!==marker)return {skipped:'Чужое содержимое листа ПД'};
+  const rows=[[marker,'',''],[p.status||'Не проверено','',''],
+    ['Преподавателей с положительным планом',p.roster??'',''],
+    ['Преподавателей с совпадениями',p.matched??'',''],
+    ['Часы будущих занятий по совпадениям',p.matchedHours??'',''],
+    ['Полный план преподавателей без совпадений, ч',p.unmatchedPlanHours??'',''],
+    ['Период',p.from||'',p.to||''],
+    ['Данные неполные; отсутствие совпадений не означает отсутствие занятий.','',''],
+    ['Дата','Часы совпавших занятий','Источник']];
+  for(const [day,hours] of p.days||[])rows.push([day,hours,'MosRasp: совпадение ПД и ФИО']);
+  const n=Math.max(rows.length,sh.getLastRow());
+  if(n>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
+  while(rows.length<n)rows.push(['','','']);
+  sh.getRange(1,1,n,3).setValues(rows).setWrap(true);
+  sh.getRange(1,1,1,3).setFontWeight('bold').setBackground('#e4ebf3');
+  sh.getRange(9,1,1,3).setFontWeight('bold').setBackground('#e4ebf3');
+  sh.setColumnWidth(1,330);sh.setColumnWidth(2,160);sh.setColumnWidth(3,320);sh.setFrozenRows(9);
+  return {matched:p.matched??0,days:(p.days||[]).length};
+}
 function mtsWdSerial_(day){return (Date.parse(day+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;}
 function mtsWdCollect_(rows,notes,s,today){
   const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),next=mtsWfAddDay_(today,1);
@@ -186,6 +257,8 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
     sh.getRange(26,14,3,3).setNumberFormat('0.0');
   }
   mtsWdDailyConversionWrite_(sh,rows,notes,s,today);
+  mtsWdOverviewRefresh_(book,sh,rows,notes,s,today,data);
+  mtsWdPdCalendar_(book,s);
   sh.getRange(2,1).setValue(status+' Онлайн-записи: '+(s.recordScan?.done?s.recordScan.valid+' ответов с ID и датой; полнота не доказана.':'выборка не завершена.'));
   SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
 }
