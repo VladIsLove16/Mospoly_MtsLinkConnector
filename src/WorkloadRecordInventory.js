@@ -2,7 +2,7 @@
  * GET /records with offset/limit. Match by original record ID, never by title.
  * Missing conversion history means unknown, not proof that no MP4 exists.
  */
-const MTS_RECORD_SCAN=Object.freeze({limit:25,maxPages:500});
+const MTS_RECORD_SCAN=Object.freeze({limit:100,maxPages:500,pageBudgetMs:80000});
 function mtsWrPagePath_(from,to,offset){
   return 'records?from='+encodeURIComponent(from+' 00:00:00')+'&to='+encodeURIComponent(to+' 23:59:59')+
     '&offset='+offset+'&limit='+MTS_RECORD_SCAN.limit;
@@ -61,21 +61,39 @@ function mtsWrPage_(sh,s,accounts){
   if(items.length>MTS_RECORD_SCAN.limit)throw Error('API /records превышает limit.');
   const fingerprint=items.map(x=>String(x?.id||'')).join(',');
   if(items.length&&fingerprint===b.previous)throw Error('API /records повторяет страницу.');
-  const idx=mtsWorkloadIndex_(sh),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),append=[],seen=new Set();
+  // One bulk read, one grouped write per contiguous range. Do not lose
+  // the existing cursor when deploying a larger page size mid-import.
+  const started=Date.now(),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=Math.max(0,sh.getLastRow()-first+1);
+  const rows=n?sh.getRange(first,1,n,h.length).getDisplayValues():[],notes=n?sh.getRange(first,at('Источник прогноза')+1,n,1).getNotes():[];
+  const idx=new Map(),append=[],updates=[],seen=new Set();let consumed=0;
+  for(let i=0;i<rows.length;i++){const key=rows[i][at('Ключ реестра')];if(!key)continue;if(idx.has(key))throw Error('Повтор ключа реестра.');idx.set(key,i);}
   for(const item of items){
+    // Offset advances only for consumed results, even on a partial page.
+    if(consumed&&Date.now()-started>=MTS_RECORD_SCAN.pageBudgetMs)break;
+    consumed++;
     const r=mtsWrRecord_(item,s.history);if(!r){b.skipped++;continue;}
     if(seen.has(r.rid))continue;seen.add(r.rid);b.valid++;
-    const dest=idx.byKey.get('record:'+r.rid),old=dest?sh.getRange(dest,1,1,h.length).getDisplayValues()[0]:Array(h.length).fill('');
-    const nc=dest?sh.getRange(dest,at('Источник прогноза')+1):null,note=mtsWorkHistoryNote_(nc?nc.getNote():'',s.generation);
+    const i=idx.get('record:'+r.rid),old=i===undefined?Array(h.length).fill(''):rows[i];
+    const note=mtsWorkHistoryNote_(i===undefined?'':notes[i]?.[0],s.generation);
     const meta=mtsWorkHistoryMeta_(r,old,!MTS_WORKLOAD.sources.includes(old[at('Источник данных')]));b.metadataErrors+=meta.errors;
     const row=mtsWrApply_(old,r,note,meta,accounts,s.generation).map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v),text=MTS_WORK_HISTORY.prefix+JSON.stringify(note);
-    if(dest){sh.getRange(dest,1,1,h.length).setValues([row]);nc.setNote(text);}else append.push({row,text});
+    if(i===undefined)append.push({row,text});else updates.push({dest:first+i,row,text});
+  }
+  updates.sort((a,b)=>a.dest-b.dest);
+  for(let i=0;i<updates.length;){
+    let j=i+1;while(j<updates.length&&updates[j].dest===updates[j-1].dest+1)j++;
+    const part=updates.slice(i,j),dest=part[0].dest;
+    sh.getRange(dest,1,part.length,h.length).setValues(part.map(x=>x.row));
+    sh.getRange(dest,at('Источник прогноза')+1,part.length,1).setNotes(part.map(x=>[x.text]));
+    i=j;
   }
   if(append.length){
-    const first=Math.max(sh.getLastRow()+1,MTS_WORKLOAD.headerRow+1),end=first+append.length-1;
+    const dest=Math.max(sh.getLastRow()+1,first),end=dest+append.length-1;
     if(end>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),end-sh.getMaxRows());
-    const range=sh.getRange(first,1,append.length,h.length);range.setNumberFormat('@');range.setValues(append.map(x=>x.row));
-    sh.getRange(first,at('Источник прогноза')+1,append.length,1).setNotes(append.map(x=>[x.text]));
+    const range=sh.getRange(dest,1,append.length,h.length);range.setNumberFormat('@');range.setValues(append.map(x=>x.row));
+    sh.getRange(dest,at('Источник прогноза')+1,append.length,1).setNotes(append.map(x=>[x.text]));
   }
-  SpreadsheetApp.flush();b.seen+=items.length;b.previous=fingerprint;b.offset+=items.length;b.done=items.length<MTS_RECORD_SCAN.limit;return b;
+  SpreadsheetApp.flush();b.seen+=consumed;b.previous=consumed===items.length?fingerprint:'';b.offset+=consumed;
+  // A short response is not proof of exhaustion (server may cap limit).
+  b.done=items.length===0;return b;
 }
