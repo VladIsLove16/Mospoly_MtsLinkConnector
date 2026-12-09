@@ -5,11 +5,28 @@
 const MTS_WD=Object.freeze({sheet:'МТС Нагрузка',marker:'МТС — Нагрузка и календарный прогноз',first:41,days:180,
   categories:['Партнёрские занятия','Проектная деятельность РТК ИТ','Архив ДПО 2025','Комиссионные записи'],
   labels:['Партнёрские занятия','Проектная деятельность','Архив ДПО 2025','Комиссии']});
+// Request-to-MP4 latency includes queue time. Never use as pure service rate.
+function mtsWdLatency_(rows,notes,generation){
+  const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),ids=new Set(),ratios=[],times=[];let video=0,elapsed=0;
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i],sec=mtsWorkloadSeconds_(r[at('Длительность записи, с')],r[at('Длительность записи')]);
+    if(!(sec>0))continue;
+    const n=mtsWorkHistoryNote_(notes[i]?.[0],generation);
+    for(const [id,j] of Object.entries(n.jobs)){
+      if(ids.has(id)||j.state!=='completed'||!j.end)continue;
+      const t=(Date.parse(j.end)-Date.parse(j.started))/1000;if(!(t>0))continue;
+      ids.add(id);video+=sec;elapsed+=t;ratios.push(t/sec);times.push(t/3600);
+    }
+  }
+  ratios.sort((a,b)=>a-b);times.sort((a,b)=>a-b);
+  const q=(a,p)=>a.length?a[Math.floor((a.length-1)*p)]:'';
+  return {n:ids.size,video:video/3600,elapsed:elapsed/3600,median:q(ratios,.5),p25:q(ratios,.25),p75:q(ratios,.75),p90:q(ratios,.9),medianHours:q(times,.5),weighted:video>0?elapsed/video:''};
+}
 function mtsWdSerial_(day){return (Date.parse(day+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;}
 function mtsWdCollect_(rows,notes,s,today){
   const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),next=mtsWfAddDay_(today,1);
   const groups=MTS_WD.labels.map(label=>[label,0,0,0,0,0,0,0,0,0]),dated=new Map(),
-    outside=['Вне реестров: история',0,0,'','','','','','',0],
+    outside=['Вне реестров: история',0,0,0,0,'','','',0,0],
     history=[0,0,0,0],partnerCounts=[{completed:0,incomplete:0,unknown:0},{completed:0,incomplete:0,unknown:0}],ownRecords=new Set();
   const from=mtsWfAddDay_(today,-14),middle=mtsWfAddDay_(today,-7);
   const add=(day,col,hours)=>{if(!dated.has(day))dated.set(day,[mtsWdSerial_(day),0,0,0]);dated.get(day)[col]+=hours;};
@@ -37,7 +54,7 @@ function mtsWdCollect_(rows,notes,s,today){
         else g[8]++;
       }
     }
-    if(src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own&&status==='completed'){outside[1]++;outside[2]+=actual/3600;}
+    if(src===MTS_WORK_HISTORY.source&&mark===s.generation&&!own){if(status==='completed'){outside[1]++;outside[2]+=actual/3600;}else if(actual>0){outside[3]++;outside[4]+=actual/3600;}else outside[8]++;}
     // Partner inflow is measured by recording date, regardless of conversion status.
     if(local&&cat==='Партнёрские занятия'&&id){
       const recorded=mtsWfDay_(get('Дата фактической записи'));
@@ -80,8 +97,8 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
   const today=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd'),first=MTS_WORKLOAD.headerRow+1,n=registry.getLastRow()-first+1;
   if(n<=0)throw Error('Пустой реестр; прежний снимок сохранён.');
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h);
-  const data=mtsWdCollect_(registry.getRange(first,1,n,h.length).getDisplayValues(),
-    registry.getRange(first,at('Источник прогноза')+1,n,1).getNotes(),s,today);
+  const rows=registry.getRange(first,1,n,h.length).getDisplayValues(),notes=registry.getRange(first,at('Источник прогноза')+1,n,1).getNotes();
+  const data=mtsWdCollect_(rows,notes,s,today),latency=mtsWdLatency_(rows,notes,s.generation);
   if(data.dated.length>MTS_WD.days)throw Error('Слишком много дат: увеличьте календарный горизонт.');
   const queue=mtsWdQueue_(book,data.ownRecords);
   // Never silently substitute missing queue/history measurements with zero.
@@ -101,6 +118,12 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
     ]]));
   }else sh.getRange(2,1).setNote('Период истории не покрывает последние 14 полных дней; прошлые недельные значения сохранены.');
   sh.getRange(37,1).setValue('180 дней. Все имеющиеся видео и доля старого плана условно доступны с начала; поиск/проверка/загрузка не моделируются. Партнёры: '+data.partnerCounts.map(x=>(x.completed+x.incomplete)+' записей ('+x.incomplete+' не завершено, '+x.unknown+' без длительности)').join(' / ')+'.');
-  sh.getRange(2,1).setValue(status);
+  if(sh.getRange(24,11).getDisplayValue()==='Производительность: запрос → готовый MP4'){
+    const a=latency;
+    sh.getRange(25,11,8,2).setValues([['Завершённых заданий',a.n],['Часов видео',a.video],
+      ['Часов от запроса до MP4 (сумма)',a.elapsed],['Медиана, ч/ч видео',a.median],
+      ['25-й процентиль, ч/ч',a.p25],['75-й процентиль, ч/ч',a.p75],['90-й процентиль, ч/ч',a.p90],['Медиана времени задания, ч',a.medianHours]]);
+  }
+  sh.getRange(2,1).setValue(status+' Онлайн-записи: '+(s.recordScan?.done?s.recordScan.valid+' ответов с ID и датой; полнота не доказана.':'выборка не завершена.'));
   SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
 }
