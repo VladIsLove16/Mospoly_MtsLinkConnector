@@ -64,3 +64,51 @@ test('seconds preserve long durations and missing data; dangerous formula text i
   assert.equal(ctx.mtsWorkloadSeconds_('5400','00:01:00'),5400);
   assert.equal(ctx.mtsWorkloadText_('=IMPORTXML("x")'),"'=IMPORTXML(\"x\")");
 });
+
+test('interrupted sheet creation is recoverable without deleting or replacing the tab',()=>{
+  let width=26,last=0,data=[],writes=0,inserted=0;
+  const sh={getMaxColumns:()=>width,getLastRow:()=>last,getLastColumn:()=>width,
+    insertColumnsAfter:(w,n)=>{assert.equal(w,width);width+=n;inserted++;},
+    getRange:(r,c,n,m)=>({setValues:v=>{data=v;last=v.length;writes++;},
+      getDisplayValue:()=>data[r-1]?.[c-1]||'',
+      getDisplayValues:()=>[data[r-1].slice(c-1,c-1+m)]})};
+  ctx.SpreadsheetApp={flush:()=>{}};
+  const book={getSheetByName:()=>sh,insertSheet:()=>{throw Error('must reuse existing tab');}};
+  assert.equal(ctx.mtsWorkloadSheet_(book,true),sh);
+  assert.equal(width,39);assert.equal(last,9);
+  assert.equal(data[8][38],'Инициатор поручения');
+  assert.equal(ctx.mtsWorkloadSheet_(book,true),sh);
+  assert.equal(writes,1);assert.equal(inserted,1);
+});
+test('unrelated content is never overwritten by recovery',()=>{
+  const sh={getMaxColumns:()=>26,getLastRow:()=>1,
+    getRange:()=>({getValues:()=>[['ручные данные']],getFormulas:()=>[['']]})};
+  assert.throws(()=>ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},true),/другую структуру/);
+});
+test('spreadsheet timeout uses durable retry checkpoint before any spreadsheet access',()=>{
+  const state={bookId:'book',sheetId:'',source:0,next:2,generation:'g',phase:'running',retries:0};
+  let saved=JSON.stringify(state),scheduled=[],held=false;
+  const c=vm.createContext({
+    PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
+    mtsBulkAllCheckClearTrigger_:()=>{},mtsBulkAllCheckSchedule_:(_h,d)=>scheduled.push(d),
+    SpreadsheetApp:{openById:()=>{assert.equal(scheduled[0],360000);throw Error('Сервис "Таблицы" слишком долго не может получить доступ к документу.');}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),c);
+  const result=c.mtsWorkloadContinue();
+  assert.equal(result.phase,'running');assert.equal(result.retries,1);
+  assert.equal(JSON.parse(saved).next,2);assert.equal(scheduled.at(-1),60000);assert.equal(held,false);
+});
+test('manual command registers the import before opening or creating any destination sheet',()=>{
+  let saved,scheduled=false,held=false;
+  const c=vm.createContext({
+    PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
+    Utilities:{getUuid:()=>'g'},
+    SpreadsheetApp:{getActiveSpreadsheet:()=>({getId:()=>'book'})},
+    mtsBulkAllCheckSchedule_:()=>{assert.equal(JSON.parse(saved).phase,'running');scheduled=true;}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),c);
+  c.mtsWorkloadContinue=()=>{assert.equal(scheduled,true);assert.equal(held,false);return JSON.parse(saved);};
+  assert.equal(c.mtsWorkloadFromMenu().sheetId,'');
+});
