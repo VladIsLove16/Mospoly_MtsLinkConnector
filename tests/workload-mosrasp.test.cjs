@@ -33,3 +33,25 @@ test('forecast row has no synthetic record ID and external scope is read-only',(
  assert.equal(get('Требуется наша конвертация'),'Нет');assert.equal(get('ID записи'),'');
  assert.equal(get('Инициатор поручения'),'');assert.equal(get('Состояние записи'),'Прогнозируется');
 });
+
+test('weekly PD scenario formulas respect locale and do not substitute missing inputs with zero',()=>{
+ const a=ctx.mtsWfPdAverageFormulas_(';');
+ assert.match(a[0],/ISNUMBER\(M1\);ISNUMBER\(P1\)/);
+ assert.match(a[0],/M1\/P1;""/);
+ assert.match(a[1],/ISNUMBER\(L8\);ISNUMBER\(R1\)/);
+ assert.match(a[1],/L8\+R1;""/);
+});
+test('weekly PD summary preserves an edited plan horizon and leaves unknown plan blank',()=>{
+ const data={1:['ПД: период плана, недель',5,'ПД: средние ч/нед',116.4],8:['','']};
+ const sh={getRange:(r,c)=>({getValues:()=>[data[r].slice()],setValues:v=>{data[r]=v[0];},
+  setNotes:()=>{},setWrap:()=>{},setBackground:()=>{},setNumberFormat:()=>{}})};
+ const book={getSpreadsheetLocale:()=>'ru_RU'};
+ ctx.mtsWfPdWeeklySummary_(book,sh,{unknown:0});
+ assert.equal(data[1][1],5);
+ assert.match(data[1][3],/M1\/P1/);
+ ctx.mtsWfPdWeeklySummary_(book,sh,{unknown:1});
+ assert.equal(data[1][3],'');
+ data[1]=['Не трогать',7,'',''];
+ assert.equal(ctx.mtsWfPdWeeklySummary_(book,sh,{unknown:0}).skipped,'Заняты ячейки O1:R1');
+ assert.equal(data[1][0],'Не трогать');
+});
