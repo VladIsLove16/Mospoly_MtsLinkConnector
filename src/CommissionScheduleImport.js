@@ -52,9 +52,7 @@ function mtsComScheduleDay_(v){
   return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===day?day:'';
 }
 function mtsComScheduleSlot_(label){
-  const m=/^\s*Ссылка\s+на\s+итоговую\s+аттестацию\b[\s\S]*?(\d{1,2})[:.](\d{2})\s*(?:до|[-–—])\s*(\d{1,2})[:.](\d{2})/i.exec(String(label||''));
-  // JS word boundary is ASCII; the Russian final letter must not rely on \b.
-  const n=m||/^\s*Ссылка\s+на\s+итоговую\s+аттестацию[\s\S]*?(\d{1,2})[:.](\d{2})\s*(?:до|[-–—])\s*(\d{1,2})[:.](\d{2})/i.exec(String(label||''));
+  const n=/^\s*Ссылка\s+на\s+итоговую\s+аттестацию[\s\S]*?(\d{1,2})[:.](\d{2})\s*(?:до|[-–—])\s*(\d{1,2})[:.](\d{2})/i.exec(String(label||''));
   if(!n)return null;
   const [a,b,c,d]=n.slice(1).map(Number),start=a*60+b,end=c*60+d;
   if(a>23||c>23||b>59||d>59||end<=start)return null;
@@ -205,12 +203,22 @@ function mtsCommissionScheduleFromMenu(){
   book.setActiveSheet(target);
   return mtsCommissionScheduleContinue();
 }
+function mtsComScheduleEndMs_(get){
+  const date=get('Комиссия: плановая дата'),end=get('Комиссия: окончание');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(end))return NaN;
+  return Date.parse(date+'T'+end+':00+03:00')+30*60000;
+}
+function mtsComSchedulePeriod_(c){
+  const day=mtsRecRetryOptional_(c,'Комиссия: плановая дата');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
+  const ms=Date.parse(day+'T00:00:00Z');
+  if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,10)!==day)return null;
+  return {from:new Date(ms-86400000).toISOString().slice(0,10),to:new Date(ms+86400000).toISOString().slice(0,10)};
+}
 function mtsComScheduleDue_(get,now){
   const link=get('МТС: исходная ссылка'),approved=get('Комиссия: запрос обработки');
   if(!approved||approved!==link||!mtsComScheduleMeeting_(link))return false;
-  const date=get('Комиссия: плановая дата'),end=get('Комиссия: окончание');
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(end))return false;
-  const due=Date.parse(date+'T'+end+':00+03:00')+30*60000;
+  const due=mtsComScheduleEndMs_(get);
   if(!Number.isFinite(due)||now<due)return false;
   const state=get('Статус конвертации').toLowerCase(),id=get('ID конвертации');
   if(mtsCommissionTerminal_(state)||/^ошибка запуска|^запрос отправлен/i.test(state)&&!id)return false;
@@ -220,15 +228,16 @@ function mtsComScheduleDue_(get,now){
 }
 function mtsComSchedulePendingRows_(book){
   if(PropertiesService.getScriptProperties().getProperty(MTS_COM_SCHEDULE.paused)==='true')return [];
+  const job=mtsComScheduleState_();if(job&&job.phase!=='done')return [];
   const sh=book.getSheetByName(MTS_COM_SCHEDULE.target);if(!sh||sh.getLastRow()<2)return [];
   const cols=mtsRecColumns_(sh),at=name=>(cols[mtsRoomsNormalize_(name)]||0)-1;
   if(at('Комиссия: запрос обработки')<0)return [];
   const data=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getDisplayValues(),now=Date.now(),rows=[];
   for(let i=0;i<data.length;i++){
     const get=name=>String(data[i][at(name)]||'').trim();
-    if(mtsComScheduleDue_(get,now))rows.push({row:i+2,link:get('МТС: исходная ссылка'),active:!!get('ID конвертации'),found:!!get('ID записи')});
+    if(mtsComScheduleDue_(get,now))rows.push({row:i+2,link:get('МТС: исходная ссылка'),active:!!get('ID конвертации'),found:!!get('ID записи'),next:Date.parse(get('Комиссия: следующая проверка UTC'))||0});
   }
-  return rows.sort((a,b)=>Number(b.active)-Number(a.active)||Number(b.found)-Number(a.found)||a.row-b.row);
+  return rows.sort((a,b)=>a.next-b.next||Number(b.active)-Number(a.active)||Number(b.found)-Number(a.found)||a.row-b.row);
 }
 function mtsComSchedulePoll_(book,deadline){
   if(typeof mtsPriorityActive_==='function'&&mtsPriorityActive_())return {skipped:true};
