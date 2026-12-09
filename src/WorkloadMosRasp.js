@@ -11,7 +11,7 @@ function mtsWfSameName_(a,b){
   return a.slice(1).every((x,i)=>x===b[i+1]||Math.min(x.length,b[i+1].length)===1&&x[0]===b[i+1][0]);
 }
 function mtsWfDay_(v){
-  const s=String(v||'').trim(),m=/^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s);
+  const s=String(v||'').trim(),m=/^(\d{2})\.(\d{2})\.(\d{4})(?:\s|$)/.exec(s);
   const d=m?m[3]+'-'+m[2]+'-'+m[1]:s.slice(0,10);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return '';
   const n=Date.parse(d+'T00:00:00Z');
@@ -162,6 +162,7 @@ function mtsWfRun_(sh,s){
   // Retain expired forecasts. Reconcile only a unique same-day, subject,
   // full name and scope match; no guesses if there are several recordings.
   for(const [k,ii] of oldPlans){
+    if(ii.some(i=>mtsWfDay_(rows[i][at('Плановая дата занятия')])>=bounds.today))continue;
     const aa=actual.get(k)||[];
     if(ii.length!==1||aa.length!==1)continue;
     const p=rows[ii[0]],a=rows[aa[0]];
@@ -180,7 +181,8 @@ function mtsWfRun_(sh,s){
         const r=(updates.get(aa[0]+first)||rows[aa[0]]).slice();
         for(const [name,v] of [['Плановая дата занятия',x.day],['Плановое время начала',x.start],['Плановая длительность',mtsRecDurationText_(x.seconds)],['Источник прогноза','MosRasp; совпадение ФИО, дисциплины и даты']])if(!r[at(name)])r[at(name)]=v;
         updates.set(aa[0]+first,r);
-      }else ambiguous++;
+        if(dest){const retired=(updates.get(dest)||rows[dest-first]).slice();retired[at('Состояние записи')]='Сопоставлена с фактической записью';retired[at('Сверка источника')]='Факт ID '+r[at('ID записи')]+'. Не учитывается повторно.';updates.set(dest,retired);}
+      }else {ambiguous++;if(dest){const unresolved=rows[dest-first].slice();unresolved[at('Состояние записи')]='Требует сверки с фактом';updates.set(dest,unresolved);}}
       continue; // don't count a known actual day twice
     }
     const r=mtsWfRow_(dest?rows[dest-first]:null,x,s,key);
@@ -206,7 +208,7 @@ function mtsWfRun_(sh,s){
     for(let i=0;i<append.length;i+=100){const part=append.slice(i,i+100),range=sh.getRange(start+i,1,part.length,width);range.setNumberFormat('@');range.setValues(part.map(safe));}
   }
   SpreadsheetApp.flush();
-  const diag=expanded.diag,partial=!!(diag.rejected||diag.ambiguous||diag.unmatched||ambiguous);
+  const diag=expanded.diag,partial=!!(diag.rejected||diag.ambiguous||diag.unmatched||ambiguous||s.history?.coverage?.status!=='Сверено с локальными ID');
   // Known matched schedules are lower-coverage scenarios, not a complete
   // organization forecast. Do not silently fill editable weekly totals.
   return {status:partial?'MosRasp: частичный прогноз':'MosRasp: прогноз по наблюдавшимся занятиям',from:bounds.from,to:bounds.to,
