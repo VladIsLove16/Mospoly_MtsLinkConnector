@@ -400,7 +400,7 @@ function mtsWorkloadContinue(){
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
     if(s.forecastPending&&!s.forecast){
       mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий');
-      s.forecast=mtsWfRun_(sh,s);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
+      s.forecast=mtsWfRun_(sh,s,book);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
     }
     if(s.source<MTS_WORKLOAD.sources.length){
       const started=Date.now();
