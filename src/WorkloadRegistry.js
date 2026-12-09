@@ -270,7 +270,9 @@ function mtsWorkloadContinue(){
         mtsWorkloadSave_(s);
         // Keep each API page resumable, and do not hold the lock through a
         // full two-week scan. The next invocation continues automatically.
-        mtsWorkHistoryPage_(sh,s);mtsWorkloadSave_(s);
+        const began=Date.now();
+        do{mtsWorkHistoryPage_(sh,s);mtsWorkloadSave_(s);}
+        while(!h.done&&Date.now()-began<25000);
       }
       if(s.history?.done){mtsWorkHistorySummary_(sh,s);mtsWorkloadFinish_(sh,s);}
     }
