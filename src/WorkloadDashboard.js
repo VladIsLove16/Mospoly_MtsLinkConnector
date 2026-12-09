@@ -38,7 +38,7 @@ function mtsWdCollect_(rows,notes,s,today){
       day=mtsWfDay_(get('Плановая дата занятия')),status=String(get('Статус конвертации')||'').toLowerCase();
     if(!get('Ключ реестра'))continue;
     if(src==='MosRasp'){
-      if(mark===s.generation&&get('Состояние записи')==='Прогнозируется'&&day>=next&&planned>0)
+      if(mark===s.generation&&get('Состояние записи')==='Прогнозируется'&&day>=next&&planned>0&&cat!=='Проектная деятельность РТК ИТ')
         add(day,own?2:3,planned/3600);
       continue;
     }
@@ -123,6 +123,24 @@ function mtsWorkloadDashboardRefresh_(book,registry,s){
     sh.getRange(25,11,8,2).setValues([['Завершённых заданий',a.n],['Часов видео',a.video],
       ['Часов от запроса до MP4 (сумма)',a.elapsed],['Медиана, ч/ч видео',a.median],
       ['25-й процентиль, ч/ч',a.p25],['75-й процентиль, ч/ч',a.p75],['90-й процентиль, ч/ч',a.p90],['Медиана времени задания, ч',a.medianHours]]);
+  }
+  // Separate matched schedule from the historical extrapolation; no
+  // automatic zero or replacement of user assumptions on incomplete coverage.
+  const area=sh.getRange(24,13,11,4),old=area.getDisplayValues(),marker='MosRasp: фактическое расписание (частичное покрытие)';
+  if(old[0][0]===marker||old.every(r=>r.every(v=>!v))){
+    const f=s.forecast||{},d=f.diag||{},o=d.observations||{},months=Object.entries(f.monthly||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+    const lines=[[marker,'','',''],['Месяц','Партнёры, ч','Внешние, ч','ПД, ч']];
+    for(const [month,m] of months.slice(0,3))lines.push([month,m.partner,m.external,m.pd]);
+    while(lines.length<5)lines.push(['','','','']);
+    lines.push(['Записей в выборке',o.observations??'','Пар дисциплина/ФИО',d.candidates??''],
+      ['ФИО из записи',o.identified??'','ФИО предположено',o.inferred??''],
+      ['Без однозначного ФИО',o.unidentified??'','Пар без занятий',d.unmatched??''],
+      ['Статус',f.status||'Не проверено','',''],
+      ['ПД отдельно: не суммировать повторно с полным планом.','','',''],
+      ['Не найдено ≠ нет занятий; историческая оценка отдельно.','','','']);
+    area.setValues(lines).setWrap(true);
+    sh.getRange(24,13,2,4).setFontWeight('bold').setBackground('#e4ebf3');
+    sh.getRange(26,14,3,3).setNumberFormat('0.0');
   }
   sh.getRange(2,1).setValue(status+' Онлайн-записи: '+(s.recordScan?.done?s.recordScan.valid+' ответов с ID и датой; полнота не доказана.':'выборка не завершена.'));
   SpreadsheetApp.flush();return {updated:true,dated:data.dated.length,queue:queue.jobs};
