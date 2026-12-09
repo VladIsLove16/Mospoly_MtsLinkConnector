@@ -219,19 +219,84 @@ function mtsWfSessionProbe_(){
     return {status:'Сессия: JSON получен; проверяются даты и совпадения',payload};
   }catch(_){return {status:'Сессия: источник недоступен или формат не подтверждён',payload:null};}
 }
-function mtsWfRun_(sh,s){
-  const bounds=mtsWfBounds_(Date.now());bounds.from=mtsWfAddDay_(bounds.today,1);
+// Check the complete partner roster, including staff whose first MTS
+// recording has not appeared. Only an explicit PD discipline is sufficient;
+// do not treat all classes taught by the same person or available slots as PD.
+function mtsWfPdRosterName_(v){
+  return String(v||'').replace(/^\s*замена(?:\s+на)?\s*:\s*/i,'').trim();
+}
+function mtsWfPdNameMatch_(roster,teacher){
+  const a=mtsWfName_(roster),b=mtsWfName_(teacher);
+  if(a.length===3)return mtsWfSameName_(roster,teacher);
+  // Two-part names are not expanded from initials.
+  return a.length===2&&b.length>=2&&b.length<=3&&a[0]===b[0]&&a[1].length>1&&a[1]===b[1];
+}
+function mtsWfPdSchedule_(payload,source,bounds){
+  if(!source)return {status:'ПД: план партнёра недоступен',days:[]};
+  const roster=source.names.map((name,i)=>({name:mtsWfPdRosterName_(name),
+    hours:Number(String(source.plans[i]??'').trim().replace(',','.'))*.75,i}))
+    .filter(x=>x.name&&x.hours>0&&Number.isFinite(x.hours));
+  const matched=new Set(),slots=new Map(),conflicts=new Set();let rejected=0,ambiguous=0;
+  // A two-part roster name is usable only if the schedule never associates
+  // it with two distinct patronymics. No inference from account emails.
+  const identities=new Map();
+  for(const entry of Object.values(payload?.contents||{})){
+    for(const periods of Object.values(entry?.grid||{}))for(const events of Object.values(periods||{})){
+      if(!Array.isArray(events))continue;
+      for(const event of events)for(const name of String(event?.teacher||'').split(',')){
+        const n=mtsWfName_(name);if(n.length!==3||n[1].length<2||n[2].length<2)continue;
+        const k=n.slice(0,2).join(' ');if(!identities.has(k))identities.set(k,new Set());identities.get(k).add(n[2]);
+      }
+    }
+  }
+  for(const entry of Object.values(payload?.contents||{})){
+    const g=entry?.group,grid=entry?.grid;if(!g||!grid)continue;
+    const gf=mtsWfDay_(g.dateFrom),gt=mtsWfDay_(g.dateTo);if(!gf||!gt||gf>gt)continue;
+    const lo=gf>bounds.from?gf:bounds.from,hi=gt<bounds.to?gt:bounds.to;if(lo>hi)continue;
+    for(const [weekday,periods] of Object.entries(grid))for(const [pair,events] of Object.entries(periods||{})){
+      if(!Array.isArray(events))continue;
+      for(const event of events){
+        const subject=mtsWfSubject_(event?.sbj||event?.subject);
+        if(!/^проектная деятельность(?:$|[\s.,:;(\-—–])/i.test(subject))continue;
+        const names=String(event.teacher||'').split(',');
+        const people=roster.filter(x=>names.some(n=>mtsWfPdNameMatch_(x.name,n)));
+        if(people.length!==1){if(people.length>1)ambiguous++;continue;}
+        const person=people[0],parts=mtsWfName_(person.name);
+        if(parts.length===2&&(identities.get(parts.join(' '))?.size||0)>1){ambiguous++;continue;}
+        const p=Number(pair);
+        if(!Number.isInteger(p)||p<1||p>7||g.evening&&String(g.evening)!=='0'&&p>=6){rejected++;continue;}
+        let dates;try{dates=mtsWfDates_(event,weekday,lo,hi);}catch(_){rejected++;continue;}
+        for(const day of dates){
+          const key=person.i+'\n'+day+'\n'+p,old=slots.get(key);
+          if(old&&old.subject!==subject){conflicts.add(key);continue;}
+          if(!old)slots.set(key,{person,day,subject});
+        }
+      }
+    }
+  }
+  const byDay=new Map();let total=0;
+  for(const [key,x] of slots){if(conflicts.has(key))continue;matched.add(x.person.i);total+=1.5;byDay.set(x.day,(byDay.get(x.day)||0)+1.5);}
+  const days=[...byDay].sort((a,b)=>a[0].localeCompare(b[0])),unmatchedPlanHours=roster.filter(x=>!matched.has(x.i)).reduce((a,x)=>a+x.hours,0);
+  return {status:days.length?'ПД: совпавшие занятия MosRasp, полнота не подтверждена':'ПД: однозначных совпадений MosRasp нет',
+    from:bounds.from,to:bounds.to,roster:roster.length,matched:matched.size,matchedHours:total,
+    unmatchedPlanHours,rejected,ambiguous:ambiguous+conflicts.size,days};
+}
+function mtsWfRun_(sh,s,book){
+  const bounds=mtsWfBounds_(Date.now());bounds.from=mtsWfAddDay_(bounds.today,1);bounds.weekEnd=mtsWfAddDay_(bounds.today,7);
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,width=h.length;
   // Fetch once, discard semester payload after filtering, write only a bounded set.
   const semester=mtsWfFetch_(),session=mtsWfSessionProbe_(),contents={...semester.contents};
   if(session.payload)for(const [k,v] of Object.entries(session.payload.contents))contents['exam:'+k]=v;
+  let pdSchedule;
+  try{pdSchedule=mtsWfPdSchedule_({contents},book?mtsWfPdRead_(book):null,bounds);}
+  catch(e){pdSchedule={status:'ПД: сверка с MosRasp не завершена',error:String(e.message||e).slice(0,180),days:[]};}
   const resolved=mtsWfCandidates_(sh,s,{contents}),candidates=resolved.candidates;
-  if(!candidates.size)return {status:'Нет однозначно сопоставимых дисциплин и преподавателей. '+session.status,from:bounds.from,to:bounds.to,diag:{observations:resolved.diag,candidates:0},own:null,external:null};
+  if(!candidates.size)return {status:'Нет однозначно сопоставимых дисциплин и преподавателей. '+session.status,from:bounds.from,to:bounds.to,diag:{observations:resolved.diag,candidates:0},own:null,external:null,pdSchedule};
   const expanded=mtsWfExpand_({contents},candidates,bounds);
   Object.assign(expanded.diag,{observations:resolved.diag,candidates:candidates.size});
   const january=expanded.rows.filter(x=>x.day.slice(5,7)==='01').length;
   const sessionStatus=session.status+'; январских совпадений: '+january;
-  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены. '+sessionStatus,from:bounds.from,to:bounds.to,diag:expanded.diag,own:null,external:null};
+  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены. '+sessionStatus,from:bounds.from,to:bounds.to,diag:expanded.diag,own:null,external:null,pdSchedule};
   if(expanded.rows.length>5000)throw Error('MosRasp: более 5000 подходящих блоков; сократите горизонт.');
   const index=mtsWorkloadIndex_(sh),n=sh.getLastRow()-first+1,rows=n>0?sh.getRange(first,1,n,width).getDisplayValues():[];
   const actual=new Map(),oldPlans=new Map(),planned=new Map();
@@ -299,7 +364,7 @@ function mtsWfRun_(sh,s){
   // organization forecast. Do not silently fill editable weekly totals.
   return {status:(partial?'MosRasp: частичный прогноз':'MosRasp: прогноз по наблюдавшимся занятиям')+'. '+sessionStatus,from:bounds.from,to:bounds.to,
     weekEnd:bounds.weekEnd,own:Math.round(own/360)/10,external:Math.round(external/360)/10,blocks:expanded.rows.length,
-    added:append.length,matched,ambiguous,diag,monthly};
+    added:append.length,matched,ambiguous,diag,monthly,pdSchedule};
 }
 
 function mtsWfSummary_(sh,f){
@@ -316,7 +381,7 @@ function mtsWfSummary_(sh,f){
     'Число блоков за полный горизонт до '+(f.to||'—')+'. Диагностика: '+JSON.stringify(f.diag||{})
   ]]);
 }
-function mtsWfPdPlan_(book){
+function mtsWfPdRead_(book){
   const registry=book.getSheetByName('МТС Партнёры');if(!registry||registry.getLastRow()<2)return null;
   const data=registry.getRange(1,1,registry.getLastRow(),registry.getLastColumn()).getDisplayValues(),h=data[0].map(mtsWorkloadNorm_);
   const at=k=>h.indexOf(k),p=data.slice(1).filter(r=>mtsWorkloadNorm_(r[at('партнер')])==='ртк ит пд');
@@ -330,7 +395,11 @@ function mtsWfPdPlan_(book){
   if(teacher<0||plan<0||mon<0||wed<0)return null;
   const n=src.getLastRow()-1,read=i=>src.getRange(2,i+1,n,1).getDisplayValues().map(x=>x[0]);
   const names=read(teacher),plans=read(plan),monday=read(mon),wednesday=read(wed);
-  return mtsWfPdTotals_(names,plans,monday,wednesday,header[plan]);
+  return {names,plans,monday,wednesday,label:header[plan]};
+}
+function mtsWfPdPlan_(book){
+  const p=mtsWfPdRead_(book);
+  return p?mtsWfPdTotals_(p.names,p.plans,p.monday,p.wednesday,p.label):null;
 }
 function mtsWfPdTotals_(names,plans,monday,wednesday,label){
   let hours=0,unknown=0,people=0,slotSeconds=0,invalid=0;
