@@ -6,20 +6,31 @@
 const MTS_WORK_HISTORY=Object.freeze({source:'История конвертаций МТС',pageSize:25,prefix:'MTS_HISTORY_V1:',days:14,version:2});
 const MTS_HISTORY_ACCOUNT=Object.freeze({
   own:'В списке МТС Аккаунты',external:'Вне списка МТС Аккаунты',
-  unknown:'Не подтверждён',conflict:'Конфликт аккаунтов'
+  related:'Аккаунт встречается в наших исходных реестрах',unknown:'Не подтверждён',conflict:'Конфликт аккаунтов'
 });
-function mtsWorkHistoryAccounts_(book){
-  const ids=new Map(),emails=new Map(),sh=book.getSheetByName('МТС Аккаунты');
-  if(!sh||sh.getLastRow()<2)return {ids,emails,valid:false};
+function mtsWorkHistoryAccounts_(book,registry){
+  const ids=new Map(),emails=new Map(),localIds=new Set(),localEmails=new Set(),sh=book.getSheetByName('МТС Аккаунты');
+  if(!sh||sh.getLastRow()<2)return {ids,emails,localIds,localEmails,valid:false};
   const v=sh.getRange(1,1,sh.getLastRow(),sh.getLastColumn()).getDisplayValues(),h=v[0];
   const i=h.indexOf('ID аккаунта'),e=h.indexOf('Email');
-  if(i<0||e<0)return {ids,emails,valid:false};
+  if(i<0||e<0)return {ids,emails,localIds,localEmails,valid:false};
   for(const row of v.slice(1)){
     const id=mtsWorkloadId_(row[i]),email=String(row[e]||'').trim().toLowerCase();
     if(id)ids.set(id,email);
     if(email){if(emails.has(email)&&emails.get(email)!==id)emails.set(email,null);else emails.set(email,id);}
   }
-  return {ids,emails,valid:ids.size>0};
+  // A local archive/commission account may not be configured for permanent
+  // meetings. Treat it as related, not as a verified external account.
+  const first=MTS_WORKLOAD.headerRow+1,n=registry?registry.getLastRow()-first+1:0;
+  if(n>0){
+    const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),read=k=>registry.getRange(first,at(k)+1,n,1).getDisplayValues().map(r=>r[0]);
+    const src=read('Источник данных'),owner=read('Аккаунт'),ownerId=read('ID аккаунта');
+    for(let i=0;i<n;i++)if(MTS_WORKLOAD.sources.includes(src[i])){
+      const id=mtsWorkloadId_(ownerId[i]),email=String(owner[i]||'').trim().toLowerCase();
+      if(id)localIds.add(id);if(email.includes('@'))localEmails.add(email);
+    }
+  }
+  return {ids,emails,localIds,localEmails,valid:ids.size>0};
 }
 function mtsWorkHistoryUser_(user){
   const id=mtsWorkloadId_(user?.id),email=String(user?.email||'').trim();
@@ -33,12 +44,14 @@ function mtsWorkHistoryAccountScope_(user,accounts){
     return MTS_HISTORY_ACCOUNT.own;
   }
   if(email&&accounts.emails.has(email))return MTS_HISTORY_ACCOUNT.conflict;
+  if(accounts.localIds?.has(user.id)||email&&accounts.localEmails?.has(email))return MTS_HISTORY_ACCOUNT.related;
   return MTS_HISTORY_ACCOUNT.external;
 }
 function mtsWorkHistoryAccountCategory_(jobs){
   const scopes=new Set(Object.values(jobs).map(j=>j.accountScope||MTS_HISTORY_ACCOUNT.unknown));
   if(scopes.size===1&&scopes.has(MTS_HISTORY_ACCOUNT.external))return 'Сторонние аккаунты';
   if(scopes.size===1&&scopes.has(MTS_HISTORY_ACCOUNT.own))return 'Наш аккаунт вне реестров';
+  if(scopes.size===1&&scopes.has(MTS_HISTORY_ACCOUNT.related))return 'Связанный аккаунт вне реестров';
   return 'Вне реестров — аккаунт не подтверждён';
 }
 function mtsWorkHistoryDay_(value){
@@ -149,7 +162,7 @@ function mtsWorkHistoryApply_(old,job,note,meta,generation){
   set('Длительность записи',meta.seconds?mtsRecDurationText_(meta.seconds):'');set('Размер исходной записи, МБ',meta.size);
   set('Источник прогноза','История МТС; запись отсутствует в трёх исходных реестрах');
   set('Отметка импорта',generation);
-  set('Сверка источника',meta.errors?'История МТС: метаданные получены частично.':'История МТС; преподаватель — описание встречи, если доступно.');
+  set('Сверка источника',meta.errors?'История МТС: метаданные получены частично.':'История МТС; аккаунт конвертации из API, преподаватель — описание встречи, если доступно.');
   if(latest[0]===job.id){
     setAccount(account);
     set('ID конвертации',job.id);set('Статус конвертации',job.state);
@@ -198,14 +211,15 @@ function mtsWorkHistoryCoverage_(expected,ids,b){
   return {expected:expected.size,matched:expected.size-missing,missing,
     status:!b.valid?'Нет подтверждённых данных':missing?'Неполная история':expected.size?'Сверено с локальными ID':'Полнота не проверена'};
 }
-function mtsWorkHistoryPage_(sh,s,book){
+function mtsWorkHistoryPage_(sh,s,book,accounts){
   const b=mtsWorkHistoryInit_(s),h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),width=h.length;
   if(b.page>500)throw Error('История МТС: превышена граница 500 страниц; полнота не подтверждена.');
   const list=mtsRoomsItems_(mtsRoomsApi_('get',mtsWorkHistoryPath_(b),undefined,{retry429:false}));
   if(list.length>MTS_WORK_HISTORY.pageSize)throw Error('МТС вернул превышение размера страницы.');
   const fingerprint=list.map(x=>String(x?.id||'')).join(',');
   if(list.length&&fingerprint===b.previous)throw Error('МТС повторяет страницу истории; импорт остановлен.');
-  const idx=mtsWorkloadIndex_(sh),groups=new Map(),accounts=mtsWorkHistoryAccounts_(book);
+  const idx=mtsWorkloadIndex_(sh),groups=new Map();
+  accounts=accounts||mtsWorkHistoryAccounts_(book,sh);
   for(const item of list){
     const job=mtsWorkHistoryJob_(item,b,accounts);
     mtsWorkHistoryObserve_(b,item,job);
