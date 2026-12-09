@@ -141,13 +141,29 @@ function mtsWfFetch_(){
   if(code!==200){const e=Error('MosRasp HTTP '+code);e.httpCode=code;throw e;}
   return JSON.parse(response.getContentText().replace(/^\uFEFF/,''));
 }
+// The exam source is independent of the semester endpoint. A failed
+// probe is explicit uncertainty, never interpreted as an empty January.
+function mtsWfSessionProbe_(){
+  try{
+    const response=UrlFetchApp.fetch('https://rasp.dmami.ru/session.json',{muteHttpExceptions:true,headers:{Accept:'application/json',Referer:'https://rasp.dmami.ru/session'}});
+    if(response.getResponseCode()!==200)return {status:'Сессия: HTTP '+response.getResponseCode(),payload:null};
+    const payload=JSON.parse(response.getContentText().replace(/^\uFEFF/,''));
+    if(!payload?.contents||typeof payload.contents!=='object'||!Object.keys(payload.contents).length)
+      return {status:'Сессия: нет подтверждённых данных',payload:null};
+    return {status:'Сессия: JSON получен; проверяются даты и совпадения',payload};
+  }catch(_){return {status:'Сессия: источник недоступен или формат не подтверждён',payload:null};}
+}
 function mtsWfRun_(sh,s){
   const bounds=mtsWfBounds_(Date.now()),candidates=mtsWfCandidates_(sh,s);
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,width=h.length;
   if(!candidates.size)return {status:'Нет подтверждённых совпадений для прогноза',own:null,external:null};
   // Fetch once, discard semester payload after filtering, write only a bounded set.
-  const expanded=mtsWfExpand_(mtsWfFetch_(),candidates,bounds);
-  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены',diag:expanded.diag,own:null,external:null};
+  const semester=mtsWfFetch_(),session=mtsWfSessionProbe_(),contents={...semester.contents};
+  if(session.payload)for(const [k,v] of Object.entries(session.payload.contents))contents['exam:'+k]=v;
+  const expanded=mtsWfExpand_({contents},candidates,bounds);
+  const january=expanded.rows.filter(x=>x.day.slice(5,7)==='01').length;
+  const sessionStatus=session.status+'; январских совпадений: '+january;
+  if(!expanded.rows.length)return {status:'MosRasp: совпадения не найдены. '+sessionStatus,diag:expanded.diag,own:null,external:null};
   if(expanded.rows.length>5000)throw Error('MosRasp: более 5000 подходящих блоков; сократите горизонт.');
   const index=mtsWorkloadIndex_(sh),n=sh.getLastRow()-first+1,rows=n>0?sh.getRange(first,1,n,width).getDisplayValues():[];
   const actual=new Map(),oldPlans=new Map(),planned=new Map();
@@ -211,7 +227,7 @@ function mtsWfRun_(sh,s){
   const diag=expanded.diag,partial=!!(diag.rejected||diag.ambiguous||diag.unmatched||ambiguous||s.history?.coverage?.status!=='Сверено с локальными ID');
   // Known matched schedules are lower-coverage scenarios, not a complete
   // organization forecast. Do not silently fill editable weekly totals.
-  return {status:partial?'MosRasp: частичный прогноз':'MosRasp: прогноз по наблюдавшимся занятиям',from:bounds.from,to:bounds.to,
+  return {status:(partial?'MosRasp: частичный прогноз':'MosRasp: прогноз по наблюдавшимся занятиям')+'. '+sessionStatus,from:bounds.from,to:bounds.to,
     weekEnd:bounds.weekEnd,own:Math.round(own/360)/10,external:Math.round(external/360)/10,blocks:expanded.rows.length,
     added:append.length,matched,ambiguous,diag};
 }
