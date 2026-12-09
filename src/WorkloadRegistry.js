@@ -28,8 +28,11 @@ function mtsWorkloadAccountIdFromLink_(link,rid,sid){
   return m&&m[3]===rid&&(!sid||m[2]===sid)?mtsWorkloadId_(m[1]):'';
 }
 function mtsWorkloadAt_(h){return name=>h.indexOf(name);}
+function mtsWorkloadSingleLine_(v){
+  return String(v??'').replace(/[\r\n\u2028\u2029]+/g,' ').replace(/[ \t]+/g,' ').trim();
+}
 function mtsWorkloadText_(v){
-  const s=String(v??'').trim();
+  const s=mtsWorkloadSingleLine_(v);
   return /^[=+@\-\t\r]/.test(s)?"'"+s:s;
 }
 function mtsWorkloadNorm_(v){return String(v??'').replace(/ё/gi,'е').replace(/\s+/g,' ').trim().toLowerCase();}
@@ -128,6 +131,8 @@ function mtsWorkloadSheet_(book,create){
   const width=sh.getMaxColumns(),last=sh.getLastRow();
   if(width>=MTS_WORKLOAD_LEGACY_HEADERS.length&&last>=hr&&sh.getRange(1,1).getDisplayValue()===MTS_WORKLOAD.marker){
     let actual=sh.getRange(hr,1,1,Math.min(width,n)).getDisplayValues()[0];
+    const aliases={'Дисциплина / название':'Дисциплина','Преподаватель / заметка':'Преподаватель'};
+    actual=actual.map(x=>aliases[x]||x);
     // Recover the existing v1 schema by adding columns at its right edge;
     // never move the user's reordered columns or overwrite existing data.
     const oldN=MTS_WORKLOAD_LEGACY_HEADERS.length,legacy=actual.slice(0,oldN);
@@ -153,7 +158,14 @@ function mtsWorkloadSheet_(book,create){
       }
     }
     if(new Set(actual).size===n&&MTS_WORKLOAD_CANONICAL.every(k=>actual.includes(k))){
-      h.splice(0,n,...actual);return sh;
+      h.splice(0,n,...actual);
+      // Display labels are compatible aliases; internal schema remains stable.
+      const display={'Дисциплина':'Дисциплина / название','Преподаватель':'Преподаватель / заметка'};
+      for(const [key,label] of Object.entries(display)){
+        const cell=sh.getRange(hr,h.indexOf(key)+1);
+        if(cell.getDisplayValue()!==label)cell.setValue(label);
+      }
+      return sh;
     }
   }
   // A timed-out insertSheet may have committed the empty tab. Only recover
@@ -178,6 +190,12 @@ function mtsWorkloadSheet_(book,create){
   SpreadsheetApp.flush();
   return sh;
 }
+function mtsWorkloadCompactRows_(sh,first,count){
+  if(count<=0)return;
+  sh.getRange(first,1,count,MTS_WORKLOAD.headers.length)
+    .setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP).setVerticalAlignment('middle');
+  sh.setRowHeightsForced(first,count,24);
+}
 function mtsWorkloadFormat_(sh){
   const n=MTS_WORKLOAD.headers.length,hr=MTS_WORKLOAD.headerRow;
   sh.getRange(1,1).setFontWeight('bold');
@@ -192,6 +210,7 @@ function mtsWorkloadFormat_(sh){
   sh.getRange(3,8).setNote('10% — начальное условное значение; замените фактической оценкой.');
   for(const r of ['B3','D3','F3','H3','B4','D4','B6:B7'])sh.getRange(r).setBackground('#fff2cc');
   for(const name of ['Длительность записи, с','Ключ реестра','Отметка импорта'])sh.hideColumns(MTS_WORKLOAD.headers.indexOf(name)+1);
+  mtsWorkloadCompactRows_(sh,hr+1,Math.max(0,sh.getLastRow()-hr));
   SpreadsheetApp.flush();
 }
 function mtsWorkloadTransient_(e){
@@ -425,6 +444,7 @@ function mtsWorkloadContinue(){
           catch(e){s.dashboard={error:String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200)};
             try{const dash=book.getSheetByName('МТС Нагрузка');if(dash&&dash.getRange(1,1).getDisplayValue()===MTS_WD.marker)
               dash.getRange(2,1).setValue('Не удалось обновить снимок; проверьте прежние данные: '+s.dashboard.error);}catch(_){}}
+          mtsWorkloadCompactRows_(sh,MTS_WORKLOAD.headerRow+1,Math.max(0,sh.getLastRow()-MTS_WORKLOAD.headerRow));
           mtsWorkloadFinish_(sh,s);
         }
       }
