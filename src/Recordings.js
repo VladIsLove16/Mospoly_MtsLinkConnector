@@ -470,7 +470,7 @@ function mtsRecSheet_() {
       : [];
     for (const heading of MTS_REC.headers) {
       if (!existing.some(h => mtsRoomsNormalize_(h) === mtsRoomsNormalize_(heading)||
-        heading==='Конвертация: начало МСК'&&h==='Время запроса, МСК')) {
+        heading==='Конвертация: начало МСК'&&['Время запроса, МСК','Дата и время запроса, МСК'].includes(h)||heading==='Время конвертации'&&h==='От запроса до MP4 (включая ожидание)')) {
         const pos = Math.max(1, sh.getLastColumn() + 1);
         if (pos > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
         sh.getRange(1, pos).setValue(heading);
@@ -532,6 +532,9 @@ function mtsRecColumns_(sh) {
   const map = {};
   headings.forEach((t, i) => {map[mtsRoomsNormalize_(t)] = i + 1;});
   const old=mtsRoomsNormalize_('Конвертация: начало МСК'),current=mtsRoomsNormalize_('Время запроса, МСК');
+  const full=mtsRoomsNormalize_('Дата и время запроса, МСК'),legacy=mtsRoomsNormalize_('От запроса до MP4 (включая ожидание)'),elapsed=mtsRoomsNormalize_('Время конвертации');
+  if(map[full]){map[old]=map[full];map[current]=map[full];}
+  if(map[legacy])map[elapsed]=map[legacy];
   if(map[current]&&!map[old])map[old]=map[current];
   if(map[old]&&!map[current])map[current]=map[old];
   return map;
