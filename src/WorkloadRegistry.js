@@ -89,8 +89,8 @@ function mtsWorkloadSourceRow_(name,h,row,number,master){
       'Дата фактической записи':get('Дата записи'),'Состояние записи':rid?'Запись найдена':planDate&&Date.parse(planDate+'T'+(get('Комиссия: окончание')||'23:59')+':00+03:00')>Date.now()?'Прогнозируется':get('Статус поиска записи')||'Ожидается поиск записи',
       'МТС: просмотр записи':link||original,'Длительность записи':get('Длительность записи'),
       'Статус конвертации':get('Статус конвертации'),'Прогресс конвертации, %':get('Прогресс конвертации, %'),
-      'Время запроса, МСК':get('Конвертация: начало МСК')||get('Время запроса, МСК'),
-      'Время конвертации':get('Время конвертации'),'Размер исходной записи, МБ':get('Размер исходной записи, МБ'),
+      'Время запроса, МСК':get('Дата и время запроса, МСК')||get('Конвертация: начало МСК')||get('Время запроса, МСК'),
+      'Время конвертации':get('От запроса до MP4 (включая ожидание)')||get('Время конвертации'),'Начало конвертации, МСК':get('Начало конвертации, МСК'),'Продолжительность конвертации':get('Продолжительность конвертации'),'Размер исходной записи, МБ':get('Размер исходной записи, МБ'),
       'Размер MP4, МБ':get('Размер MP4, МБ'),'Яндекс: открыть файл':get('Яндекс: открыть файл'),
       'Яндекс: статус':get('Яндекс: статус'),'ID записи':rid,'ID сессии':sid,'ID конвертации':get('ID конвертации'),
       'Требуется наша конвертация':'Да','Источник данных':name,'Строка источника':number,
@@ -126,12 +126,12 @@ function mtsWorkloadBootstrapValues_(separator=','){
 }
 function mtsWorkloadSheet_(book,create){
   let sh=book.getSheetByName(MTS_WORKLOAD.sheet);
-  const h=MTS_WORKLOAD.headers,n=h.length,hr=MTS_WORKLOAD.headerRow;
+  const h=MTS_WORKLOAD.headers,n=MTS_WORKLOAD_CANONICAL.length,hr=MTS_WORKLOAD.headerRow;
   if(!sh){if(!create)return null;sh=book.insertSheet(MTS_WORKLOAD.sheet);}
   const width=sh.getMaxColumns(),last=sh.getLastRow();
   if(width>=MTS_WORKLOAD_LEGACY_HEADERS.length&&last>=hr&&sh.getRange(1,1).getDisplayValue()===MTS_WORKLOAD.marker){
-    let actual=sh.getRange(hr,1,1,Math.min(width,n)).getDisplayValues()[0];
-    const aliases={'Дисциплина / название':'Дисциплина','Преподаватель / заметка':'Преподаватель'};
+    let actual=sh.getRange(hr,1,1,Math.min(width,n+2)).getDisplayValues()[0];
+    const aliases={'Дисциплина / название':'Дисциплина','Преподаватель / заметка':'Преподаватель','Дата и время запроса, МСК':'Время запроса, МСК','От запроса до MP4 (включая ожидание)':'Время конвертации'};
     actual=actual.map(x=>aliases[x]||x);
     // Recover the existing v1 schema by adding columns at its right edge;
     // never move the user's reordered columns or overwrite existing data.
@@ -157,8 +157,10 @@ function mtsWorkloadSheet_(book,create){
         actual[i]='Дисциплина';sh.getRange(hr,i+1).setValue(actual[i]);
       }
     }
-    if(new Set(actual).size===n&&MTS_WORKLOAD_CANONICAL.every(k=>actual.includes(k))){
-      h.splice(0,n,...actual);
+    while(actual.length>n&&!actual[actual.length-1])actual.pop();
+    const extra=['Начало конвертации, МСК','Продолжительность конвертации'];
+    if((actual.length===n||actual.length===n+2&&extra.every(k=>actual.includes(k)))&&new Set(actual).size===actual.length&&MTS_WORKLOAD_CANONICAL.every(k=>actual.includes(k))){
+      h.splice(0,h.length,...actual);
       return sh;
     }
   }
@@ -262,7 +264,7 @@ function mtsWorkloadMerge_(previous,item,generation){
   for(const [k,v] of Object.entries(item.values)){
     // Preserve independently fetched ownership when a source has no value.
     if((k==='Аккаунт'||k==='ID аккаунта')&&!v)continue;
-    row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
+    if(at(k)>=0)row[at(k)]=typeof v==='number'?v:mtsWorkloadText_(v);
   }
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
   return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
