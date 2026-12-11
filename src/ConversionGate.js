@@ -38,8 +38,8 @@ function mtsConversionGateActive_(items,rid){
 }
 // Includes operational accounts which are not permanent-meeting accounts
 // (archive and commission owners). Local record IDs also count as managed.
-function mtsConversionGateScope_(){
-  const book=SpreadsheetApp.getActiveSpreadsheet();
+function mtsConversionGateScope_(book){
+  book=book||SpreadsheetApp.getActiveSpreadsheet();
   if(!book)throw Error('Нет таблицы для проверки общего лимита конвертаций.');
   const ids=new Set(),emails=new Set(),records=new Set();
   const read=(name,required)=>{

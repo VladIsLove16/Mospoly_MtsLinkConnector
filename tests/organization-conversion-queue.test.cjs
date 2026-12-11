@@ -52,3 +52,16 @@ test('enriches exact source identity without changing live queue counts or issui
  const next=ctx.mtsOrgQueueModel_([item(1,'processing')]);
  ctx.mtsOrgQueueEnrich_(book,next);assert.equal(next.processing,1);assert.equal(calls.length,1);
 });
+
+test('recording date normalizes ISO offsets and UTC to the existing Moscow date display',()=>{
+ const ctx=vm.createContext({Utilities:{formatDate:(d,tz,fmt)=>{
+   assert.equal(tz,'Europe/Moscow');assert.equal(fmt,'yyyy-MM-dd HH:mm:ss');
+   return new Date(d.getTime()+10800000).toISOString().slice(0,19).replace('T',' ');
+ }}});
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/RecordingTiming.js'),'utf8'),ctx);
+ vm.runInContext(source,ctx);
+ assert.equal(ctx.mtsOrgQueueRecordDate_('2026-11-17T21:41:27+0300'),'2026-11-17 21:41:27');
+ assert.equal(ctx.mtsOrgQueueRecordDate_('2026-11-17T18:41:27Z'),'2026-11-17 21:41:27');
+ assert.equal(ctx.mtsOrgQueueRecordDate_('2026-11-17 21:41:27'),'2026-11-17 21:41:27');
+ assert.equal(ctx.mtsOrgQueueRecordDate_(''),'');
+});

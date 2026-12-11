@@ -877,7 +877,7 @@ function mtsBulkConvertLocked_(selected){
               // The row is now explicitly marked as already running.
               skip('',false);
               busyOwners.add(owner);usedOwners.add(owner);
-            }
+            }else if(result.deferred){skip(result.reason||'Ожидает освобождения места');break;}
           }catch(e){
             // The helper already wrote the unknown-POST marker. Never resubmit
             // an ambiguous request from a manual run or a later poll.
@@ -888,7 +888,7 @@ function mtsBulkConvertLocked_(selected){
         }
         // Never overwrite a waiting job or an unknown-POST safety marker
         // with an older remote conversion discovered in the history listing.
-        if(!/^Найдена, не конвертирована$/i.test(status)){
+        if(!/^(Найдена, не конвертирована|Ожидает лимита МТС|Ожидает API МТС)$/i.test(status)){
           skip('статус «'+status+'» не разрешает новый запуск; '+
             'существующий/неподтверждённый запрос не перезаписывается.',
             !mtsBulkConvertSkipIsClear_(status));
@@ -937,6 +937,12 @@ function mtsBulkConvertLocked_(selected){
           c.set('Комментарий','Пакетный запуск: '+new Date().toISOString());
           stats['Новых запусков']++;busyOwners.add(owner);usedOwners.add(owner);
         } catch(e) {
+          if(e?.mtsGateKind==='capacity'){
+            c.set('Статус конвертации','Ожидает лимита МТС');
+            c.set('Комментарий',String(e.message));
+            skip(String(e.message));SpreadsheetApp.flush();
+            break;
+          }
           const msg=String(e.message||e);
           const cv=/currentConversionID["']?\s*:\s*["']?(\d+)/i.exec(msg);
           const rf=/recordFileId["']?\s*:\s*["']?(\d+)/i.exec(msg);

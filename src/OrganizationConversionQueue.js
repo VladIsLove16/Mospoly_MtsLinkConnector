@@ -192,6 +192,10 @@ function mtsOrgQueueGrid_(m,at,peak,from){
   put(1,0,'Processing');put(1,1,m.processing);put(1,2,'Waiting');put(1,3,m.waiting);
   put(1,4,'Всего');put(1,5,m.total);put(1,6,'Другие');put(1,7,m.other);
   put(1,8,'Наблюдаемый пик processing');put(1,9,peak);
+  put(1,10,'Наши активные (API)');put(1,11,m.managed??'Не проверено');
+  put(1,12,'Лимит наших');put(1,13,10);
+  put(1,14,'Сторонние');put(1,15,m.managed==null?'':m.total-m.managed);
+  put(2,10,m.managed==null?'Принадлежность аккаунтов не проверена':m.managed>=10?'Новые запросы заблокированы до освобождения места':'Свободно по видимой очереди: '+(10-m.managed)+'; резервы проверяются перед POST');
   put(2,0,'Обновлено МСК');put(2,1,mtsOrgQueueDate_(at));put(2,4,'Данные доступны токену; период с '+from);
   put(3,0,'Состояние');put(3,1,'Актуально на время снимка');
   put(4,0,'Время конвертации — с запроса до момента снимка, включая waiting. Пик — наблюдение, не установленный лимит.');
@@ -229,10 +233,11 @@ function mtsOrgQueueWrite_(sh,grid){
   if(sh.getMaxColumns()<nc)sh.insertColumnsAfter(sh.getMaxColumns(),nc-sh.getMaxColumns());
   const out=grid.slice();while(out.length<nr)out.push(Array(nc).fill(''));
   // The whole generated snapshot, including summary, is written in one call.
+  if(nr>6)sh.getRange(7,5,nr-6,1).setNumberFormat('@');
   sh.getRange(1,1,nr,nc).setValues(out);
   sh.setFrozenRows(6);
   sh.getRange(1,1,1,nc).setFontWeight('bold');
-  sh.getRange(2,1,1,10).setFontWeight('bold');
+  sh.getRange(2,1,1,16).setFontWeight('bold');
   sh.getRange(2,1,1,2).setBackground('#d9ead3');
   sh.getRange(2,3,1,2).setBackground('#fff2cc');
   sh.getRange(6,1,1,nc).setBackground('#d9e5f1').setFontWeight('bold').setWrap(true);
@@ -249,6 +254,7 @@ function mtsOrgQueueRefresh_(book,sh,s){
     const from=new Date(Date.now()-MTS_ORG_QUEUE.days*86400000).toISOString().slice(0,10);
     const m=mtsOrgQueueModel_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));
     const at=new Date().toISOString(),peak=Math.max(Number(s.peak)||0,m.processing);
+    try{if(typeof mtsConversionGateScope_==='function'){const scope=mtsConversionGateScope_(book);m.managed=m.rows.filter(r=>mtsConversionGateManaged_(r,scope)).length;}}catch(_){/* Keep the current queue even if account attribution cannot be checked. */}
     try{mtsOrgQueueEnrich_(book,m);}catch(e){for(const row of m.rows)row.note='Данные записи: '+mtsArchiveMetaError_(e);}
     mtsOrgQueueWrite_(sh,mtsOrgQueueGrid_(m,at,peak,from));
     s.peak=peak;s.updatedAt=at;mtsOrgQueueSave_(s);
