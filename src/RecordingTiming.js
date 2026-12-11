@@ -57,7 +57,8 @@ function mtsRecTimingMoscowBackfill_(sh){
   const n=sh.getLastRow()-1;
   if(n<1)return 0;
   const values=sh.getRange(2,raw,n,1).getValues();
-  const out=values.map(x=>[mtsRecTimingMoscow_(x[0] instanceof Date?x[0].toISOString():x[0])]);
+  const full=!!cols[mtsRoomsNormalize_('Дата и время запроса, МСК')];
+  const out=values.map(x=>{const v=x[0] instanceof Date?x[0].toISOString():x[0];return [full&&typeof mtsProcTimingMoscow_==='function'?mtsProcTimingMoscow_(v):mtsRecTimingMoscow_(v)];});
   sh.getRange(2,display,n,1).setValues(out);
   return out.filter(x=>x[0]).length;
 }
@@ -68,7 +69,7 @@ function mtsRecTimingWrite_(c,fields){
     for(const [name,value] of Object.entries(fields))
       c.set(name,String(value==null?'':value));
     if(Object.hasOwn(fields,MTS_REC_TIMING.start)&&cols[mtsRoomsNormalize_('Конвертация: начало МСК')])
-      c.set('Конвертация: начало МСК',mtsRecTimingMoscow_(fields[MTS_REC_TIMING.start]));
+      c.set('Конвертация: начало МСК',cols[mtsRoomsNormalize_('Дата и время запроса, МСК')]&&typeof mtsProcTimingMoscow_==='function'?mtsProcTimingMoscow_(fields[MTS_REC_TIMING.start]):mtsRecTimingMoscow_(fields[MTS_REC_TIMING.start]));
     return true;
   }catch(e){
     Logger.log('Время MP4: не удалось записать метаданные: '+
@@ -85,6 +86,8 @@ function mtsRecTimingStart_(c,conversionId,requestedAt){
   if(!/^\d+$/.test(String(conversionId||''))||
      String(c.get('ID конвертации'))!==String(conversionId))return false;
   const iso=mtsRecTimingIso_(requestedAt)||new Date().toISOString();
+  const cols=mtsRecTimingCols_(c);
+  if(cols)for(const k of ['Начало конвертации, МСК','Продолжительность конвертации'])if(cols[mtsRoomsNormalize_(k)])c.set(k,'');
   return mtsRecTimingWrite_(c,{
     [MTS_REC_TIMING.start]:iso,
     [MTS_REC_TIMING.end]:'',
