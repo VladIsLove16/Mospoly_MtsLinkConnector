@@ -47,6 +47,10 @@ function mtsRecLayoutForSheet_(sh){
   const storage=h=>commission?h.replace(/^Яндекс:/,'Облако Mail:'):h;
   const visible=MTS_REC_LAYOUT.visible.map(h=>commission&&h==='МТС: просмотр записи'?'МТС: исходная ссылка':storage(h));
   const hidden=MTS_REC_LAYOUT.hidden.map(storage);
+  const actual=mtsRecLayoutHeadings_(sh);
+  if(actual.includes('Начало конвертации, МСК')&&actual.includes('Продолжительность конвертации')){
+    const i=visible.indexOf('Время конвертации');visible.splice(i,1,'Начало конвертации, МСК','Продолжительность конвертации');hidden.unshift('Время конвертации');
+  }
   return {visible,hidden,extraVisible:commission?['МТС: просмотр записи','Статус поиска записи','Облако Mail: папка назначения']:[]};
 }
 function mtsRecLayoutArrange_(sh) {
@@ -58,7 +62,7 @@ function mtsRecLayoutArrange_(sh) {
   const known=new Set(wantedKeys);
   if(known.size!==wantedKeys.length)
     throw new Error('Ошибка конфигурации порядка: повторяющийся столбец.');
-  const layoutKey=h=>mtsRoomsNormalize_(h==='Время запроса, МСК'?'Конвертация: начало МСК':h);
+  const layoutKey=h=>mtsRoomsNormalize_(['Время запроса, МСК','Дата и время запроса, МСК'].includes(h)?'Конвертация: начало МСК':h==='От запроса до MP4 (включая ожидание)'?'Время конвертации':h);
   const original=headings.map(layoutKey);
   const missing=wanted.filter((name,i)=>!original.includes(wantedKeys[i]));
   if(missing.length)throw new Error('Отсутствуют столбцы: '+missing.join(', '));
@@ -172,8 +176,8 @@ function mtsRecLayoutAllFromMenu(){
         const headings=mtsRecLayoutHeadings_(sh);
         mtsRecLayoutCheckHeadings_(headings);
         const layout=mtsRecLayoutForSheet_(sh);
-        const missing=layout.visible.concat(layout.hidden).filter(h=>!headings.includes(h)&&
-          !(h==='Конвертация: начало МСК'&&headings.includes('Время запроса, МСК')));
+        const normalized=headings.map(h=>['Время запроса, МСК','Дата и время запроса, МСК'].includes(h)?'Конвертация: начало МСК':h==='От запроса до MP4 (включая ожидание)'?'Время конвертации':h);
+        const missing=layout.visible.concat(layout.hidden).filter(h=>!normalized.includes(h));
         if(missing.length)throw Error(sh.getName()+': отсутствуют столбцы '+missing.join(', '));
       }
       for(const sh of sheets){
