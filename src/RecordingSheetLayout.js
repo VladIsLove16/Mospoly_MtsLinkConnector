@@ -47,7 +47,7 @@ function mtsRecLayoutForSheet_(sh){
   const storage=h=>commission?h.replace(/^Яндекс:/,'Облако Mail:'):h;
   const visible=MTS_REC_LAYOUT.visible.map(h=>commission&&h==='МТС: просмотр записи'?'МТС: исходная ссылка':storage(h));
   const hidden=MTS_REC_LAYOUT.hidden.map(storage);
-  const actual=mtsRecLayoutHeadings_(sh);
+  const actual=typeof sh.getLastColumn==='function'&&typeof sh.getRange==='function'?mtsRecLayoutHeadings_(sh):[];
   if(actual.includes('Начало конвертации, МСК')&&actual.includes('Продолжительность конвертации')){
     const i=visible.indexOf('Время конвертации');visible.splice(i,1,'Начало конвертации, МСК','Продолжительность конвертации');hidden.unshift('Время конвертации');
   }
