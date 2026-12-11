@@ -95,6 +95,7 @@ function mtsRoomsError_(error) {
 /** Only recognize a clear API response. Never use a generic HTTP error
  * as proof of owner quota, and never retry an uncertain POST. */
 function mtsRecPostRejection_(err,rid){
+  if(err?.mtsGateKind==='capacity')return {kind:'organization',localLimit:true,count:err.mtsActiveCount};
   const code=Number(err&&err.httpCode),msg=String(err&&err.message||err);
   const fields=err?.mtsConflictIds||mtsRecConflictIds_(msg);
   const cv=fields.conversionId,rf=fields.recordId;
@@ -120,6 +121,7 @@ function mtsRecConflictIds_(body){
 }
 
 function mtsRecRejectionNote_(refusal){
+  if(refusal.localLimit)return 'Общий лимит наших аккаунтов: '+refusal.count+' / 10 активных заданий (waiting + processing). Запуск отложен до освобождения места.';
   if(refusal.kind==='rate')return 'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
   const scope=refusal.kind==='organization'?'МТС HTTP 403: исчерпан общий лимит одновременных конвертаций организации.':
     'МТС HTTP 409: у владельца уже идёт конвертация.';
