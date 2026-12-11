@@ -48,7 +48,7 @@ function mtsAutoCreateMeetingsBatch_(options={}){
     const k=identity(row);
     if(all.has(k))duplicated.add(k);else all.add(k);
   }
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Автоматическое создание встреч"):LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Создание встреч: другой запуск ещё работает.');
   try{
     const props=PropertiesService.getScriptProperties();

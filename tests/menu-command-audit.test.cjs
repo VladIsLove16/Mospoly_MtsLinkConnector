@@ -68,10 +68,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 132 commands are routed through declared static journal wrappers',()=>{
+test('all 135 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,132);
+ assert.equal(f.items.length,135);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -397,8 +397,12 @@ test('manual owner change is exposed only for selected meetings and uses existin
 
 test('recording conversion has one menu home; archive setup is under settings',()=>{
  const f=fixture();f.ctx.onOpen();
- for(const handler of ['mtsLogged_mtsBulkConvertSelected','mtsLogged_mtsBulkConvertAll','mtsLogged_mtsBulkCheckSelected','mtsLogged_mtsBulkCheckAll','mtsLogged_mtsArchiveQueueProbeSelected','mtsLogged_mtsArchiveQueueStop'])
+ for(const handler of ['mtsLogged_mtsBulkConvertSelected','mtsLogged_mtsBulkConvertAll','mtsLogged_mtsBulkCheckSelected','mtsLogged_mtsBulkCheckAll'])
    assert.equal(f.items.find(i=>i.handler===handler).menu,'Конвертация');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueProbeSelected').menu,'Диагностика');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueStop').menu,'Управление фоновыми задачами');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueView').menu,'Мониторинг');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueOpen').menu,'Мониторинг');
  assert.ok(!f.menus.some(m=>m.name==='Архивная конвертация'));
  assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveLayoutFromMenu').menu,'Листы и отображение');
  assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveDiscoverFromMenu').menu,'Поиск записей');
