@@ -24,6 +24,10 @@ function mtsOrgQueueState_(){
 function mtsOrgQueueSave_(s){
   PropertiesService.getScriptProperties().setProperty(MTS_ORG_QUEUE.key,JSON.stringify(s));
 }
+function mtsOrgQueueRecordDate_(v){
+  const iso=mtsRecTimingIso_(v);
+  return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','yyyy-MM-dd HH:mm:ss'):String(v||'').trim();
+}
 function mtsOrgQueueDate_(v){
   const iso=mtsRecTimingIso_(v);
   return iso?Utilities.formatDate(new Date(iso),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'):'';
@@ -197,7 +201,7 @@ function mtsOrgQueueGrid_(m,at,peak,from){
   m.rows.forEach((r,i)=>{
     const row={
       'ID записи':r.rid,'Название записи':r.title,'Статус конвертации':r.state,
-      'Дата записи':r.date,'МТС: просмотр записи':r.link,'Длительность записи':r.duration,
+      'Дата записи':mtsOrgQueueRecordDate_(r.date),'МТС: просмотр записи':r.link,'Длительность записи':r.duration,
       'Размер исходной записи, МБ':r.size,'Дисциплина':r.subject,'Преподаватель':r.teacher,
       'Прогресс конвертации, %':r.progress,'Время запроса, МСК':r.started?mtsRecTimingMoscow_(r.started):'',
       'Время конвертации':r.started&&['waiting','processing'].includes(r.state)?mtsRecTimingText_(Date.parse(at)-Date.parse(r.started)):'',
