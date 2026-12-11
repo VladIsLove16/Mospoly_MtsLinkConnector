@@ -396,3 +396,14 @@ test('unapproved pending state with no journal remains blocked for safety',()=>{
     /не найдено подтверждённое разрешение/);
   assert.equal(f.posted,0);
 });
+
+test('local capacity refusal restores the approved canceled retry and its original ID',()=>{
+ const f=fixture();
+ f.ctx.mtsRecRetryMark_(f.c);
+ f.ctx.mtsRoomsApi_=()=>{const e=Error('Общий лимит наших аккаунтов: 10 / 10');e.mtsGateKind='capacity';throw e;};
+ const r=f.ctx.mtsRecRetrySubmit_(f.c,{recordId:'1001',oldId:'9001',sessionId:'7001'});
+ assert.equal(r.deferred,true);
+ assert.equal(f.c.get('ID конвертации'),'9001');
+ assert.equal(f.c.get('Статус конвертации'),'Повтор конвертации');
+ assert.match(f.c.get('Комментарий'),/10 \/ 10/);
+});

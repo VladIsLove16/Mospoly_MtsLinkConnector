@@ -194,6 +194,7 @@ function mtsAutoConvert_(ctx){
         const result=mtsRecRetrySubmit_(c,checked);
         if(result.started){started++;usedOwners.add(owner);remote.busy.add(owner);}
         else if(result.adopted){existing++;usedOwners.add(owner);remote.busy.add(owner);}
+        else if(result.deferred)break;
       }catch(e){
         // mtsRecRetrySubmit_ writes an unknown-POST marker and NEVER resends
         // the request. No automatic retry of an ambiguous submission.
