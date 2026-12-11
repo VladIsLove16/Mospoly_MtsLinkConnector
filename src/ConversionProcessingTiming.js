@@ -68,7 +68,7 @@ function mtsProcTimingLedger_(book,m,at){
     try{
       const j=mtsRoomsApi_('get','records/conversions/'+id,undefined,{retry429:false});
       if(String(j?.id||'')!==id||String(j?.recordFile?.id||j?.recordFileId||'')!==a[1]||
-         String(j?.recordFile?.eventSession?.id||j?.eventSessionId||'')!==a[2])continue;
+         (j?.recordFile?.eventSession?.id||j?.eventSessionId)&&String(j.recordFile?.eventSession?.id||j.eventSessionId)!==a[2])continue;
       const next=mtsProcTimingObserve_(a,{id,rid:a[1],sid:a[2],state:j.state,
         started:j.fileSystem?.createAt||j.createAt||a[3],end:j.convertedAt},at);
       if(next)byId.set(id,next);
@@ -92,6 +92,7 @@ function mtsProcTimingEnsure_(sh,hr){
      h.filter(x=>['Время конвертации',MTS_PROC_TIME.legacy].includes(x)).length!==1)throw Error('Хронометраж: неоднозначная шапка '+sh.getName());
   const extras=[MTS_PROC_TIME.begin,MTS_PROC_TIME.duration];
   if(extras.some(k=>h.filter(x=>x===k).length>1))throw Error('Хронометраж: повтор заголовка.');
+  if(h[req]===MTS_PROC_TIME.request&&h[req+1]===extras[0]&&h[req+2]===extras[1]&&h[old]===MTS_PROC_TIME.legacy)return req+1;
   for(let i=0;i<extras.length;i++){
     const name=extras[i],dest=req+2+i,from=h.indexOf(name)+1;
     if(!from){sh.insertColumnsAfter(dest-1,1);sh.getRange(hr,dest).setValue(name);h.splice(dest-1,0,name);}
@@ -113,6 +114,7 @@ function mtsProcTimingEnsure_(sh,hr){
   return req+1;
 }
 function mtsProcTimingSync_(book,byId,at){
+  const knownRequests=new Map();
   for(const name of ['МТС Записи','МТС Архив записей','Комиссионные записи','МТС Единый реестр записей']){
     const sh=book.getSheetByName(name);if(!sh)continue;
     const hr=name==='МТС Единый реестр записей'?9:1;
@@ -131,11 +133,16 @@ function mtsProcTimingSync_(book,byId,at){
       const values=match?mtsProcTimingValues_(a,at):['','',''];
       const iso=mtsRecTimingIso_(starts[i][0]);
       // Do not guess the date from a time-only legacy cell.
-      const saved=existing[i][0],full=/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(saved)?saved:'';
-      values[0]=ids[i][0]?(values[0]||mtsProcTimingMoscow_(iso)||full):'';
+      const saved=existing[i][0],ymd=/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(saved);
+      const full=/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(saved)?saved:ymd?ymd[3]+'.'+ymd[2]+'.'+ymd[1]+' '+ymd[4]:'';
+      const key=[ids[i][0],records[i][0],sessions[i][0]].join(':');
+      values[0]=ids[i][0]?(values[0]||mtsProcTimingMoscow_(iso)||knownRequests.get(key)||full):'';
+      if(values[0]&&ids[i][0]&&records[i][0]&&sessions[i][0])knownRequests.set(key,values[0]);
       out.push(values);notes.push([mtsProcTimingNote_(match?a:null),mtsProcTimingNote_(match?a:null)]);
     }
-    sh.getRange(hr+1,dest,n,3).setValues(out);
-    sh.getRange(hr+1,dest+1,n,2).setNotes(notes);
+    if(out.some((r,i)=>r.some((v,j)=>v!==existing[i][j]))){
+      sh.getRange(hr+1,dest,n,3).setValues(out);
+      sh.getRange(hr+1,dest+1,n,2).setNotes(notes);
+    }
   }
 }
