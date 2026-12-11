@@ -15,6 +15,7 @@ function fixture(){
     mtsAuditWrite_:(...a)=>events.push(a),Utilities:{getUuid:()=> 'uuid'},Logger:{log(){}}
   });
   vm.runInContext(source('ConversionGate.js'),ctx);
+  ctx.mtsConversionGateScope_=()=>({ids:new Set(['1']),emails:new Set(['managed@example.org']),records:new Set()});
   const item=(id,rid=7,state='waiting')=>({id,state,recordFile:{id:rid,eventSession:{id:9}}});
   const run=(route='records/7/conversions',opts={})=>ctx.mtsConversionGateSubmit_(route,{quality:'720'},opts,o=>{assert.equal(held,true);assert.equal(o.retry429,false);posts.push(route);assert.equal(JSON.parse(p.get('MTS_CONVERSION_GATE_V1:7')).phase,'sent');if(response instanceof Error)throw response;return response;});
   return {ctx,p,events,posts,item,run,setActive:x=>active=x,setOld:x=>old=x,setFiles:x=>files=x,setResponse:x=>response=x,lock:()=>locked=true};
@@ -68,4 +69,27 @@ test('the common API client never bypasses the gate for either conversion POST r
   assert.deepEqual(calls,['records/7/conversions','eventsessions/9/records/conversions']);
   c.mtsConversionGateSubmit_=undefined;
   assert.throws(()=>c.mtsRoomsApi_('post','records/7/conversions',{}),/шлюз конвертации недоступен/);
+});
+
+test('total cap counts waiting plus processing across managed accounts and deduplicates API rows',()=>{
+ const f=fixture(),jobs=Array.from({length:10},(_,i)=>({...f.item(200+i,300+i,i<3?'processing':'waiting'),fileSystem:{user:{id:1}}}));
+ f.setActive([...jobs,jobs[0]]);
+ assert.throws(()=>f.run(),e=>e.mtsGateKind==='capacity'&&e.mtsActiveCount===10);
+ assert.equal(f.posts.length,0);
+ f.setActive(jobs.slice(0,9));assert.equal(f.run().id,100);
+});
+test('invisible accepted POST reserves last free slot across distinct record IDs',()=>{
+ const f=fixture(),jobs=Array.from({length:9},(_,i)=>f.item(200+i,300+i,i<3?'processing':'waiting'));
+ f.setActive(jobs);assert.equal(f.run().id,100);
+ f.setOld({id:100,state:'waiting'});assert.throws(()=>f.ctx.mtsConversionGateSubmit_('records/8/conversions',{}, {},()=>{throw Error('must not POST');}),e=>e.mtsGateKind==='capacity');
+});
+test('known external jobs are not counted, but managed record ID or archive email is',()=>{
+ const f=fixture();
+ f.ctx.mtsConversionGateScope_=()=>({ids:new Set(['1']),emails:new Set(['archive@example.org']),records:new Set(['500'])});
+ const external=Array.from({length:15},(_,i)=>({...f.item(200+i,300+i),user:{id:2,email:'other@example.org'}}));
+ const all=[...external,{...f.item(80,500),user:{id:2}},{...f.item(81,501),user:{id:3,email:'archive@example.org'}}];
+ const scope=f.ctx.mtsConversionGateScope_();
+ const a=f.ctx.mtsConversionGateActive_(all);
+ assert.equal(a.filter(j=>f.ctx.mtsConversionGateManaged_(j,scope)).length,2);
+ f.setActive(all);assert.equal(f.run().id,100);
 });
