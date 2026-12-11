@@ -267,9 +267,19 @@ function mtsOrgQueueRefresh_(book,sh,s){
     throw e;
   }
 }
+function mtsOrgQueueView_(){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),sh=mtsOrgQueueFind_(book,mtsOrgQueueState_(),false);
+  book.setActiveSheet(sh);return {opened:true};
+}
 function mtsOrgQueueOpen(){
   const book=SpreadsheetApp.getActiveSpreadsheet(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Очередь организации / меню'):LockService.getScriptLock();
-  if(!lock.tryLock(1000))throw Error(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая операция выполняется. Повторите обновление.');
+  if(!lock.tryLock(1000)){
+    const sh=book.getSheetByName(MTS_ORG_QUEUE.sheet);
+    if(sh&&sh.getRange(1,1).getDisplayValue()===MTS_ORG_QUEUE.marker)book.setActiveSheet(sh);
+    const message=(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая операция выполняется.')+
+      '\n'+(sh?'Открыт последний сохранённый снимок. ':'')+'Автоматический мониторинг, если включён, продолжит работу по расписанию.';
+    SpreadsheetApp.getUi().alert(message);return {busy:true,updated:false};
+  }
   try{
     let s=mtsOrgQueueState_();
     if(s&&s.bookId!==book.getId())throw Error('Мониторинг привязан к другой таблице.');

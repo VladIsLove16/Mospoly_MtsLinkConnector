@@ -122,7 +122,7 @@ function mtsTrackedLockMessage_(){
     return 'Общая блокировка Apps Script занята. Последняя зарегистрированная операция: '+s.operation+
       '; начало '+Utilities.formatDate(new Date(s.startedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss')+
       '; прошло '+Math.floor(age/1000)+' с. Запрос не выполнен; повторите после освобождения.';
-  return 'Общая блокировка Apps Script занята. Владелец не зарегистрирован; см. Apps Script → Выполнения. Запрос не выполнен.';
+  return 'Общая блокировка Apps Script занята. Выполняется операция без зарегистрированного имени. Точный процесс доступен в Apps Script → Выполнения. Обновление не выполнено.';
 }
 /** Read only a fresh, successful organization snapshot. Absence is evidence
  * for reconciliation, NOT evidence of cancellation or completion. */

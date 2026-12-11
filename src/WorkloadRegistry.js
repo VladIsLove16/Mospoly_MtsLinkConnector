@@ -376,7 +376,7 @@ function mtsWorkloadFinish_(sh,s){
 }
 function mtsWorkloadContinue(){
   const executionDeadline=Date.now()+270000;
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Единый реестр / импорт"):LockService.getScriptLock();
   if(!lock.tryLock(1000)){
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler);return {deferred:true};
@@ -484,7 +484,7 @@ function mtsWorkloadContinue(){
   }finally{lock.releaseLock();}
 }
 function mtsWorkloadFromMenu(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),bookId=book.getId(),lock=LockService.getScriptLock();
+  const book=SpreadsheetApp.getActiveSpreadsheet(),bookId=book.getId(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Единый реестр / запуск"):LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Новый импорт не начат.');
   try{
     let s=mtsWorkloadState_();

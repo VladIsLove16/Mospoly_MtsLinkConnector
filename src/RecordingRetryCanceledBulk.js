@@ -56,7 +56,7 @@ function mtsRecRetryCanceledAll(){
       'Если проверка не подтвердит безопасность, запись останется в ожидании '+
       'с причиной в «МТС Контроль».',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-    const lock=LockService.getScriptLock();
+    const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Повтор canceled / запуск"):LockService.getScriptLock();
     if(!lock.tryLock(payload?1000:30000)){
       if(payload){
         const result=mtsManualConversionEnqueue_('retry',SpreadsheetApp.getActiveSpreadsheet(),sh,payload,count);
@@ -127,7 +127,7 @@ function mtsRecRetryCanceledAll(){
 }
 /** Old one-shot triggers from pre-migration must never send more POSTs. */
 function mtsRecRetryCanceledAllContinue(){
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Повтор canceled / продолжение"):LockService.getScriptLock();
   if(!lock.tryLock(20000))return {skipped:true,reason:'Другой процесс работает'};
   try{
     const migrated=mtsRecRetryAllRetireLegacy_();
@@ -146,7 +146,7 @@ function mtsRecRetryCanceledAllStop(){
     const statuses=n>0?sh.getRange(2,statusCol,n,1).getDisplayValues():[];
     const pending=statuses.filter(r=>mtsRecRetryPending_(r[0])).length;
     if(!pending){
-      const lock=LockService.getScriptLock();
+      const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Повтор canceled / остановка"):LockService.getScriptLock();
       if(!lock.tryLock(10000))throw Error('Другая операция уже выполняется.');
       try{mtsRecRetryAllRetireLegacy_();}finally{lock.releaseLock();}
       ui.alert('Нет ожидающих повторов.');return;
@@ -155,7 +155,7 @@ function mtsRecRetryCanceledAllStop(){
       'Вернуть '+pending+' ещё не запущенных записей в canceled?\n'+
       'Новые/уже запущенные конвертации не затрагиваются.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-    const lock=LockService.getScriptLock();
+    const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Повтор canceled / остановка"):LockService.getScriptLock();
     if(!lock.tryLock(30000))throw Error('Другая операция уже выполняется.');
     try{
       mtsRecRetryAllRetireLegacy_();

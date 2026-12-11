@@ -162,7 +162,7 @@ function mtsComScheduleImportStep_(book,s){
   s.issues+=result.issues.length;s.next+=count;
 }
 function mtsCommissionScheduleContinue(){
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Импорт графика комиссий / продолжение"):LockService.getScriptLock();
   if(!lock.tryLock(1000)){mtsBulkAllCheckClearTrigger_(MTS_COM_SCHEDULE.handler);mtsBulkAllCheckSchedule_(MTS_COM_SCHEDULE.handler);return {deferred:true};}
   try{
     mtsBulkAllCheckClearTrigger_(MTS_COM_SCHEDULE.handler);
@@ -188,7 +188,7 @@ function mtsCommissionScheduleFromMenu(){
   if(ui.alert('Импорт графиков комиссий',
     'Таблиц: '+ids.length+'. Добавить уникальные ссылки, даты и интервалы в существующий комиссионный лист? После завершения защиты разрешить поиск и конвертацию найденной записи. Исходные графики не изменяются; выгрузка на Яндекс требует отдельного запроса.',
     ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Импорт графика комиссий / запуск"):LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Общая операция занята; импорт ещё не зарегистрирован.');
   try{
     let s=mtsComScheduleState_();

@@ -53,7 +53,7 @@ function mtsArchiveExistingSheet_(){
 }
 function mtsArchiveLayoutFromMenu(){
   const {book,sh}=mtsArchiveExistingSheet_();
-  const lock=LockService.getScriptLock();
+  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Настройка вида архива"):LockService.getScriptLock();
   if(!lock.tryLock(30000))throw Error('Другая операция выполняется.');
   let summary;
   try{mtsArchiveLayout_(sh);summary=mtsArchiveMetadataSummary_(sh);}
@@ -207,7 +207,7 @@ function mtsArchiveMetaFormat_(sh,mode){
   }
 }
 function mtsArchiveMetadataTick(e){
-  const uid=String(e&&e.triggerUid||''),lock=LockService.getScriptLock();
+  const uid=String(e&&e.triggerUid||''),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Метаданные архива / триггер"):LockService.getScriptLock();
   // Do not wait behind the ordinary automation. The next 5-minute tick
   // retries without creating another trigger.
   if(!lock.tryLock(1000))return {busy:true};
@@ -292,7 +292,7 @@ function mtsRecDurationRepairFromMenu(){
   return mtsArchiveMetaStart_('duration');
 }
 function mtsArchiveMetaStart_(mode){
-  const {book,sh}=mtsArchiveMetaTarget_(mode),lock=LockService.getScriptLock();
+  const {book,sh}=mtsArchiveMetaTarget_(mode),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Метаданные архива / запуск"):LockService.getScriptLock();
   if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Если дозаполнение уже запущено, оно продолжится автоматически.');
   let s,created=false;
   try{
