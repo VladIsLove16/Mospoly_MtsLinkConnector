@@ -113,7 +113,8 @@ function mtsArchiveSheet_(book,create){
     sh.setFrozenRows(1);
   }else{
     const found=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0]
-      .map(h=>h==='Время запроса, МСК'?'Конвертация: начало МСК':h);
+      .map(h=>['Время запроса, МСК','Дата и время запроса, МСК'].includes(h)?'Конвертация: начало МСК':h==='От запроса до MP4 (включая ожидание)'?'Время конвертации':h)
+      .filter(h=>!['Начало конвертации, МСК','Продолжительность конвертации'].includes(h));
     // Legacy archive may lack only the new derived Moscow-time column.
     const optional='Конвертация: начало МСК';
     const expected=headers.filter(h=>h!==optional||found.includes(optional));
@@ -125,7 +126,7 @@ function mtsArchiveSheet_(book,create){
 }
 function mtsArchiveEnsureMoscow_(sh){
   const name='Конвертация: начало МСК',headers=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0];
-  if(headers.includes(name)||headers.includes('Время запроса, МСК'))return;
+  if(headers.includes(name)||headers.includes('Время запроса, МСК')||headers.includes('Дата и время запроса, МСК'))return;
   const col=sh.getLastColumn()+1;
   if(col>sh.getMaxColumns())sh.insertColumnAfter(sh.getMaxColumns());
   sh.getRange(1,col).setValue(name).setFontWeight('bold');

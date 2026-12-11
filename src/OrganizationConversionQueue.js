@@ -8,9 +8,9 @@ const MTS_ORG_QUEUE=Object.freeze({
   key:'MTS_ORG_QUEUE_V1',handler:'mtsOrgQueueTick',days:89,
   headers:['Аккаунт','Дисциплина','Преподаватель','ID записи','Дата записи',
     'МТС: просмотр записи','Статус конвертации','Прогресс конвертации, %',
-    'Длительность записи','Время запроса, МСК','Время конвертации',
+    'Длительность записи','Дата и время запроса, МСК','Начало конвертации, МСК','Продолжительность конвертации',
     'Размер исходной записи, МБ','Размер MP4, МБ','Название записи','ID аккаунта',
-    'ID сессии','ID конвертации','Дата и время запроса, МСК','Комментарий']
+    'ID сессии','ID конвертации','Комментарий']
 });
 function mtsOrgQueueText_(value){
   const s=String(value==null?'':value);
@@ -198,7 +198,7 @@ function mtsOrgQueueGrid_(m,at,peak,from){
   put(2,10,m.managed==null?'Принадлежность аккаунтов не проверена':m.managed>=10?'Новые запросы заблокированы до освобождения места':'Свободно по видимой очереди: '+(10-m.managed)+'; резервы проверяются перед POST');
   put(2,0,'Обновлено МСК');put(2,1,mtsOrgQueueDate_(at));put(2,4,'Данные доступны токену; период с '+from);
   put(3,0,'Состояние');put(3,1,'Актуально на время снимка');
-  put(4,0,'Время конвертации — с запроса до момента снимка, включая waiting. Пик — наблюдение, не установленный лимит.');
+  put(4,0,'Начало — первое наблюдение processing, не точное время. Продолжительность — нижняя оценка без ожидания.');
   if(m.duplicates)put(4,offset,'Повторные ID API исключены: '+m.duplicates);
   h.forEach((v,i)=>put(5,i,v));
   ['Аккаунт','ID аккаунта','Processing','Waiting','Другие','Всего'].forEach((v,i)=>put(5,offset+i,v));
@@ -207,11 +207,11 @@ function mtsOrgQueueGrid_(m,at,peak,from){
       'ID записи':r.rid,'Название записи':r.title,'Статус конвертации':r.state,
       'Дата записи':mtsOrgQueueRecordDate_(r.date),'МТС: просмотр записи':r.link,'Длительность записи':r.duration,
       'Размер исходной записи, МБ':r.size,'Дисциплина':r.subject,'Преподаватель':r.teacher,
-      'Прогресс конвертации, %':r.progress,'Время запроса, МСК':r.started?mtsRecTimingMoscow_(r.started):'',
-      'Время конвертации':r.started&&['waiting','processing'].includes(r.state)?mtsRecTimingText_(Date.parse(at)-Date.parse(r.started)):'',
+      'Прогресс конвертации, %':r.progress,'Начало конвертации, МСК':r.processingTiming?.[1]||'',
+      'Продолжительность конвертации':r.processingTiming?.[2]||'',
       'Аккаунт':r.owner,'ID аккаунта':r.ownerId,'ID сессии':r.sid,'ID конвертации':r.id,
       'Дата и время запроса, МСК':mtsOrgQueueDate_(r.started),
-      'Комментарий':[r.conflict,r.registry,r.note,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')
+      'Комментарий':[r.conflict,r.registry,r.note,r.processingNote,!r.ownerId?'Пользователь не подтверждён API':''].filter(Boolean).join(' — ')
     };
     h.forEach((v,j)=>put(6+i,j,typeof row[v]==='number'?row[v]:mtsOrgQueueText_(row[v])));
   });
@@ -233,7 +233,7 @@ function mtsOrgQueueWrite_(sh,grid){
   if(sh.getMaxColumns()<nc)sh.insertColumnsAfter(sh.getMaxColumns(),nc-sh.getMaxColumns());
   const out=grid.slice();while(out.length<nr)out.push(Array(nc).fill(''));
   // The whole generated snapshot, including summary, is written in one call.
-  if(nr>6)sh.getRange(7,5,nr-6,1).setNumberFormat('@');
+  if(nr>6){sh.getRange(7,5,nr-6,1).setNumberFormat('@');sh.getRange(7,10,nr-6,3).setNumberFormat('@');}
   sh.getRange(1,1,nr,nc).setValues(out);
   sh.setFrozenRows(6);
   sh.getRange(1,1,1,nc).setFontWeight('bold');
@@ -241,10 +241,10 @@ function mtsOrgQueueWrite_(sh,grid){
   sh.getRange(2,1,1,2).setBackground('#d9ead3');
   sh.getRange(2,3,1,2).setBackground('#fff2cc');
   sh.getRange(6,1,1,nc).setBackground('#d9e5f1').setFontWeight('bold').setWrap(true);
-  [235,300,260,125,150,220,145,145,130,155,140,130,130,300,125,125,125,180,310].forEach((w,i)=>sh.setColumnWidth(i+1,w));
+  [235,300,260,125,150,220,145,145,130,180,180,175,130,130,300,125,125,125,310].forEach((w,i)=>sh.setColumnWidth(i+1,w));
   sh.setColumnWidth(MTS_ORG_QUEUE.headers.length+2,240);
   if(nr>6){
-    for(const c of [4,15,16,17])sh.getRange(7,c,nr-6,1).setNumberFormat('@');
+    for(const c of [4,16,17,18])sh.getRange(7,c,nr-6,1).setNumberFormat('@');
     sh.getRange(7,8,nr-6,1).setBackground('#ffffff').setNumberFormat('0.##"%"');
     sh.getRange(7,7,nr-6,1).setBackgrounds(out.slice(6).map(row=>[row[6]==='processing'?'#d9ead3':row[6]==='waiting'?'#fff2cc':'#ffffff']));
   }
@@ -255,6 +255,7 @@ function mtsOrgQueueRefresh_(book,sh,s){
     const m=mtsOrgQueueModel_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));
     const at=new Date().toISOString(),peak=Math.max(Number(s.peak)||0,m.processing);
     try{if(typeof mtsConversionGateScope_==='function'){const scope=mtsConversionGateScope_(book);m.managed=m.rows.filter(r=>mtsConversionGateManaged_(r,scope)).length;}}catch(_){/* Keep the current queue even if account attribution cannot be checked. */}
+    try{if(typeof mtsProcTimingLedger_==='function'){const timing=mtsProcTimingLedger_(book,m,at);mtsProcTimingSync_(book,timing,at);}}catch(e){for(const row of m.rows)row.processingNote='Хронометраж: '+mtsArchiveMetaError_(e);}
     try{mtsOrgQueueEnrich_(book,m);}catch(e){for(const row of m.rows)row.note='Данные записи: '+mtsArchiveMetaError_(e);}
     mtsOrgQueueWrite_(sh,mtsOrgQueueGrid_(m,at,peak,from));
     s.peak=peak;s.updatedAt=at;mtsOrgQueueSave_(s);

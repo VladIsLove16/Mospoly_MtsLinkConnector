@@ -18,9 +18,9 @@ test('queue counts real statuses, deduplicates conversion IDs and groups all API
  const grid=ctx.mtsOrgQueueGrid_(m,'2026-12-03T10:00:00Z',4,'2026-09-05');
  assert.equal(grid[1][1],2);assert.equal(grid[1][3],1);assert.equal(grid[1][9],4);
  assert.equal(grid[6][1],"'=notAFormula");
- assert.equal(grid[6][7],30);assert.equal(grid[6][10],'03:00:00');
+ assert.equal(grid[6][7],30);assert.equal(grid[6][10],'');assert.equal(grid[6][11],'');
  assert.equal(grid[6][0],'account42@example.test');
- assert.equal(grid[6][16],'2');
+ assert.equal(grid[6][17],'2');
  assert.throws(()=>ctx.mtsOrgQueueModel_([item(1,'waiting'),item(1,'processing')]),/изменился/);
  assert.throws(()=>ctx.mtsOrgQueueModel_([{state:'waiting'}]),/ID/);
 });
