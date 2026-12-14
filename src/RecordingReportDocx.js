@@ -295,3 +295,84 @@ function mtsReportDocxDialog_(){
   const html=HtmlService.createHtmlOutput('<div style="font:14px Arial;padding:16px"><p>Загрузите справку DOCX. Будет создан отдельный лист сверки. Записи и конвертации не изменяются.</p><form id="f"><input type="file" name="report" accept=".docx" required><p><label><input type="checkbox" name="api" checked> Проверить отсутствующие записи напрямую в МТС (все доступные аккаунты)</label></p><button id="b">Сверить</button></form><p id="s"></p></div><script>document.getElementById("f").onsubmit=function(e){e.preventDefault();var b=document.getElementById("b"),s=document.getElementById("s");b.disabled=true;s.textContent="Сверка...";google.script.run.withSuccessHandler(function(r){s.textContent="Создан лист: "+r.name+". Совпало: "+r.exact+", кандидаты: "+r.candidate+", из них в МТС вне реестра: "+r.remote+", не найдено: "+r.missing+", поиск не завершён / не выполнен: "+r.unchecked+". "+r.coverage;b.disabled=false;}).withFailureHandler(function(e){s.textContent=e.message;b.disabled=false;}).mtsReportDocxUpload(this);};</script>').setWidth(540).setHeight(270);
   SpreadsheetApp.getUi().showModalDialog(html,'Сверка отчёта DOCX');
 }
+
+
+/** One-time independent API check from an already generated report.
+ * Keep the original report and its totals intact; no DOCX, registry writes,
+ * conversion, upload, or recurring job. Results sit beside its summary.
+ */
+const MTS_REPORT_RECHECK=Object.freeze({col:30,headers:[
+  'Повторная проверка МТС','ID найденных записей','Ссылки на записи МТС',
+  'Реквизиты найденных записей','Полнота проверки даты','Время проверки, МСК']});
+function mtsReportRecheckPlan_(v){
+  const header=['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки'];
+  if(v[0]?.[0]!=='Сверка отчёта РТК ИТ'||!header.every((k,i)=>v[4]?.[i]===k))
+    throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
+  const rows=[];
+  for(let i=5;i<v.length;i++){
+    const x=v[i],status=mtsReportNorm_(x[4]);
+    if(!/^не найдено(?:\s|$)/.test(status)&&!/^поиск(?: мтс)? не заверш[её]н(?:\s|$)/.test(status))continue;
+    const day=mtsWorkHistoryLocalDay_(x[3]);
+    if(!/^\d+$/.test(String(x[0]))||!String(x[1]||'').trim()||!String(x[2]||'').trim()||
+      !/^\d{4}-\d{2}-\d{2}$/.test(day||'')||!Number.isFinite(Date.parse(day))||
+      new Date(Date.parse(day)).toISOString().slice(0,10)!==day)
+      throw Error('Проверьте реквизиты строки '+(i+1)+' отчёта.');
+    rows.push({n:i+1,teacher:x[1],subject:x[2],dates:[{date:day,yellow:x[5]==='Да'}],note:'',hours:0});
+  }
+  if(rows.length>3000)throw Error('Слишком много строк для разовой проверки.');
+  const days=rows.map(r=>r.dates[0].date).sort();
+  return {from:days[0],to:days[days.length-1],rows,dateCount:rows.length};
+}
+function mtsReportRecheckResults_(p,m,checkedDays,stamp){
+  const byRow=new Map();
+  for(const x of m.out){if(!byRow.has(x[0]))byRow.set(x[0],[]);byRow.get(x[0]).push(x);}
+  return p.rows.map(r=>{
+    const a=byRow.get(r.n)||[],unique=values=>[...new Set(values.filter(Boolean))].join('\n');
+    return {row:r.n,values:[unique(a.map(x=>x[4]===MTS_REPORT_DOCX.remote?'Найдена в МТС':x[4])),unique(a.map(x=>x[6])),unique(a.map(x=>x[7])),
+      unique(a.filter(x=>x[6]).map(x=>[x[6],x[8],x[9],x[10],x[14]].filter(Boolean).join(' · '))),
+      checkedDays.has(r.dates[0].date)?'Обход доступных данных завершён':'Обход не завершён',stamp]};
+  });
+}
+function mtsReportRecheckFromMenu(){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
+  const deadline=Date.now()+MTS_REPORT_DOCX.maxMs;
+  const n=sh.getLastRow(),read=()=>sh.getRange(1,1,n,16).getDisplayValues();
+  if(n<6)throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
+  const original=read(),p=mtsReportRecheckPlan_(original);
+  if(!p.rows.length){ui.alert('Нет строк «Не найдено» или «Поиск не завершён / не выполнен».');return {checked:0};}
+  const cfg=MTS_REPORT_RECHECK,width=cfg.headers.length,last=cfg.col+width-1;
+  const verifyOutput=()=>{
+    if(sh.getMaxColumns()<cfg.col)return;
+    const w=Math.min(width,sh.getMaxColumns()-cfg.col+1);
+    const v=sh.getRange(5,cfg.col,Math.max(1,sh.getLastRow()-4),w).getDisplayValues();
+    if(v[0].every((x,i)=>x===cfg.headers[i])&&w===width)return;
+    if(v.some(r=>r.some(Boolean)))throw Error('Столбцы AD:AI заняты другими данными. Проверка не перезаписывает их.');
+  };
+  verifyOutput();
+  const master=mtsReportSessions_(book),records=new Map();
+  // Empty local map deliberately forces a fresh API lookup for every target
+  // date; never treat an old register match as proof of this remote check.
+  const a=mtsReportApi_(p,records,master.map,master.historical,deadline);
+  const m=mtsReportMatch_(p,[...records.values()],master.map,a.checkedDays);
+  const results=mtsReportRecheckResults_(p,m,a.checkedDays,Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'));
+  if(sh.getLastRow()!==n||JSON.stringify(read())!==JSON.stringify(original))
+    throw Error('Исходные строки отчёта изменились во время проверки. Запустите снова.');
+  verifyOutput();
+  if(sh.getMaxColumns()<last)sh.insertColumnsAfter(sh.getMaxColumns(),last-sh.getMaxColumns());
+  const safe=v=>typeof v==='string'&&/^[=+\-@]/.test(v)?"'"+v:v;
+  sh.getRange(5,cfg.col,1,width).setValues([cfg.headers]).setFontWeight('bold').setBackground('#e4ebf3').setWrap(true);
+  // Only target rows are written. Adjacent runs are batched.
+  for(let i=0;i<results.length;){
+    let j=i+1;while(j<results.length&&results[j].row===results[j-1].row+1)j++;
+    sh.getRange(results[i].row,cfg.col,j-i,width).setNumberFormat('@')
+      .setValues(results.slice(i,j).map(x=>x.values.map(safe))).setWrap(true);
+    i=j;
+  }
+  [240,150,360,360,210,160].forEach((w,i)=>sh.setColumnWidth(cfg.col+i,w));
+  sh.setActiveRange(sh.getRange(results[0].row,cfg.col,1,width));
+  ui.alert('Повторная проверка МТС: '+p.rows.length+' строк. Найдено: '+m.exact+
+    '; кандидаты: '+m.candidate+'; не найдено: '+m.missing+'; поиск не завершён: '+m.unchecked+
+    '. Дат проверено '+a.checkedDays.size+'/'+a.totalDays+'. Результаты AD:AI. Исходная сводка не изменена.'+
+    (a.error?'\nОшибка API: '+a.error:''));
+  return {checked:p.rows.length,exact:m.exact,candidate:m.candidate,missing:m.missing,unchecked:m.unchecked,complete:a.complete};
+}
