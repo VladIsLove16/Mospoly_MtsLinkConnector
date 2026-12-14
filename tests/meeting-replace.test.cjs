@@ -26,3 +26,22 @@ test('owner is verified from members, never inferred from link alias',()=>{
  assert.throws(()=>c.mtsMeetingReplaceResolve_('x',index,new Map()),/аккаунт/);
  c.mtsRoomsApi_=()=>({id:'123',createUserId:'999'});assert.throws(()=>c.mtsMeetingReplaceResolve_('x',index,new Map([['789',{email:'owner@example.com'}]])),/различаются/);
 });
+
+test('batch append preserves deduplication, viewer collisions and exact size/duration displays',()=>{
+ const c=fixture();
+ c.mtsRoomsNormalize_=x=>String(x).toLowerCase();
+ c.mtsRecTeacherValue_=x=>x;
+ c.MTS_REC_MB_PAIRS=[['Размер исходной записи, байт','Размер исходной записи, МБ']];
+ c.mtsRecMegabytes_=x=>x/1000000;c.mtsRecDurationDisplay_=x=>'00:01:00';
+ const h=['Дисциплина','Преподаватель','Аккаунт','ID сессии','ID записи','Дата записи','Название записи','Статус конвертации','Размер исходной записи, байт','Длительность записи, с','МТС: просмотр записи','Комментарий','Размер исходной записи, МБ','Длительность записи'];
+ const r=(id,url)=>({id,sid:'10',name:'=bad',date:'2026-11-07',fields:{'Размер исходной записи, байт':1000000,'Длительность записи, с':60,'МТС: просмотр записи':url}});
+ const result=c.mtsMeetingReplaceBatchRows_(h,[r('1','url1'),r('2','url2'),r('3','url2'),r('4','url4')],new Set(['1']),{title:'subject',description:'teacher'},new Map([['10',{ownerEmail:'a@b.c',eventId:'100'}]]),new Map([['url4','99']]));
+ assert.equal(result.length,3);assert.equal(result[0][6],"'=bad");assert.equal(result[0][10],'url2');assert.equal(result[1][10],'');assert.equal(result[2][10],'');assert.equal(result[0][12],1);assert.equal(result[0][13],'00:01:00');
+});
+test('long scan and apply are distinct HTML callbacks, with no suspended modal prompt',()=>{
+ const html=fs.readFileSync(path.join(__dirname,'../src/MeetingReplaceDialog.html'),'utf8');
+ assert.doesNotMatch(src,/ui\.(?:prompt|alert)\(/);
+ assert.match(html,/mtsMeetingReplacePrepare/);assert.match(html,/mtsMeetingReplaceScan/);assert.match(html,/mtsMeetingReplaceApply/);
+ const scan=src.slice(src.indexOf('function mtsMeetingReplaceScan('),src.indexOf('function mtsMeetingReplaceSafe_'));
+ assert.doesNotMatch(scan,/SpreadsheetApp\./);
+});
