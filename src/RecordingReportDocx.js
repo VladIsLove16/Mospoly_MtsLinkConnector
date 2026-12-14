@@ -311,7 +311,7 @@ function mtsReportRecheckPlan_(v){
   const rows=[];
   for(let i=5;i<v.length;i++){
     const x=v[i],status=mtsReportNorm_(x[4]);
-    if(!/^не найдено(?:\s|$)/.test(status)&&status!==mtsReportNorm_(MTS_REPORT_DOCX.unchecked))continue;
+    if(!/^не найдено(?:\s|$)/.test(status)&&!/^поиск(?: мтс)? не заверш[её]н(?:\s|$)/.test(status))continue;
     const day=mtsWorkHistoryLocalDay_(x[3]);
     if(!/^\d+$/.test(String(x[0]))||!String(x[1]||'').trim()||!String(x[2]||'').trim()||
       !/^\d{4}-\d{2}-\d{2}$/.test(day||'')||!Number.isFinite(Date.parse(day))||
@@ -328,7 +328,7 @@ function mtsReportRecheckResults_(p,m,checkedDays,stamp){
   for(const x of m.out){if(!byRow.has(x[0]))byRow.set(x[0],[]);byRow.get(x[0]).push(x);}
   return p.rows.map(r=>{
     const a=byRow.get(r.n)||[],unique=values=>[...new Set(values.filter(Boolean))].join('\n');
-    return {row:r.n,values:[unique(a.map(x=>x[4])),unique(a.map(x=>x[6])),unique(a.map(x=>x[7])),
+    return {row:r.n,values:[unique(a.map(x=>x[4]===MTS_REPORT_DOCX.remote?'Найдена в МТС':x[4])),unique(a.map(x=>x[6])),unique(a.map(x=>x[7])),
       unique(a.filter(x=>x[6]).map(x=>[x[6],x[8],x[9],x[10],x[14]].filter(Boolean).join(' · '))),
       checkedDays.has(r.dates[0].date)?'Обход доступных данных завершён':'Обход не завершён',stamp]};
   });

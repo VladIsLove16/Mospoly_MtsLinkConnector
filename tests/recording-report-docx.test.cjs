@@ -84,10 +84,11 @@ test('existing report recheck reads only missing and unchecked rows, including o
  ['1','Иванов','Базы данных','2026-11-04','Не найдено в проверенных источниках'],
  ['1','Иванов','Базы данных','2026-11-05','Кандидат — проверить'],
  ['1','Иванов','Базы данных','2026-11-06','Поиск не завершён / не выполнен'],
- ['2','Петров','Математика','2026-11-07','Не найдено в реестре']];
+ ['2','Петров','Математика','2026-11-07','Не найдено в реестре'],
+ ['2','Петров','Математика','2026-11-08','Поиск МТС не завершён / не выполнен']];
  const p=c.mtsReportRecheckPlan_(v);
- assert.equal(JSON.stringify(p.rows.map(r=>r.n)),JSON.stringify([7,9,10]));
- assert.equal(p.from,'2026-11-04');assert.equal(p.to,'2026-11-07');
+ assert.equal(JSON.stringify(p.rows.map(r=>r.n)),JSON.stringify([7,9,10,11]));
+ assert.equal(p.from,'2026-11-04');assert.equal(p.to,'2026-11-08');
  assert.throws(()=>c.mtsReportRecheckPlan_([['МТС Записи']]),/Откройте/);
 });
 test('existing report results preserve row mapping and all matched record IDs',()=>{
