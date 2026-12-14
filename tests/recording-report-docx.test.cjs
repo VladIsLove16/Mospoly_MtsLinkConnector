@@ -76,3 +76,27 @@ test('verified record ID proves existence even without a viewer URL',()=>{
  const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
  assert.equal(m.remote,1);assert.equal(m.exact,1);assert.equal(m.out[0][7],'');assert.match(m.out[0][14],/ссылка просмотра не получена/);
 });
+
+test('existing report recheck reads only missing and unchecked rows, including old report statuses',()=>{
+ c.mtsWorkHistoryLocalDay_=v=>String(v||'').slice(0,10);
+ const v=[['Сверка отчёта РТК ИТ'],[],[],[],['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки'],
+ ['1','Иванов','Базы данных','2026-11-03','Совпадение по реквизитам'],
+ ['1','Иванов','Базы данных','2026-11-04','Не найдено в проверенных источниках'],
+ ['1','Иванов','Базы данных','2026-11-05','Кандидат — проверить'],
+ ['1','Иванов','Базы данных','2026-11-06','Поиск не завершён / не выполнен'],
+ ['2','Петров','Математика','2026-11-07','Не найдено в реестре']];
+ const p=c.mtsReportRecheckPlan_(v);
+ assert.equal(JSON.stringify(p.rows.map(r=>r.n)),JSON.stringify([7,9,10]));
+ assert.equal(p.from,'2026-11-04');assert.equal(p.to,'2026-11-07');
+ assert.throws(()=>c.mtsReportRecheckPlan_([['МТС Записи']]),/Откройте/);
+});
+test('existing report results preserve row mapping and all matched record IDs',()=>{
+ const f=reportFixture();f.p.rows[0].n=8;
+ f.p.rows[0].dates=[{date:f.day,yellow:false}];
+ const records=[{id:'12',day:f.day,teacher:f.teacher,subject:f.subject,remoteVerified:true,outsideRegistry:true,link:'https://my.mts-link.ru/12'},
+ {id:'13',day:f.day,teacher:f.teacher,subject:f.subject,remoteVerified:true,outsideRegistry:true,link:'https://my.mts-link.ru/13'}];
+ const days=new Set([f.day]),m=c.mtsReportMatch_(f.p,records,f.sessions,days);
+ const r=c.mtsReportRecheckResults_(f.p,m,days,'14.12.2026 15:00:00');
+ assert.equal(r.length,1);assert.equal(r[0].row,8);assert.equal(r[0].values[1],'12\n13');
+ assert.match(r[0].values[0],/Найдена в МТС/);
+});
