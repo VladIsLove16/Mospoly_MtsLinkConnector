@@ -40,6 +40,7 @@ function onOpen(){
     .addItem('Очередь конвертаций — обновить', 'mtsLogged_mtsOrgQueueOpen')
     .addItem('Открыть обзор нагрузки', 'mtsLogged_mtsWorkloadOverviewView')
     .addItem('Открыть единый реестр записей', 'mtsLogged_mtsWorkloadRegistryView')
+    .addItem('Сверить отчёт DOCX с записями', 'mtsLogged_mtsReportDocxDialog')
     .addSubMenu(ui.createMenu('Состояние фоновых задач')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Статус сверки длительности','mtsLogged_mtsRecDurationRepairStatusFromMenu')
@@ -710,3 +711,5 @@ function mtsMenuOpenSheet_(name){
   if(!sh)throw Error('Лист «'+name+'» ещё не создан.');
   book.setActiveSheet(sh);return {opened:true};
 }
+
+function mtsLogged_mtsReportDocxDialog(){return mtsMenuAuditRun_('Мониторинг','Сверить отчёт DOCX с записями',()=>mtsReportDocxDialog_(),true);}
