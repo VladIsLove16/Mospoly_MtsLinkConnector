@@ -45,3 +45,44 @@ test('long scan and apply are distinct HTML callbacks, with no suspended modal p
  const scan=src.slice(src.indexOf('function mtsMeetingReplaceScan('),src.indexOf('function mtsMeetingReplaceSafe_'));
  assert.doesNotMatch(scan,/SpreadsheetApp\./);
 });
+
+test('HTTP 502 at a nonzero offset rescans smaller nonoverlapping periods without losing or doubling records',()=>{
+ const c=fixture(),calls=[],r=(id,sid='10')=>({id,eventSession:{id:sid},createAt:'2026-11-07 15:00:00'});
+ const data={
+  '2026-11-01/2026-11-04/0':[r('1')],
+  '2026-11-01/2026-11-02/0':[r('1')],
+  '2026-11-01/2026-11-02/1':[],
+  '2026-11-03/2026-11-04/0':[r('2'),r('3','99')],
+  '2026-11-03/2026-11-04/2':[]
+ };
+ const result=c.mtsMeetingReplaceInventory_('2026-11-01','2026-11-04',new Map([['10',{}]]),Date.now()+10000,(_method,route)=>{
+  const q=new URLSearchParams(route.split('?')[1]),key=[q.get('from').slice(0,10),q.get('to').slice(0,10),q.get('offset')].join('/');
+  calls.push(key);assert.equal(q.get('limit'),'250');
+  if(key==='2026-11-01/2026-11-04/1')throw Error('API HTTP 502 [records]: <!DOCTYPE html>');
+  assert.ok(Object.hasOwn(data,key),key);return data[key];
+ },()=>{throw Error('unexpected sleep');});
+ assert.deepEqual(Array.from(result,x=>x.id),['1','2']);
+ assert.deepEqual(calls,['2026-11-01/2026-11-04/0','2026-11-01/2026-11-04/1','2026-11-01/2026-11-02/0','2026-11-01/2026-11-02/1','2026-11-03/2026-11-04/0','2026-11-03/2026-11-04/2']);
+});
+test('single-day transient error retries the identical page; persistent failure is not a successful empty inventory',()=>{
+ const c=fixture(),calls=[],delays=[],r={id:'1',eventSession:{id:'10'},createAt:'2026-11-07'};
+ const result=c.mtsMeetingReplaceInventory_('2026-11-07','2026-11-07',new Map([['10',{}]]),Date.now()+10000,(_method,q)=>{
+  calls.push(q);if(calls.length===1)return [r];if(calls.length===2)throw Error('API HTTP 502: <html>');return [];
+ },ms=>delays.push(ms));
+ assert.deepEqual(Array.from(result,x=>x.id),['1']);assert.equal(calls[1],calls[2]);assert.deepEqual(delays,[1000]);
+ assert.throws(()=>c.mtsMeetingReplaceInventory_('2026-11-07','2026-11-07',new Map(),Date.now()+10000,()=>{throw Error('API HTTP 502: <html>');},()=>{}),e=>/HTTP 502.*2026-11-07.*смещение 0.*ссылка не заменена/.test(e.message)&&!e.message.includes('<html>'));
+});
+test('scan checkpoints complete weekly ranges and only enters ready after the last interval',()=>{
+ const c=fixture(),calls=[];
+ let p={phase:'scan',from:'2026-10-20',to:'2026-10-29',old:{sessionId:'10'},next:{sessionId:'20'},existing:['1']};
+ c.mtsMeetingReplaceLoad_=(_token,phase)=>{assert.equal(p.phase,phase);return JSON.parse(JSON.stringify(p));};
+ c.mtsMeetingReplaceSave_=(_token,value)=>{p=JSON.parse(JSON.stringify(value));};
+ c.mtsRecSourceFields_=()=>({});
+ c.mtsMeetingReplaceInventory_=(a,b)=>{calls.push([a,b]);return [{id:String(calls.length),eventSession:{id:calls.length===1?'10':'20'},createAt:a}];};
+ const first=c.mtsMeetingReplaceScan('token');
+ assert.equal(first.pending,true);assert.equal(first.checkedThrough,'2026-10-26');assert.equal(p.phase,'scan');
+ assert.equal(p.nextDay,'2026-10-27');
+ const final=c.mtsMeetingReplaceScan('token');
+ assert.equal(final.pending,undefined);assert.equal(final.old,1);assert.equal(final.replacement,1);assert.equal(final.missing,1);assert.equal(p.phase,'ready');
+ assert.deepEqual(calls,[['2026-10-20','2026-10-26'],['2026-10-27','2026-10-29']]);
+});
