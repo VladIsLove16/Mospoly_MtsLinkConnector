@@ -1,8 +1,12 @@
-name: Deploy Apps Script (manual production release)
+name: Deploy Apps Script to production
 
-# Production MUST NOT deploy on push/merge. Check, release and rollback are
-# separate explicit operations, bound to an exact SHA on main's history.
+# Automatically publish the current main revision after successful TEST read-back.
+# Manual check, publish and rollback remain available.
 on:
+  workflow_run:
+    workflows: ['Deploy Apps Script to test']
+    types: [completed]
+    branches: [main]
   issues:
     types: [opened]
   workflow_dispatch:
@@ -28,11 +32,15 @@ concurrency:
 
 jobs:
   production:
-    # Only an explicit new issue from the repository owner can request a release.
-    # Do not trust issue titles, author_association alone, or arbitrary write access.
+    # Accept only successful main push TEST runs or the existing manual release paths.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
        (github.event_name == 'issues' &&
         github.event.action == 'opened' &&
         github.event.issue.title == 'MTS production release' &&
@@ -47,6 +55,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Resolve and verify exact permitted revision
         id: release
@@ -55,12 +64,23 @@ jobs:
           MODE: ${{ inputs.mode }}
           APPROVED_SHA: ${{ inputs.approved_sha }}
           REQUEST_BODY: ${{ github.event.issue.body }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
           DEPLOY_ENABLED: ${{ vars.CLASP_DEPLOY_ENABLED }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/main'
           sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_run' ]]; then
+            MODE=publish
+            APPROVED_SHA="$TESTED_SHA"
+            test "$APPROVED_SHA" = "$sha" || {
+              echo '::error::Checked-out revision differs from successful TEST revision'; exit 1;
+            }
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$sha" || {
+              echo '::error::Main advanced after TEST; only the latest main can publish'; exit 1;
+            }
+          fi
           if [[ "$GITHUB_EVENT_NAME" == 'issues' ]]; then
             # Treat the issue as data; never interpolate it into executable shell.
             # An issue must approve precisely the main revision tested in test.
@@ -180,6 +200,11 @@ jobs:
           TARGET_SHA: ${{ steps.release.outputs.sha }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_run' ]]; then
+            test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$TARGET_SHA" || {
+              echo '::error::Main advanced before publication; refusing stale automatic release'; exit 1;
+            }
+          fi
           if test -f "$RUNNER_TEMP/trusted-stamp-build.mjs"; then
             node "$RUNNER_TEMP/trusted-stamp-build.mjs" production "$TARGET_SHA" src/BuildInfo.generated.js
           else
