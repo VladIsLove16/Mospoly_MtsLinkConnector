@@ -53,7 +53,7 @@ function mtsWrApply_(old,r,note,meta,accounts,generation){
   set('Сверка источника',role+'; '+scope+(meta.errors?'; метаданные частичные':'')+'. Отсутствие задания не доказывает отсутствие MP4.');
   return row;
 }
-function mtsWrPage_(sh,s,accounts,deadline){
+function mtsWrPage_(sh,s,accounts,deadline,shouldYield){
   const b=s.recordScan||(s.recordScan={offset:0,seen:0,valid:0,skipped:0,metadataErrors:0});
   if(b.done)return b;
   if((b.requests||0)>=MTS_RECORD_SCAN.maxPages)throw Error('Лимит страниц /records; полнота не подтверждена.');
@@ -69,7 +69,7 @@ function mtsWrPage_(sh,s,accounts,deadline){
   for(let i=0;i<rows.length;i++){const key=rows[i][at('Ключ реестра')];if(!key)continue;if(idx.has(key))throw Error('Повтор ключа реестра.');idx.set(key,i);}
   for(const item of items){
     // Offset advances only for consumed results, even on a partial page.
-    if(consumed&&Date.now()>=stop)break;
+    if(consumed&&(Date.now()>=stop||(shouldYield&&shouldYield())))break;
     consumed++;
     const r=mtsWrRecord_(item,s.history);if(!r){b.skipped++;continue;}
     if(seen.has(r.rid))continue;seen.add(r.rid);b.valid++;

@@ -166,3 +166,22 @@ test('existing 39-column reordered registry migrates by appending only new accou
  assert.equal(writes,1);
  vm.runInContext('MTS_WORKLOAD.headers.splice(0,MTS_WORKLOAD_CANONICAL.length,...MTS_WORKLOAD_CANONICAL)',ctx);
 });
+
+
+test('background import defers a confirmed manual conversion before reading sheets and resumes',()=>{
+  let saved=JSON.stringify({bookId:'book',sheetId:'',source:0,next:42,generation:'g',phase:'running',retries:0});
+  let pending=true,held=false,opened=0,scheduled=[];
+  const c=vm.createContext({
+    PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
+    mtsManualConversionPending_:()=>pending,
+    mtsBulkAllCheckClearTrigger_:()=>{},mtsBulkAllCheckSchedule_:(_h,d)=>scheduled.push(d),
+    SpreadsheetApp:{openById:()=>{opened++;throw Error('test stop');}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),c);
+  assert.equal(c.mtsWorkloadContinue().next,42);
+  assert.equal(opened,0);assert.equal(held,false);assert.equal(scheduled.at(-1),60000);
+  assert.equal(JSON.parse(saved).retries,0);
+  pending=false;c.mtsWorkloadContinue();
+  assert.equal(opened,1);assert.equal(held,false);
+});

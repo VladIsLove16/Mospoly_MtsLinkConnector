@@ -41,3 +41,21 @@ test('short page is not treated as exhausted; cursor advances by consumed record
  ctx.mtsWrPage_(sh,state,accounts);
  assert.equal(state.recordScan.done,true);assert.match(calls[0],/offset=250&limit=500$/);assert.match(calls[1],/offset=251&limit=500$/);
 });
+
+
+test('manual conversion interrupts a long page only after committing consumed records',()=>{
+ const state={generation:'g',history:{from:'2026-11-25',to:'2026-12-09'}};
+ const records=[22,23,24].map(id=>({id,name:'Math',createAt:'2026-12-09 12:00:00',eventSession:{id:33,createUser:{id:20,email:'outside@example.org'}}}));
+ const saved=[],calls=[];
+ ctx.mtsRoomsApi_=(_method,path)=>{calls.push(path);return records.slice(Number(path.match(/offset=(\d+)/)[1]));};
+ ctx.mtsRoomsItems_=x=>x;ctx.mtsWorkHistoryMeta_=()=>meta;ctx.SpreadsheetApp={flush:()=>{}};
+ const sh={getLastRow:()=>9,getMaxRows:()=>1000,getRange:()=>({setNumberFormat:()=>{},setValues:x=>saved.push(...x),setNotes:()=>{}})};
+ ctx.mtsWrPage_(sh,state,accounts,Date.now()+60000,()=>true);
+ assert.equal(state.recordScan.offset,1);assert.equal(state.recordScan.done,false);
+ assert.equal(state.recordScan.previous,'');
+ ctx.mtsWrPage_(sh,state,accounts,Date.now()+60000,()=>false);
+ assert.equal(state.recordScan.offset,3);assert.equal(state.recordScan.done,false);
+ assert.deepEqual(saved.map(x=>x[at('ID записи')]),['22','23','24']);
+ assert.match(calls[1],/offset=1&limit=500$/);
+ ctx.mtsWrPage_(sh,state,accounts);assert.equal(state.recordScan.done,true);
+});

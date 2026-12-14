@@ -386,6 +386,17 @@ function mtsWorkloadContinue(){
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
     s=mtsWorkloadState_();
     if(!s||s.phase!=='running')return {skipped:true};
+    // A confirmed manual conversion takes precedence over this read-only import.
+    // Yield only at persisted checkpoints; never release another worker's lock.
+    const manualPending=()=>typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_();
+    const yieldManual=()=>{
+      if(!manualPending())return false;
+      mtsWorkloadStatusSafe_(sh,'Импорт ожидает ручную конвертацию; продолжится автоматически.');
+      mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+      mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
+      return true;
+    };
+    if(yieldManual())return s;
     // Arm watchdog BEFORE the first Spreadsheet service call.
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,360000);
     const book=SpreadsheetApp.openById(s.bookId);
@@ -404,9 +415,11 @@ function mtsWorkloadContinue(){
       mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий');
       s.forecast=mtsWfRun_(sh,s,book);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
     }
+    if(yieldManual())return s;
     if(s.source<MTS_WORKLOAD.sources.length){
       const started=Date.now();
-      do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
+      do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);
+        if(yieldManual())return s;}
       while(s.source<MTS_WORKLOAD.sources.length&&Date.now()-started<35000);
       mtsWorkloadStatusSafe_(sh,'Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
@@ -417,18 +430,28 @@ function mtsWorkloadContinue(){
         mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
         mtsWorkloadSave_(s);
         const began=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
-        do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
+        do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);
+          if(yieldManual())return s;}
         while(!h.done&&Date.now()-began<25000);
       }
       if(s.history?.done&&!s.recordScan?.done&&Date.now()<executionDeadline-10000){
         const accounts=mtsWorkHistoryAccounts_(book,sh);
         mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0));
-        do{mtsWrPage_(sh,s,accounts,executionDeadline-10000);s.retries=0;mtsWorkloadSave_(s);
-          mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen);}
+        // A 500-record page can itself take minutes. Poll the manual queue
+        // periodically and commit only the consumed part before yielding.
+        let nextProbe=0;
+        const shouldYield=()=>{
+          if(Date.now()<nextProbe)return false;
+          nextProbe=Date.now()+5000;return manualPending();
+        };
+        do{mtsWrPage_(sh,s,accounts,executionDeadline-10000,shouldYield);s.retries=0;mtsWorkloadSave_(s);
+          mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen);
+          if(yieldManual())return s;}
         while(!s.recordScan.done&&Date.now()<executionDeadline-10000);
       }
       if(s.history?.done&&s.recordScan?.done&&Date.now()<executionDeadline-45000){
         if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
+        if(yieldManual())return s;
         // Give the schedule fetch/parse a separate execution budget.
         // Existing local and history data are already checkpointed.
         if(!s.forecast){
@@ -439,6 +462,7 @@ function mtsWorkloadContinue(){
             try{s.pd=mtsWfPdPlan_(book);}catch(e){s.pd=null;s.pdError=String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200);}
             s.pdChecked=true;mtsWorkloadSave_(s);
           }
+          if(yieldManual())return s;
           mtsWfPdSummary_(sh,s.pd);
           s.pdWeekly=mtsWfPdWeeklySummary_(book,sh,s.pd);
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
