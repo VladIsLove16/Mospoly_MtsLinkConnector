@@ -268,6 +268,42 @@ function mtsMeetingReplaceAppend_(dest,records,ids,d,targets){
   dest.getRange(last+1,1,rows.length,width).setValues(rows);
   return rows.length;
 }
+// Recover an empty sheet left behind by a failed insert/header write.
+function mtsMeetingReplaceAudit_(book){
+  const headers=['Время','Лист','Строка','Дисциплина','Преподаватель','Прежняя ссылка','Прежний аккаунт','Прежнее примечание','Прежняя дата создания','Новая ссылка','Новый аккаунт','eventId','sessionId','Период поиска','Записей найдено','Добавлено','Статус','Прежний eventId','Прежний sessionId','Прежний ownerId'];
+  let audit=book.getSheetByName('МТС Замена ссылок');
+  if(!audit)audit=book.insertSheet('МТС Замена ссылок');
+  const last=audit.getLastRow();
+  if(last===0){
+    if(audit.getMaxColumns()<headers.length)audit.insertColumnsAfter(audit.getMaxColumns(),headers.length-audit.getMaxColumns());
+    audit.getRange(1,1,1,headers.length).setValues([headers]);
+    audit.setFrozenRows(1);
+    SpreadsheetApp.flush();
+  }else{
+    if(audit.getMaxColumns()<17)throw Error('Неизвестный формат журнала замены: недостаточно столбцов.');
+    const width=Math.min(audit.getMaxColumns(),headers.length);
+    const header=audit.getRange(1,1,1,width).getDisplayValues()[0];
+    const clean=v=>String(v||'').trim();
+    // Only repair a partial header if the sheet contains no history and all
+    // populated headings already match the expected positions.
+    if(last===1&&header.every((v,i)=>!clean(v)||clean(v)===headers[i])){
+      if(audit.getMaxColumns()<headers.length)audit.insertColumnsAfter(audit.getMaxColumns(),headers.length-audit.getMaxColumns());
+      audit.getRange(1,1,1,headers.length).setValues([headers]);
+      audit.setFrozenRows(1);
+      SpreadsheetApp.flush();
+    }else{
+      const bad=headers.slice(0,17).findIndex((v,i)=>clean(header[i])!==v);
+      const tail=header.slice(17).findIndex((v,i)=>clean(v)&&clean(v)!==headers[i+17]);
+      if(bad>=0||tail>=0){
+        const i=bad>=0?bad:tail+17;
+        throw Error('Неизвестный формат журнала замены: столбец '+(i+1)+' должен называться «'+headers[i]+'». История не изменена.');
+      }
+      if(audit.getMaxColumns()<headers.length)audit.insertColumnsAfter(audit.getMaxColumns(),headers.length-audit.getMaxColumns());
+      if(headers.slice(17).some((v,i)=>!clean(header[i+17])))audit.getRange(1,18,1,3).setValues([headers.slice(17)]);
+    }
+  }
+  return audit;
+}
 function mtsMeetingReplaceApply(token){
   const p=mtsMeetingReplaceLoad_(token,'ready'),{old,next,row,records}=p,d=p.snapshot.d;
   const index=mtsBulkMeetingIndex_(mtsRoomsListAll_('eventsessions/endless'));
@@ -281,12 +317,7 @@ function mtsMeetingReplaceApply(token){
     mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAssertUnique_(sh,row,map,next,index));
     const ids=mtsMeetingReplaceRead_(()=>mtsMeetingReplaceExisting_(book)),dest=book.getSheetByName(MTS_REC.sheetName);
     if(!dest)throw Error('Нет листа «МТС Записи».');
-    let audit=book.getSheetByName('МТС Замена ссылок');
-    const headers=['Время','Лист','Строка','Дисциплина','Преподаватель','Прежняя ссылка','Прежний аккаунт','Прежнее примечание','Прежняя дата создания','Новая ссылка','Новый аккаунт','eventId','sessionId','Период поиска','Записей найдено','Добавлено','Статус','Прежний eventId','Прежний sessionId','Прежний ownerId'];
-    if(!audit){audit=book.insertSheet('МТС Замена ссылок');audit.getRange(1,1,1,headers.length).setValues([headers]);audit.setFrozenRows(1);}
-    const header=audit.getRange(1,1,1,headers.length).getDisplayValues()[0];
-    if(header[0]!=='Время'||header[16]!=='Статус'||header.slice(17).some((h,i)=>h&&h!==headers[i+17]))throw Error('Неизвестный формат журнала замены.');
-    if(header.slice(17).some(h=>!h))audit.getRange(1,18,1,3).setValues([headers.slice(17)]);
+    const audit=mtsMeetingReplaceAudit_(book);
     audit.appendRow([new Date(),sh.getName(),row,d.title,d.description,d.link,d.account,snapshot.linkNote,snapshot.date,
       next.apiLink,next.ownerEmail,next.eventId,next.sessionId,p.from+' — '+p.to,records.length,0,'Начато',
       old.eventId,old.sessionId,old.ownerId].map(mtsMeetingReplaceSafe_));
