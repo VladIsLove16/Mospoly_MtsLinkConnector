@@ -14,8 +14,16 @@ function prepare(){
  el('status').textContent='Проверяем ссылки и владельцев...';
  google.script.run.withFailureHandler(e=>fail('Проверка встречи',e)).withSuccessHandler(r=>{
  el('status').textContent='Встреча: '+r.title+'\nВладелец: '+r.owner+'\nИщем записи обеих встреч, независимо от владельца...';
- google.script.run.withFailureHandler(e=>fail('Поиск записей',e)).withSuccessHandler(show).mtsMeetingReplaceScan(token);
+ scan();
  }).mtsMeetingReplacePrepare(token,el('link').value,el('from').value);
+}
+function scan(){
+ google.script.run.withFailureHandler(e=>fail('Поиск записей',e)).withSuccessHandler(r=>{
+   if(r.pending){
+     el('status').textContent='Проверены записи по '+r.checkedThrough+' из '+r.to+'\nНайдено: прежняя встреча — '+r.old+', новая — '+r.replacement+'\nПроверяем следующий период...';
+     scan();
+   }else show(r);
+ }).mtsMeetingReplaceScan(token);
 }
 function show(r){
  el('status').textContent='Название в МТС: '+r.title+'\nОписание: '+r.description+'\nВладелец: '+r.owner+'\nID: '+r.eventId+' / '+r.sessionId+'\nСсылка: '+r.link+'\nПериод: '+r.from+' — '+r.to+'\nЗаписей новой встречи: '+r.replacement+'\nПрежней: '+r.old+'\nНовых ID: '+r.missing+'\nПосле подтверждения прежняя ссылка будет сохранена в журнале. Встречи на сервере не изменяются.';
