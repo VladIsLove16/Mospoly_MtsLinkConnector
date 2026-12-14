@@ -105,13 +105,13 @@ function mtsReportExact_(x,r){
   return mtsReportPair_(x)===mtsReportPair_(r)&&!x.sessionOnly&&
     (x.remoteVerified===true||/^https?:\/\//i.test(x.link));
 }
-function mtsReportMatch_(p,records,sessions,checkedDays=new Set()){
+function mtsReportMatch_(p,records,sessions,checkedDays=new Set(),identity=null){
   const out=[],summary=[],exactIds=new Set();let exact=0,remote=0,candidate=0,missing=0,unchecked=0,yellow=0;
   const byDay=new Map();for(const x of records){if(!byDay.has(x.day))byDay.set(x.day,[]);byDay.get(x.day).push(x);}
   for(const r of p.rows){
     let a=0,b=0,c=0,y=0,ar=0,u=0;
     for(const d of r.dates){
-      const same=byDay.get(d.date)||[],eq=x=>mtsReportPair_(x)===mtsReportPair_(r);
+      const pair=mtsReportPair_(r),same=(byDay.get(d.date)||[]).filter(x=>!identity||x.identityPairs?.includes(pair)),eq=x=>mtsReportPair_(x)===pair;
       const matches=same.filter(x=>mtsReportExact_(x,r));
       const possible=same.filter(x=>!matches.includes(x)&&(eq(x)||
         (mtsReportNorm_(x.teacher)&&mtsReportNorm_(x.teacher)===mtsReportNorm_(r.teacher))||
@@ -122,7 +122,7 @@ function mtsReportMatch_(p,records,sessions,checkedDays=new Set()){
         if(matches.some(x=>x.remoteVerified&&x.outsideRegistry)){ar++;remote++;}
         result=MTS_REPORT_DOCX.exact;
       }else if(possible.length){b++;candidate++;result=MTS_REPORT_DOCX.candidate;}
-      else if(checkedDays.has(d.date)){c++;missing++;result=MTS_REPORT_DOCX.missing;selected=[{}];}
+      else if(checkedDays.has(d.date)&&(!identity||identity.byPair.get(pair)?.size)){c++;missing++;result=MTS_REPORT_DOCX.missing;selected=[{}];}
       else{u++;unchecked++;result=MTS_REPORT_DOCX.unchecked;selected=[{}];}
       if(d.yellow){y++;yellow++;}
       for(const x of selected){
@@ -318,7 +318,10 @@ function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now
           const linked=sessions.get(sid)||[],old=historical.get(sid)||[];
           const title=String(x.eventSession?.name||x.name||''),description=String(x.eventSession?.description||'');
           const link=mtsRecSpecificViewerUrl_(x),ev=mtsReportIdentityEvidence_(identity,identity?mtsReportIdentityApiKeys_(x,link):[]);
-          const possible=wanted.filter(r=>ev.pairs.has(mtsReportPair_(r))||[...linked,...old].some(z=>mtsReportPair_(z)===mtsReportPair_(r))||
+          // Strict repeat check: only identities traced to supplied meeting
+          // links are eligible. Text is display context, never a search key.
+          const possible=wanted.filter(r=>identity?ev.pairs.has(mtsReportPair_(r)):
+            [...linked,...old].some(z=>mtsReportPair_(z)===mtsReportPair_(r))||
             (mtsReportNorm_(title)&&mtsReportNorm_(title)===mtsReportNorm_(r.subject))||
             (mtsReportNorm_(description)&&mtsReportNorm_(description)===mtsReportNorm_(r.teacher)));
           if(!possible.length)continue;
@@ -328,16 +331,17 @@ function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now
           const source={id,sid,day,date,teacher:z?.teacher||description,subject:z?.subject||title,link,
             duration:x.duration?mtsRecDurationText_(x.duration):'',status:'MP4 не проверен',
             remoteVerified:verified,sessionOnly:!verified,outsideRegistry:!existing,
-            possiblePairs:possible.map(mtsReportPair_),source:'МТС API · ID сессии '+(sid||'не указан')+(link?'':' · ссылка просмотра не получена')+(ev.matched.length?' · идентификаторы: '+ev.matched.filter(k=>!k.startsWith('url:')).join(', '):'')};
+            possiblePairs:possible.map(mtsReportPair_),identityPairs:identity?possible.map(mtsReportPair_):undefined,source:'МТС API · ID сессии '+(sid||'не указан')+(link?'':' · ссылка просмотра не получена')+(ev.matched.length?' · идентификаторы: '+ev.matched.filter(k=>!k.startsWith('url:')).join(', '):'')};
           if(existing){
             // Do not turn contradictory registry evidence into a confirmed match.
             if(existing.day!==day||existing.sid&&existing.sid!==sid)continue;
             if(verified&&(!existing.teacher||mtsReportNorm_(existing.teacher)===mtsReportNorm_(z.teacher))&&
               (!existing.subject||mtsReportNorm_(existing.subject)===mtsReportNorm_(z.subject))){
               Object.assign(existing,{teacher:z.teacher,subject:z.subject,remoteVerified:true,sessionOnly:false,
-                link:existing.link||link,possiblePairs:source.possiblePairs,source:existing.source+'; '+source.source});
+                link:existing.link||link,possiblePairs:source.possiblePairs,identityPairs:source.identityPairs,source:existing.source+'; '+source.source});
             }else{
               existing.possiblePairs=[...new Set([...(existing.possiblePairs||[]),...source.possiblePairs])];
+              if(identity)existing.identityPairs=[...new Set([...(existing.identityPairs||[]),...source.identityPairs])];
               if(!existing.link&&link)existing.link=link;
             }
             continue;
@@ -476,7 +480,7 @@ function mtsReportRecheckFromMenu(){
   // Empty local map deliberately forces a fresh API lookup for every target
   // date; never treat an old register match as proof of this remote check.
   const a=mtsReportApi_(p,records,master.map,master.historical,deadline,identity);
-  const m=mtsReportMatch_(p,[...records.values()],master.map,a.checkedDays);
+  const m=mtsReportMatch_(p,[...records.values()],master.map,a.checkedDays,identity);
   const results=mtsReportRecheckResults_(p,m,a.checkedDays,Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'),identity);
   if(sh.getLastRow()!==n||JSON.stringify(read())!==JSON.stringify(original)||JSON.stringify(priorRead())!==JSON.stringify(prior))
     throw Error('Исходные строки отчёта изменились во время проверки. Запустите снова.');

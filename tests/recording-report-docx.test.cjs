@@ -161,3 +161,27 @@ test('repeat check preserves already confirmed rows',()=>{
  const p=c.mtsReportRecheckPlan_(v,new Map([[6,'Найдена в МТС']]));
  assert.equal(p.rows.length,1);assert.equal(p.rows[0].n,7);
 });
+
+test('strict link recheck excludes matching titles and names on unrelated rooms',()=>{
+ const f=reportFixture();
+ c.mtsBulkCanonicalLink_=s=>String(s||'').trim().replace(/^https:\/\//,'').toLowerCase();
+ const index=c.mtsReportIdentityIndex_([{teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/j/100/777/session/10'}],[]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[
+ {id:1,createAt:f.day,eventSession:{id:99,name:f.subject,description:f.teacher},link:'https://my.mts-link.ru/100/888/record-new/99'},
+ {id:2,createAt:f.day,eventSession:{id:10,name:'renamed',description:'changed'},link:'https://my.mts-link.ru/900/777/record-new/10'}
+ ]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()+10000,index);
+ assert.equal(a.scanned,2);assert.equal(f.records.has('1'),false);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays,index);
+ assert.equal(m.exact,1);assert.equal(m.missing,1);assert.equal(m.candidate,0);
+});
+test('strict matching cannot reuse a room record for another teacher by text; missing link is unchecked',()=>{
+ const f=reportFixture(),other={n:2,teacher:f.teacher,subject:'Другой предмет',dates:[{date:f.day,yellow:false}]};
+ f.p.rows.push(other);
+ c.mtsBulkCanonicalLink_=s=>String(s||'').replace(/^https:\/\//,'').toLowerCase();
+ const index=c.mtsReportIdentityIndex_([{teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/j/100/777/session/10'}],[]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[{id:2,createAt:f.day,eventSession:{id:10,name:other.subject,description:other.teacher}}]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()+10000,index);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays,index);
+ assert.equal(m.exact,1);assert.equal(m.missing,1);assert.equal(m.unchecked,1);assert.equal(m.candidate,0);
+});
