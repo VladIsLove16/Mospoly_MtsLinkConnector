@@ -106,7 +106,7 @@ function mtsReportMatch_(p,records,sessions){
     let a=0,b=0,c=0,y=0;
     for(const d of r.dates){
       const same=records.filter(x=>x.day===d.date),eq=x=>mtsReportNorm_(x.teacher)===mtsReportNorm_(r.teacher)&&mtsReportNorm_(x.subject)===mtsReportNorm_(r.subject);
-      const matches=same.filter(x=>eq(x)&&/^https?:\/\//i.test(x.link));
+      const matches=same.filter(x=>eq(x)&&!x.sessionOnly&&/^https?:\/\//i.test(x.link));
       const possible=same.filter(x=>!matches.includes(x)&&(eq(x)||mtsReportNorm_(x.teacher)===mtsReportNorm_(r.teacher)||sessions.get(x.sid)?.some(eq)));
       let selected=matches.length?matches:possible,result;
       if(matches.length){a++;exact++;matches.forEach(x=>exactIds.add(x.id));result=MTS_REPORT_DOCX.exact;}
@@ -123,7 +123,7 @@ function mtsReportSessions_(book){
   const sh=book.getSheetByName('ППС и расписание'),map=new Map(),names=new Set();
   if(!sh||sh.getLastRow()<2)return {map,names};
   const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(mtsReportNorm_),ix=k=>h.indexOf(k);
-  if(['преподаватель','дисциплина','ссылка','партнер'].some(k=>ix(k)<0)&&ix('партнёр')<0)throw Error('Не найдены поля ППС.');
+  if(['преподаватель','дисциплина','ссылка'].some(k=>ix(k)<0)||(ix('партнер')<0&&ix('партнёр')<0))throw Error('Не найдены поля ППС.');
   for(const r of sh.getRange(2,1,sh.getLastRow()-1,h.length).getDisplayValues()){
     if(mtsReportNorm_(r[ix('партнер')]||r[ix('партнёр')])!=='ртк ит')continue;
     const teacher=r[ix('преподаватель')],subject=r[ix('дисциплина')],sid=/\/session\/(\d+)/.exec(r[ix('ссылка')]||'')?.[1];
@@ -145,7 +145,7 @@ function mtsReportApi_(p,records,sessions){
       const link=mtsRecSpecificViewerUrl_(x),existing=records.get(id);
       // API record is attributed only through a registered unambiguous meeting.
       if(m.length!==1)continue;
-      const z=m[0],source={id,sid,day,date,teacher:z.teacher,subject:z.subject,link,duration:x.duration?mtsRecDurationText_(x.duration):'',status:'Не проверено',source:'МТС API · ID сессии '+sid};
+      const z=m[0],source={id,sid,day,date,teacher:z.teacher,subject:z.subject,link,duration:x.duration?mtsRecDurationText_(x.duration):'',status:'Не проверено',sessionOnly:true,source:'МТС API · ID сессии '+sid};
       if(existing){if(!existing.link&&link)existing.link=link;continue;}
       records.set(id,source);added++;
     }
