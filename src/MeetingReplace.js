@@ -32,31 +32,62 @@ function mtsMeetingReplaceDate_(value){
     throw Error('Дата должна быть действительной датой ГГГГ-ММ-ДД.');
   return s;
 }
-function mtsMeetingReplaceInventory_(from,to,targets,deadline,api=mtsRoomsApi_){
-  const limit=500,seen=new Set(),records=[];
-  let offset=0;
-  for(let page=0;page<500;page++){
+function mtsMeetingReplaceShiftDay_(day,delta){
+  return new Date(Date.parse(day+'T00:00:00Z')+delta*86400000).toISOString().slice(0,10);
+}
+function mtsMeetingReplaceInventory_(from,to,targets,deadline,api=mtsRoomsApi_,sleep=ms=>Utilities.sleep(ms)){
+  const limit=250,records=[],seen=new Set();let pages=0;
+  function guard(){
     if(Date.now()>deadline)throw Error('Полный поиск не завершён: лимит времени. Ссылка не заменена.');
-    const route='records?from='+encodeURIComponent(from+' 00:00:00')+
-      '&to='+encodeURIComponent(to+' 23:59:59')+'&limit='+limit+'&offset='+offset;
-    const batch=mtsRoomsItems_(api('get',route,undefined,{retry429:false}));
-    if(batch.length>limit)throw Error('API нарушил лимит страницы.');
-    if(!batch.length)return records;
-    for(const record of batch){
-      const id=mtsMeetingReplaceId_(record?.id);
-      if(!id||seen.has(id))throw Error('Повторный или неверный ID в API; полнота не подтверждена.');
-      seen.add(id);
-      const sid=String(record.eventSession?.id||'');
-      if(!targets.has(sid))continue;
-      if([true,1,'true','1'].includes(record.isDeleted))continue;
-      const date=String(record.createAt||record.createdAt||'');
-      if(!date||!mtsWorkHistoryLocalDay_(date))throw Error('У записи '+id+' отсутствует распознанная дата.');
-      records.push(record);
-    }
-    // A short page may be a server cap, not the end of the inventory.
-    offset+=batch.length;
+    if(++pages>500)throw Error('Полный поиск не завершён: лимит страниц. Ссылка не заменена.');
   }
-  throw Error('Полный поиск не завершён: лимит страниц. Ссылка не заменена.');
+  function scan(a,b){
+    const localSeen=new Set(),localRecords=[];let offset=0;
+    for(;;){
+      const route='records?from='+encodeURIComponent(a+' 00:00:00')+
+        '&to='+encodeURIComponent(b+' 23:59:59')+'&limit='+limit+'&offset='+offset;
+      let batch;
+      for(let attempt=0;;attempt++){
+        guard();
+        try{batch=mtsRoomsItems_(api('get',route,undefined,{retry429:false}));break;}
+        catch(e){
+          const status=/\bHTTP\s+(408|429|500|502|503|504)\b/i.exec(String(e.message||e));
+          if(!status)throw e;
+          // Discard the unfinished interval before splitting; never skip a failed page.
+          if(a!==b&&status[1]!=='429'){
+            const middle=mtsMeetingReplaceShiftDay_(a,Math.floor((Date.parse(b)-Date.parse(a))/172800000));
+            scan(a,middle);scan(mtsMeetingReplaceShiftDay_(middle,1),b);return;
+          }
+          if(attempt>=2||Date.now()+1000*(attempt+1)>deadline)
+            throw Error('МТС Линк временно не отвечает (HTTP '+status[1]+'). Период '+a+' — '+b+
+              ', смещение '+offset+'. Проверка не завершена; ссылка не заменена.');
+          sleep(1000*(attempt+1));
+        }
+      }
+      if(batch.length>limit)throw Error('API нарушил лимит страницы.');
+      if(!batch.length){
+        for(const id of localSeen){
+          if(seen.has(id))throw Error('Повторный ID между периодами API; полнота не подтверждена.');
+          seen.add(id);
+        }
+        records.push(...localRecords);return;
+      }
+      for(const record of batch){
+        const id=mtsMeetingReplaceId_(record?.id);
+        if(!id||localSeen.has(id))throw Error('Повторный или неверный ID в API; полнота не подтверждена.');
+        localSeen.add(id);
+        const sid=String(record.eventSession?.id||'');
+        if(!targets.has(sid))continue;
+        if([true,1,'true','1'].includes(record.isDeleted))continue;
+        const date=String(record.createAt||record.createdAt||'');
+        if(!date||!mtsWorkHistoryLocalDay_(date))throw Error('У записи '+id+' отсутствует распознанная дата.');
+        localRecords.push(record);
+      }
+      // A short page may be a server cap, not the end of the inventory.
+      offset+=batch.length;
+    }
+  }
+  scan(from,to);return records;
 }
 function mtsMeetingReplaceExisting_(book){
   const ids=new Set();
@@ -167,13 +198,23 @@ function mtsMeetingReplacePrepare(token,link,from){
 }
 function mtsMeetingReplaceScan(token){
   const p=mtsMeetingReplaceLoad_(token,'scan'),targets=new Map([[p.old.sessionId,p.old],[p.next.sessionId,p.next]]);
-  // This long callback performs no SpreadsheetApp operations.
-  const records=mtsMeetingReplaceInventory_(p.from,p.to,targets,Date.now()+220000).map(r=>({
-    id:String(r.id),sid:String(r.eventSession.id),date:String(r.createAt||r.createdAt||''),
-    name:String(r.name||''),fields:mtsRecSourceFields_(r)}));
+  // One bounded calendar interval per HTML callback; no SpreadsheetApp operations.
+  const from=p.nextDay||p.from,weekEnd=mtsMeetingReplaceShiftDay_(from,6),to=weekEnd<p.to?weekEnd:p.to;
+  const records=p.records||[],ids=new Set(records.map(r=>r.id));
+  const batch=mtsMeetingReplaceInventory_(from,to,targets,Date.now()+220000);
+  for(const r of batch){
+    const id=String(r.id);
+    if(ids.has(id))throw Error('Повторный ID записи между периодами API; полнота не подтверждена.');
+    ids.add(id);records.push({id,sid:String(r.eventSession.id),date:String(r.createAt||r.createdAt||''),
+      name:String(r.name||''),fields:mtsRecSourceFields_(r)});
+  }
   const count=sid=>records.filter(r=>r.sid===sid).length;
+  if(to<p.to){
+    mtsMeetingReplaceSave_(token,{...p,records,nextDay:mtsMeetingReplaceShiftDay_(to,1)});
+    return {pending:true,checkedThrough:to,to:p.to,old:count(p.old.sessionId),replacement:count(p.next.sessionId)};
+  }
   const existing=new Set(p.existing),missing=records.filter(r=>!existing.has(r.id)).length;
-  delete p.existing;
+  delete p.existing;delete p.nextDay;
   mtsMeetingReplaceSave_(token,{...p,phase:'ready',records});
   return {old:count(p.old.sessionId),replacement:count(p.next.sessionId),missing,from:p.from,to:p.to,
     owner:p.next.ownerEmail,title:p.next.title,description:p.next.description,link:p.next.apiLink,
