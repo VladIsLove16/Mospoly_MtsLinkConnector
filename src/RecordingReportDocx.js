@@ -305,23 +305,41 @@ const MTS_REPORT_RECHECK=Object.freeze({col:30,headers:[
   'Повторная проверка МТС','ID найденных записей','Ссылки на записи МТС',
   'Реквизиты найденных записей','Полнота проверки даты','Время проверки, МСК']});
 function mtsReportRecheckPlan_(v){
-  const header=['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки'];
-  if(v[0]?.[0]!=='Сверка отчёта РТК ИТ'||!header.every((k,i)=>v[4]?.[i]===k))
+  // Both the original manually generated November report and the newer
+  // DOCX-generated sheets have this title prefix but different header rows.
+  if(!/^сверка отчета ртк ит(?:\s|$)/.test(mtsReportNorm_(v[0]?.[0])))
     throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
-  const rows=[];
-  for(let i=5;i<v.length;i++){
-    const x=v[i],status=mtsReportNorm_(x[4]);
+  const required=['фио по справке','дисциплина по справке','дата занятия','результат сверки'];
+  const candidates=[];
+  for(let i=1;i<Math.min(v.length,20);i++){
+    const h=v[i].map(mtsReportNorm_),num=h.findIndex(x=>/^№(?:\s+(?:в\s+)?справк[еи])?$/.test(x));
+    if(num<0||!required.every(k=>h.filter(x=>x===k).length===1))continue;
+    const [teacher,subject,date,status]=required.map(k=>h.indexOf(k)),yellow=h.findIndex(x=>/^желтым в docx$/.test(x));
+    candidates.push({headerRow:i+1,num,teacher,subject,date,status,yellow});
+  }
+  if(candidates.length!==1)throw Error('Не найдена однозначная строка заголовков сверки РТК ИТ (ФИО, дисциплина, дата, результат).');
+  const h=candidates[0],rows=[];
+  for(let i=h.headerRow;i<v.length;i++){
+    const x=v[i],status=mtsReportNorm_(x[h.status]);
     if(!/^не найдено(?:\s|$)/.test(status)&&!/^поиск(?: мтс)? не заверш[её]н(?:\s|$)/.test(status))continue;
-    const day=mtsWorkHistoryLocalDay_(x[3]);
-    if(!/^\d+$/.test(String(x[0]))||!String(x[1]||'').trim()||!String(x[2]||'').trim()||
+    const day=mtsWorkHistoryLocalDay_(x[h.date]);
+    if(!/^\d+$/.test(String(x[h.num]))||!String(x[h.teacher]||'').trim()||!String(x[h.subject]||'').trim()||
       !/^\d{4}-\d{2}-\d{2}$/.test(day||'')||!Number.isFinite(Date.parse(day))||
       new Date(Date.parse(day)).toISOString().slice(0,10)!==day)
       throw Error('Проверьте реквизиты строки '+(i+1)+' отчёта.');
-    rows.push({n:i+1,teacher:x[1],subject:x[2],dates:[{date:day,yellow:x[5]==='Да'}],note:'',hours:0});
+    rows.push({n:i+1,teacher:x[h.teacher],subject:x[h.subject],dates:[{date:day,yellow:x[h.yellow]==='Да'}],note:'',hours:0});
   }
   if(rows.length>3000)throw Error('Слишком много строк для разовой проверки.');
   const days=rows.map(r=>r.dates[0].date).sort();
-  return {from:days[0],to:days[days.length-1],rows,dateCount:rows.length};
+  return {from:days[0],to:days[days.length-1],rows,dateCount:rows.length,headerRow:h.headerRow};
+}
+function mtsReportRecheckOutputCol_(header,lastCol){
+  const cfg=MTS_REPORT_RECHECK,found=[];
+  for(let i=cfg.col-1;i<=header.length-cfg.headers.length;i++){
+    if(cfg.headers.every((k,j)=>header[i+j]===k))found.push(i+1);
+  }
+  if(found.length>1)throw Error('Найдено несколько блоков повторной проверки; проверьте заголовки.');
+  return found[0]||Math.max(cfg.col,lastCol+1);
 }
 function mtsReportRecheckResults_(p,m,checkedDays,stamp){
   const byRow=new Map();
@@ -340,13 +358,17 @@ function mtsReportRecheckFromMenu(){
   if(n<6)throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
   const original=read(),p=mtsReportRecheckPlan_(original);
   if(!p.rows.length){ui.alert('Нет строк «Не найдено» или «Поиск не завершён / не выполнен».');return {checked:0};}
-  const cfg=MTS_REPORT_RECHECK,width=cfg.headers.length,last=cfg.col+width-1;
+  const cfg=MTS_REPORT_RECHECK,width=cfg.headers.length,hr=p.headerRow;
+  const lastCol=sh.getLastColumn(),header=sh.getRange(hr,1,1,lastCol).getDisplayValues()[0];
+  const col=mtsReportRecheckOutputCol_(header,lastCol),last=col+width-1;
   const verifyOutput=()=>{
-    if(sh.getMaxColumns()<cfg.col)return;
-    const w=Math.min(width,sh.getMaxColumns()-cfg.col+1);
-    const v=sh.getRange(5,cfg.col,Math.max(1,sh.getLastRow()-4),w).getDisplayValues();
-    if(v[0].every((x,i)=>x===cfg.headers[i])&&w===width)return;
-    if(v.some(r=>r.some(Boolean)))throw Error('Столбцы AD:AI заняты другими данными. Проверка не перезаписывает их.');
+    if(sh.getMaxColumns()<col)return;
+    const w=Math.min(width,sh.getMaxColumns()-col+1);
+    const range=sh.getRange(1,col,Math.max(hr,sh.getLastRow()),w);
+    const v=range.getDisplayValues();
+    if(w===width&&cfg.headers.every((x,i)=>v[hr-1][i]===x))return;
+    if(v.some(r=>r.some(Boolean))||range.getFormulas().some(r=>r.some(Boolean)))
+      throw Error('Столбцы результатов заняты другими данными. Проверка не перезаписывает их.');
   };
   verifyOutput();
   const master=mtsReportSessions_(book),records=new Map();
@@ -360,19 +382,19 @@ function mtsReportRecheckFromMenu(){
   verifyOutput();
   if(sh.getMaxColumns()<last)sh.insertColumnsAfter(sh.getMaxColumns(),last-sh.getMaxColumns());
   const safe=v=>typeof v==='string'&&/^[=+\-@]/.test(v)?"'"+v:v;
-  sh.getRange(5,cfg.col,1,width).setValues([cfg.headers]).setFontWeight('bold').setBackground('#e4ebf3').setWrap(true);
+  sh.getRange(hr,col,1,width).setValues([cfg.headers]).setFontWeight('bold').setBackground('#e4ebf3').setWrap(true);
   // Only target rows are written. Adjacent runs are batched.
   for(let i=0;i<results.length;){
     let j=i+1;while(j<results.length&&results[j].row===results[j-1].row+1)j++;
-    sh.getRange(results[i].row,cfg.col,j-i,width).setNumberFormat('@')
+    sh.getRange(results[i].row,col,j-i,width).setNumberFormat('@')
       .setValues(results.slice(i,j).map(x=>x.values.map(safe))).setWrap(true);
     i=j;
   }
-  [240,150,360,360,210,160].forEach((w,i)=>sh.setColumnWidth(cfg.col+i,w));
-  sh.setActiveRange(sh.getRange(results[0].row,cfg.col,1,width));
+  [240,150,360,360,210,160].forEach((w,i)=>sh.setColumnWidth(col+i,w));
+  sh.setActiveRange(sh.getRange(results[0].row,col,1,width));
   ui.alert('Повторная проверка МТС: '+p.rows.length+' строк. Найдено: '+m.exact+
     '; кандидаты: '+m.candidate+'; не найдено: '+m.missing+'; поиск не завершён: '+m.unchecked+
-    '. Дат проверено '+a.checkedDays.size+'/'+a.totalDays+'. Результаты AD:AI. Исходная сводка не изменена.'+
+    '. Дат проверено '+a.checkedDays.size+'/'+a.totalDays+'. Результаты в столбцах '+sh.getRange(hr,col,1,width).getA1Notation()+'. Исходная сводка не изменена.'+
     (a.error?'\nОшибка API: '+a.error:''));
   return {checked:p.rows.length,exact:m.exact,candidate:m.candidate,missing:m.missing,unchecked:m.unchecked,complete:a.complete};
 }

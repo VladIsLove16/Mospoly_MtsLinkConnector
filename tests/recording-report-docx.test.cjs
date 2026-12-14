@@ -101,3 +101,21 @@ test('existing report results preserve row mapping and all matched record IDs',(
  assert.equal(r.length,1);assert.equal(r[0].row,8);assert.equal(r[0].values[1],'12\n13');
  assert.match(r[0].values[0],/Найдена в МТС/);
 });
+
+test('legacy November report title, row eight, number heading and yellow column P',()=>{
+ c.mtsWorkHistoryLocalDay_=v=>{const m=/^(\d\d)\.(\d\d)\.(\d{4})$/.exec(v);return m?m[3]+'-'+m[2]+'-'+m[1]:String(v||'').slice(0,10);};
+ const v=[['Сверка отчёта РТК ИТ за ноябрь 2026 · реестры МТС'],['Источник: справка'],[],[],[],[],[],
+ ['№ в справке','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки','ID записи','Ссылка на запись МТС','ФИО в реестре','Дисциплина в реестре','Дата записи','Длительность видео','Статус MP4','Яндекс','Источник и строка','Примечание из справки','Жёлтым в DOCX'],
+ ['8','Иванов','BackEnd-разработка','03.11.2026','Не найдено в реестрах','','','','','','','','','','Нет в расписании','Да'],
+ ['8','Иванов','BackEnd-разработка','10.11.2026','Совпадение по реквизитам','123']];
+ const p=c.mtsReportRecheckPlan_(v);
+ assert.equal(p.headerRow,8);assert.equal(p.rows.length,1);assert.equal(p.rows[0].n,9);
+ assert.equal(p.rows[0].dates[0].date,'2026-11-03');assert.equal(p.rows[0].dates[0].yellow,true);
+});
+test('recheck output uses free columns after legacy summary and reuses an existing exact block',()=>{
+ const header=Array(35).fill('');header[34]='existing summary';
+ assert.equal(c.mtsReportRecheckOutputCol_(header,35),36);
+ assert.equal(c.mtsReportRecheckOutputCol_([],29),30);
+ const names=['Повторная проверка МТС','ID найденных записей','Ссылки на записи МТС','Реквизиты найденных записей','Полнота проверки даты','Время проверки, МСК'];
+ assert.equal(c.mtsReportRecheckOutputCol_([...header,...names],41),36);
+});
