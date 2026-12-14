@@ -72,7 +72,8 @@ function onOpen(){
       .addItem('Создать — выделенные', 'mtsLogged_mtsBulkCreateSelected')
       .addItem('Создать — весь лист', 'mtsLogged_mtsBulkCreateAll')
       .addItem('Привязать существующие — выделенные', 'mtsLogged_mtsBulkBindSelected')
-      .addItem('Привязать существующие — весь лист', 'mtsLogged_mtsBulkBindAll'))
+      .addItem('Привязать существующие — весь лист', 'mtsLogged_mtsBulkBindAll')
+      .addItem('Заменить ссылку существующей встречей и найти записи', 'mtsLogged_mtsMeetingReplaceFromMenu'))
     .addSubMenu(ui.createMenu('Сверка с МТС Линк — только чтение')
       .addItem('Сверить встречи — выделенные', 'mtsLogged_mtsMeetingsPreviewSelected')
       .addItem('Сверить встречи — весь лист', 'mtsLogged_mtsMeetingsPreviewAll'))
@@ -716,3 +717,5 @@ function mtsMenuOpenSheet_(name){
 function mtsLogged_mtsReportDocxDialog(){return mtsMenuAuditRun_('Мониторинг','Сверить отчёт DOCX с записями',()=>mtsReportDocxDialog_(),true);}
 
 function mtsLogged_mtsReportRecheckFromMenu(){return mtsMenuAuditRun_('Мониторинг','Перепроверить ненайденные записи на листе',()=>mtsReportRecheckFromMenu(),true);}
+
+function mtsLogged_mtsMeetingReplaceFromMenu(){return mtsMenuAuditRun_('Замена ссылки встречи','Заменить ссылку существующей встречей и найти записи',()=>mtsMeetingReplaceFromMenu());}
