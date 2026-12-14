@@ -105,13 +105,13 @@ function mtsReportExact_(x,r){
   return mtsReportPair_(x)===mtsReportPair_(r)&&!x.sessionOnly&&
     (x.remoteVerified===true||/^https?:\/\//i.test(x.link));
 }
-function mtsReportMatch_(p,records,sessions,checkedDays=new Set()){
+function mtsReportMatch_(p,records,sessions,checkedDays=new Set(),identity=null){
   const out=[],summary=[],exactIds=new Set();let exact=0,remote=0,candidate=0,missing=0,unchecked=0,yellow=0;
   const byDay=new Map();for(const x of records){if(!byDay.has(x.day))byDay.set(x.day,[]);byDay.get(x.day).push(x);}
   for(const r of p.rows){
     let a=0,b=0,c=0,y=0,ar=0,u=0;
     for(const d of r.dates){
-      const same=byDay.get(d.date)||[],eq=x=>mtsReportPair_(x)===mtsReportPair_(r);
+      const pair=mtsReportPair_(r),same=(byDay.get(d.date)||[]).filter(x=>!identity||x.identityPairs?.includes(pair)),eq=x=>mtsReportPair_(x)===pair;
       const matches=same.filter(x=>mtsReportExact_(x,r));
       const possible=same.filter(x=>!matches.includes(x)&&(eq(x)||
         (mtsReportNorm_(x.teacher)&&mtsReportNorm_(x.teacher)===mtsReportNorm_(r.teacher))||
@@ -122,7 +122,7 @@ function mtsReportMatch_(p,records,sessions,checkedDays=new Set()){
         if(matches.some(x=>x.remoteVerified&&x.outsideRegistry)){ar++;remote++;}
         result=MTS_REPORT_DOCX.exact;
       }else if(possible.length){b++;candidate++;result=MTS_REPORT_DOCX.candidate;}
-      else if(checkedDays.has(d.date)){c++;missing++;result=MTS_REPORT_DOCX.missing;selected=[{}];}
+      else if(checkedDays.has(d.date)&&(!identity||identity.byPair.get(pair)?.size)){c++;missing++;result=MTS_REPORT_DOCX.missing;selected=[{}];}
       else{u++;unchecked++;result=MTS_REPORT_DOCX.unchecked;selected=[{}];}
       if(d.yellow){y++;yellow++;}
       for(const x of selected){
@@ -200,15 +200,110 @@ function mtsReportDateRanges_(days){
   }
   return ranges;
 }
-function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now()+MTS_REPORT_DOCX.maxMs){
-  const need=mtsReportUnresolved_(p,records),checkedDays=new Set();let added=0,pages=0,error='';
+// Candidate-only identity graph. A routing number in a URL is not assumed
+// to be the API eventId; keep them separate. Owner aliases are never keys.
+// Alternate spreadsheet links may be stale or misplaced, so they cannot
+// by themselves confirm the identity of a lecturer.
+function mtsReportIdentityId_(v){const s=String(v??'').trim();return /^\d+$/.test(s)?s:'';}
+function mtsReportIdentityLink_(link){
+  const u=mtsBulkCanonicalLink_(link);
+  if(!/^(?:[a-z0-9-]+\.)*(?:mts-link\.ru|webinar\.ru)\//.test(u))return [];
+  const keys=['url:'+u],m=/\/(?:j\/)?[^/]+\/(\d+)(?:\/session\/(\d+)|\/record-new\/(\d+)(?:\/record-file\/\d+)?)?$/.exec(u);
+  if(m){keys.push('room:'+m[1]);if(m[2])keys.push('session:'+m[2]);}
+  return keys;
+}
+function mtsReportIdentityApiKeys_(x,viewer){
+  const session=x.eventSession||{},id=mtsReportIdentityId_(session.id),event=mtsReportIdentityId_(session.eventId??session.event?.id??x.eventId);
+  return [...new Set([...(id?['session:'+id]:[]),...(event?['event:'+event]:[]),
+    ...mtsReportIdentityLink_(session.link),...mtsReportIdentityLink_(viewer)])];
+}
+function mtsReportIdentityIndex_(masterRows,historyRows){
+  const graph=new Map(),assignments=[];
+  const join=keys=>{
+    const a=[...new Set(keys.filter(Boolean))];if(!a.length)return [];
+    for(const k of a)if(!graph.has(k))graph.set(k,new Set());
+    for(const k of a.slice(1)){graph.get(a[0]).add(k);graph.get(k).add(a[0]);}
+    return a;
+  };
+  const idKey=(kind,v)=>{const s=mtsReportIdentityId_(v);return s?kind+':'+s:'';};
+  for(const z of masterRows){
+    const pair=mtsReportPair_(z);
+    if(!mtsReportNorm_(z.teacher)||!mtsReportNorm_(z.subject))continue;
+    const keys=join([...mtsReportIdentityLink_(z.link),idKey('session',z.sessionId),idKey('event',z.eventId)]);
+    if(keys.length)assignments.push({pair,keys});
+    // An alternative link is a separate hypothesis, not proof the two
+    // meetings are identical. In particular do not merge two rooms merely
+    // because they were pasted into the same row of the roster.
+    for(const link of z.alternates||[]){
+      const a=join(mtsReportIdentityLink_(link));if(a.length)assignments.push({pair,keys:a});
+    }
+  }
+  for(const z of historyRows){
+    if(mtsReportNorm_(z.status)!=='готово')continue;
+    const a=mtsReportIdentityLink_(z.oldLink),b=mtsReportIdentityLink_(z.newLink);
+    if(!a.length||!b.length)continue;
+    join([...a,...b,idKey('session',z.sessionId),idKey('event',z.eventId)]);
+  }
+  const byKey=new Map(),byPair=new Map();
+  for(const a of assignments){
+    const seen=new Set(),pending=[...a.keys];
+    while(pending.length){
+      const k=pending.pop();if(seen.has(k))continue;seen.add(k);
+      for(const next of graph.get(k)||[])if(!seen.has(next))pending.push(next);
+    }
+    if(!byPair.has(a.pair))byPair.set(a.pair,new Set());
+    for(const k of seen){
+      byPair.get(a.pair).add(k);
+      if(!byKey.has(k))byKey.set(k,new Set());
+      byKey.get(k).add(a.pair);
+    }
+  }
+  return {byKey,byPair};
+}
+function mtsReportIdentityFromBook_(book){
+  const sh=book.getSheetByName('ППС и расписание'),masters=[],history=[];
+  if(sh&&sh.getLastRow()>1){
+    const width=sh.getLastColumn(),n=sh.getLastRow()-1,h=sh.getRange(1,1,1,width).getDisplayValues()[0].map(mtsReportNorm_),ix=k=>h.indexOf(k);
+    if(['преподаватель','дисциплина','ссылка'].some(k=>ix(k)<0))throw Error('Не найдены поля ППС для проверки ссылок.');
+    const alt=h.map((x,i)=>x==='постоянная ссылка'?i:-1).filter(i=>i>=0);
+    const notes=sh.getRange(2,ix('ссылка')+1,n,1).getNotes();
+    for(const [i,r] of sh.getRange(2,1,n,width).getDisplayValues().entries()){
+      const link=r[ix('ссылка')],z={teacher:r[ix('преподаватель')],subject:r[ix('дисциплина')],link,alternates:alt.map(j=>r[j])};
+      const note=notes[i]?.[0]||'';
+      if(typeof MTS_ROOMS!=='undefined'&&note.startsWith(MTS_ROOMS.statePrefix)){
+        try{const state=JSON.parse(note.slice(MTS_ROOMS.statePrefix.length));
+          if(mtsBulkCanonicalLink_(link)&&mtsBulkCanonicalLink_(state.link)===mtsBulkCanonicalLink_(link)){
+            z.sessionId=state.sessionId;z.eventId=state.eventId;
+          }
+        }catch(_){}
+      }
+      masters.push(z);
+    }
+  }
+  const hs=book.getSheetByName('МТС История ссылок');
+  if(hs&&hs.getLastRow()>1){
+    const v=hs.getDataRange().getDisplayValues(),h=v[0].map(mtsReportNorm_),ix=k=>h.indexOf(mtsReportNorm_(k));
+    for(const r of v.slice(1))history.push({status:r[ix('Статус')],oldLink:r[ix('Старая ссылка')],newLink:r[ix('Новая ссылка')],eventId:r[ix('eventId')],sessionId:r[ix('sessionId')]});
+  }
+  return mtsReportIdentityIndex_(masters,history);
+}
+function mtsReportIdentityEvidence_(index,keys){
+  const pairs=new Set(),matched=[];
+  if(index)for(const k of keys){
+    const a=index.byKey.get(k);if(!a?.size)continue;
+    matched.push(k);for(const p of a)pairs.add(p);
+  }
+  return {pairs,matched};
+}
+function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now()+MTS_REPORT_DOCX.maxMs,identity=null){
+  const need=mtsReportUnresolved_(p,records),checkedDays=new Set();let added=0,pages=0,error='',scanned=0;
   for(const range of mtsReportDateRanges_(need.keys())){
     let offset=0;const seen=new Set();
     while(Date.now()<deadline&&pages<MTS_REPORT_DOCX.maxPages){
       let items;
       try{
         items=mtsRoomsItems_(mtsRoomsApi_('get','records?from='+encodeURIComponent(range.from+' 00:00:00')+'&to='+encodeURIComponent(range.to+' 23:59:59')+'&limit='+MTS_REPORT_DOCX.limit+'&offset='+offset,undefined,{retry429:false}));
-        pages++;
+        pages++;scanned+=items.length;
         if(items.length>MTS_REPORT_DOCX.limit)throw Error('API превышает размер страницы.');
         if(!items.length){range.days.forEach(d=>checkedDays.add(d));break;}
         for(const item of items){
@@ -222,26 +317,31 @@ function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now
           if(!wanted)continue;
           const linked=sessions.get(sid)||[],old=historical.get(sid)||[];
           const title=String(x.eventSession?.name||x.name||''),description=String(x.eventSession?.description||'');
-          const possible=wanted.filter(r=>[...linked,...old].some(z=>mtsReportPair_(z)===mtsReportPair_(r))||
+          const link=mtsRecSpecificViewerUrl_(x),ev=mtsReportIdentityEvidence_(identity,identity?mtsReportIdentityApiKeys_(x,link):[]);
+          // Strict repeat check: only identities traced to supplied meeting
+          // links are eligible. Text is display context, never a search key.
+          const possible=wanted.filter(r=>identity?ev.pairs.has(mtsReportPair_(r)):
+            [...linked,...old].some(z=>mtsReportPair_(z)===mtsReportPair_(r))||
             (mtsReportNorm_(title)&&mtsReportNorm_(title)===mtsReportNorm_(r.subject))||
             (mtsReportNorm_(description)&&mtsReportNorm_(description)===mtsReportNorm_(r.teacher)));
           if(!possible.length)continue;
           const z=linked.length===1?linked[0]:null;
-          const verified=!!z&&possible.some(r=>mtsReportPair_(z)===mtsReportPair_(r));
-          const link=mtsRecSpecificViewerUrl_(x),existing=records.get(id);
+          const verified=!!z&&possible.some(r=>mtsReportPair_(z)===mtsReportPair_(r))&&(!identity||!([...ev.pairs].some(p=>p!==mtsReportPair_(z))));
+          const existing=records.get(id);
           const source={id,sid,day,date,teacher:z?.teacher||description,subject:z?.subject||title,link,
             duration:x.duration?mtsRecDurationText_(x.duration):'',status:'MP4 не проверен',
             remoteVerified:verified,sessionOnly:!verified,outsideRegistry:!existing,
-            possiblePairs:possible.map(mtsReportPair_),source:'МТС API · ID сессии '+(sid||'не указан')+(link?'':' · ссылка просмотра не получена')};
+            possiblePairs:possible.map(mtsReportPair_),identityPairs:identity?possible.map(mtsReportPair_):undefined,source:'МТС API · ID сессии '+(sid||'не указан')+(link?'':' · ссылка просмотра не получена')+(ev.matched.length?' · идентификаторы: '+ev.matched.filter(k=>!k.startsWith('url:')).join(', '):'')};
           if(existing){
             // Do not turn contradictory registry evidence into a confirmed match.
             if(existing.day!==day||existing.sid&&existing.sid!==sid)continue;
             if(verified&&(!existing.teacher||mtsReportNorm_(existing.teacher)===mtsReportNorm_(z.teacher))&&
               (!existing.subject||mtsReportNorm_(existing.subject)===mtsReportNorm_(z.subject))){
               Object.assign(existing,{teacher:z.teacher,subject:z.subject,remoteVerified:true,sessionOnly:false,
-                link:existing.link||link,possiblePairs:source.possiblePairs,source:existing.source+'; '+source.source});
+                link:existing.link||link,possiblePairs:source.possiblePairs,identityPairs:source.identityPairs,source:existing.source+'; '+source.source});
             }else{
               existing.possiblePairs=[...new Set([...(existing.possiblePairs||[]),...source.possiblePairs])];
+              if(identity)existing.identityPairs=[...new Set([...(existing.identityPairs||[]),...source.identityPairs])];
               if(!existing.link&&link)existing.link=link;
             }
             continue;
@@ -255,7 +355,7 @@ function mtsReportApi_(p,records,sessions,historical=new Map(),deadline=Date.now
     }
     if(error||!range.days.every(d=>checkedDays.has(d)))break;
   }
-  return {complete:checkedDays.size===need.size,added,checkedDays,totalDays:need.size,error,pages};
+  return {complete:checkedDays.size===need.size,added,checkedDays,totalDays:need.size,error,pages,scanned};
 }
 function mtsReportWrite_(book,p,m,fileName,coverage,master){
   const name='РТК ИТ — сверка '+p.from.slice(0,7)+' '+Utilities.formatDate(new Date(),'Europe/Moscow','MMdd-HHmmss')+' '+Utilities.getUuid().slice(0,5);
@@ -304,7 +404,7 @@ function mtsReportDocxDialog_(){
 const MTS_REPORT_RECHECK=Object.freeze({col:30,headers:[
   'Повторная проверка МТС','ID найденных записей','Ссылки на записи МТС',
   'Реквизиты найденных записей','Полнота проверки даты','Время проверки, МСК']});
-function mtsReportRecheckPlan_(v){
+function mtsReportRecheckPlan_(v,prior=new Map()){
   // Both the original manually generated November report and the newer
   // DOCX-generated sheets have this title prefix but different header rows.
   if(!/^сверка отчета ртк ит(?:\s|$)/.test(mtsReportNorm_(v[0]?.[0])))
@@ -321,6 +421,7 @@ function mtsReportRecheckPlan_(v){
   const h=candidates[0],rows=[];
   for(let i=h.headerRow;i<v.length;i++){
     const x=v[i],status=mtsReportNorm_(x[h.status]);
+    if(mtsReportNorm_(prior.get(i+1))==='найдена в мтс'||mtsReportNorm_(prior.get(i+1))===mtsReportNorm_(MTS_REPORT_DOCX.exact))continue;
     if(!/^не найдено(?:\s|$)/.test(status)&&!/^поиск(?: мтс)? не заверш[её]н(?:\s|$)/.test(status))continue;
     const day=mtsWorkHistoryLocalDay_(x[h.date]);
     if(!/^\d+$/.test(String(x[h.num]))||!String(x[h.teacher]||'').trim()||!String(x[h.subject]||'').trim()||
@@ -341,14 +442,16 @@ function mtsReportRecheckOutputCol_(header,lastCol){
   if(found.length>1)throw Error('Найдено несколько блоков повторной проверки; проверьте заголовки.');
   return found[0]||Math.max(cfg.col,lastCol+1);
 }
-function mtsReportRecheckResults_(p,m,checkedDays,stamp){
+function mtsReportRecheckResults_(p,m,checkedDays,stamp,identity=null){
   const byRow=new Map();
   for(const x of m.out){if(!byRow.has(x[0]))byRow.set(x[0],[]);byRow.get(x[0]).push(x);}
   return p.rows.map(r=>{
     const a=byRow.get(r.n)||[],unique=values=>[...new Set(values.filter(Boolean))].join('\n');
+    const keys=identity?[...(identity.byPair.get(mtsReportPair_(r))||[])]:[];
+    const binding=identity?(keys.length?' · известные ID: '+(keys.filter(k=>!k.startsWith('url:')).join(', ')||'только ссылка'):' · исходная ссылка/ID не установлены') :'';
     return {row:r.n,values:[unique(a.map(x=>x[4]===MTS_REPORT_DOCX.remote?'Найдена в МТС':x[4])),unique(a.map(x=>x[6])),unique(a.map(x=>x[7])),
       unique(a.filter(x=>x[6]).map(x=>[x[6],x[8],x[9],x[10],x[14]].filter(Boolean).join(' · '))),
-      checkedDays.has(r.dates[0].date)?'Обход доступных данных завершён':'Обход не завершён',stamp]};
+      (checkedDays.has(r.dates[0].date)?'Обход доступных данных завершён':'Обход не завершён')+binding,stamp]};
   });
 }
 function mtsReportRecheckFromMenu(){
@@ -356,11 +459,13 @@ function mtsReportRecheckFromMenu(){
   const deadline=Date.now()+MTS_REPORT_DOCX.maxMs;
   const n=sh.getLastRow(),read=()=>sh.getRange(1,1,n,16).getDisplayValues();
   if(n<6)throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
-  const original=read(),p=mtsReportRecheckPlan_(original);
-  if(!p.rows.length){ui.alert('Нет строк «Не найдено» или «Поиск не завершён / не выполнен».');return {checked:0};}
-  const cfg=MTS_REPORT_RECHECK,width=cfg.headers.length,hr=p.headerRow;
+  const original=read(),plan=mtsReportRecheckPlan_(original);
+  const cfg=MTS_REPORT_RECHECK,width=cfg.headers.length,hr=plan.headerRow;
   const lastCol=sh.getLastColumn(),header=sh.getRange(hr,1,1,lastCol).getDisplayValues()[0];
   const col=mtsReportRecheckOutputCol_(header,lastCol),last=col+width-1;
+  const priorRead=()=>col<=sh.getLastColumn()&&sh.getRange(hr,col).getDisplayValue()===cfg.headers[0]&&n>hr?sh.getRange(hr+1,col,n-hr,1).getDisplayValues():[];
+  const prior=priorRead(),p=mtsReportRecheckPlan_(original,new Map(prior.map((x,i)=>[hr+i+1,x[0]])));
+  if(!p.rows.length){ui.alert('Нет оставшихся ненайденных строк для проверки.');return {checked:0};}
   const verifyOutput=()=>{
     if(sh.getMaxColumns()<col)return;
     const w=Math.min(width,sh.getMaxColumns()-col+1);
@@ -371,13 +476,13 @@ function mtsReportRecheckFromMenu(){
       throw Error('Столбцы результатов заняты другими данными. Проверка не перезаписывает их.');
   };
   verifyOutput();
-  const master=mtsReportSessions_(book),records=new Map();
+  const master=mtsReportSessions_(book),records=new Map(),identity=mtsReportIdentityFromBook_(book);
   // Empty local map deliberately forces a fresh API lookup for every target
   // date; never treat an old register match as proof of this remote check.
-  const a=mtsReportApi_(p,records,master.map,master.historical,deadline);
-  const m=mtsReportMatch_(p,[...records.values()],master.map,a.checkedDays);
-  const results=mtsReportRecheckResults_(p,m,a.checkedDays,Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'));
-  if(sh.getLastRow()!==n||JSON.stringify(read())!==JSON.stringify(original))
+  const a=mtsReportApi_(p,records,master.map,master.historical,deadline,identity);
+  const m=mtsReportMatch_(p,[...records.values()],master.map,a.checkedDays,identity);
+  const results=mtsReportRecheckResults_(p,m,a.checkedDays,Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss'),identity);
+  if(sh.getLastRow()!==n||JSON.stringify(read())!==JSON.stringify(original)||JSON.stringify(priorRead())!==JSON.stringify(prior))
     throw Error('Исходные строки отчёта изменились во время проверки. Запустите снова.');
   verifyOutput();
   if(sh.getMaxColumns()<last)sh.insertColumnsAfter(sh.getMaxColumns(),last-sh.getMaxColumns());
@@ -394,7 +499,7 @@ function mtsReportRecheckFromMenu(){
   sh.setActiveRange(sh.getRange(results[0].row,col,1,width));
   ui.alert('Повторная проверка МТС: '+p.rows.length+' строк. Найдено: '+m.exact+
     '; кандидаты: '+m.candidate+'; не найдено: '+m.missing+'; поиск не завершён: '+m.unchecked+
-    '. Дат проверено '+a.checkedDays.size+'/'+a.totalDays+'. Результаты в столбцах '+sh.getRange(hr,col,1,width).getA1Notation()+'. Исходная сводка не изменена.'+
+    '. Дат проверено '+a.checkedDays.size+'/'+a.totalDays+'; записей получено из API: '+a.scanned+'. Результаты в столбцах '+sh.getRange(hr,col,1,width).getA1Notation()+'. Исходная сводка не изменена.'+
     (a.error?'\nОшибка API: '+a.error:''));
   return {checked:p.rows.length,exact:m.exact,candidate:m.candidate,missing:m.missing,unchecked:m.unchecked,complete:a.complete};
 }

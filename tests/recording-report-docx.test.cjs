@@ -119,3 +119,69 @@ test('recheck output uses free columns after legacy summary and reuses an existi
  const names=['Повторная проверка МТС','ID найденных записей','Ссылки на записи МТС','Реквизиты найденных записей','Полнота проверки даты','Время проверки, МСК'];
  assert.equal(c.mtsReportRecheckOutputCol_([...header,...names],41),36);
 });
+
+test('link history ignores owner aliases, follows completed transfers and treats alternate links as candidates',()=>{
+ const f=reportFixture();
+ c.mtsBulkCanonicalLink_=s=>String(s||'').trim().replace(/^https:\/\//,'').toLowerCase().replace(/\/$/,'');
+ const z={teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/j/100/777/session/88',alternates:['https://my.mts-link.ru/j/555/333']};
+ const index=c.mtsReportIdentityIndex_([z],[
+ {status:'Готово',oldLink:'https://my.mts-link.ru/j/200/999/session/22',newLink:z.link,eventId:'17',sessionId:'22'},
+ {status:'Готово',oldLink:'https://my.mts-link.ru/j/300/111/session/11',newLink:'https://my.mts-link.ru/j/200/999/session/22'},
+ {status:'Ошибка',oldLink:'https://my.mts-link.ru/j/400/444/session/44',newLink:z.link}
+ ]);
+ const pair=c.mtsReportPair_(z);
+ assert.equal(index.byKey.get('session:11').has(pair),true);
+ assert.equal(index.byKey.get('room:333').has(pair),true);
+ assert.equal(index.byKey.has('session:44'),false);
+ assert.equal(index.byKey.has('event:777'),false);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[
+ {id:1,createAt:f.day,eventSession:{id:11,name:'new name'},link:'https://my.mts-link.ru/800/111/record-new/11'},
+ {id:2,createAt:f.day,eventSession:{id:909,name:'other name'},link:'https://my.mts-link.ru/777/333/record-new/909'},
+ {id:3,createAt:f.day,eventSession:{id:44,name:'unrelated'}}
+ ]:[];
+ const a=c.mtsReportApi_(f.p,f.records,new Map(),new Map(),Date.now()+10000,index);
+ assert.equal(a.scanned,3);assert.equal(a.complete,true);assert.equal(f.records.size,2);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],new Map(),a.checkedDays);
+ assert.equal(m.exact,0);assert.equal(m.candidate,1);assert.equal(m.missing,1);
+});
+test('shared historical link is candidate and does not confirm one teacher automatically',()=>{
+ const f=reportFixture(),link='https://my.mts-link.ru/j/100/999/session/10';
+ c.mtsBulkCanonicalLink_=s=>String(s||'').replace(/^https:\/\//,'').toLowerCase();
+ const index=c.mtsReportIdentityIndex_([{teacher:f.teacher,subject:f.subject,link},{teacher:'Другой',subject:f.subject,alternates:[link]}],[]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[{id:1,createAt:f.day,eventSession:{id:10},link:'https://my.mts-link.ru/100/999/record-new/10'}]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()+10000,index);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
+ assert.equal(m.exact,0);assert.equal(m.candidate,1);
+});
+test('repeat check preserves already confirmed rows',()=>{
+ c.mtsWorkHistoryLocalDay_=v=>String(v||'').slice(0,10);
+ const v=[['Сверка отчёта РТК ИТ'],[],[],[],['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки'],
+ ['1','Иванов','Базы данных','2026-11-03','Не найдено в реестрах'],
+ ['1','Иванов','Базы данных','2026-11-04','Не найдено в реестрах']];
+ const p=c.mtsReportRecheckPlan_(v,new Map([[6,'Найдена в МТС']]));
+ assert.equal(p.rows.length,1);assert.equal(p.rows[0].n,7);
+});
+
+test('strict link recheck excludes matching titles and names on unrelated rooms',()=>{
+ const f=reportFixture();
+ c.mtsBulkCanonicalLink_=s=>String(s||'').trim().replace(/^https:\/\//,'').toLowerCase();
+ const index=c.mtsReportIdentityIndex_([{teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/j/100/777/session/10'}],[]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[
+ {id:1,createAt:f.day,eventSession:{id:99,name:f.subject,description:f.teacher},link:'https://my.mts-link.ru/100/888/record-new/99'},
+ {id:2,createAt:f.day,eventSession:{id:10,name:'renamed',description:'changed'},link:'https://my.mts-link.ru/900/777/record-new/10'}
+ ]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()+10000,index);
+ assert.equal(a.scanned,2);assert.equal(f.records.has('1'),false);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays,index);
+ assert.equal(m.exact,1);assert.equal(m.missing,1);assert.equal(m.candidate,0);
+});
+test('strict matching cannot reuse a room record for another teacher by text; missing link is unchecked',()=>{
+ const f=reportFixture(),other={n:2,teacher:f.teacher,subject:'Другой предмет',dates:[{date:f.day,yellow:false}]};
+ f.p.rows.push(other);
+ c.mtsBulkCanonicalLink_=s=>String(s||'').replace(/^https:\/\//,'').toLowerCase();
+ const index=c.mtsReportIdentityIndex_([{teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/j/100/777/session/10'}],[]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[{id:2,createAt:f.day,eventSession:{id:10,name:other.subject,description:other.teacher}}]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()+10000,index);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays,index);
+ assert.equal(m.exact,1);assert.equal(m.missing,1);assert.equal(m.unchecked,1);assert.equal(m.candidate,0);
+});
