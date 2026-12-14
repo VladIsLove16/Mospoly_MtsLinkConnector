@@ -86,3 +86,39 @@ test('scan checkpoints complete weekly ranges and only enters ready after the la
  assert.equal(final.pending,undefined);assert.equal(final.old,1);assert.equal(final.replacement,1);assert.equal(final.missing,1);assert.equal(p.phase,'ready');
  assert.deepEqual(calls,[['2026-10-20','2026-10-26'],['2026-10-27','2026-10-29']]);
 });
+
+function auditFixture(rows,initialWidth=26){
+ const c=fixture(),writes=[];let width=initialWidth,frozen=0,flushes=0,created=0;
+ const sh={
+  getLastRow:()=>rows.length,getMaxColumns:()=>width,
+  insertColumnsAfter:(at,count)=>{assert.equal(at,width);width+=count;},
+  getRange:(row,col,n,m)=>({getDisplayValues:()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>rows[row+i-1]?.[col+j-1]??'')),
+   setValues:values=>{writes.push({row,col,values});for(let i=0;i<n;i++){rows[row+i-1]??=[];for(let j=0;j<m;j++)rows[row+i-1][col+j-1]=values[i][j];}}}),
+  setFrozenRows:n=>{frozen=n;}
+ };
+ c.SpreadsheetApp={flush:()=>{flushes++;}};
+ const book={getSheetByName:()=>sh,insertSheet:()=>{created++;return sh;}};
+ return {c,sh,book,writes,rows,stats:()=>({width,frozen,flushes,created})};
+}
+test('existing empty replacement journal is initialized automatically after a failed header write',()=>{
+ const f=auditFixture([]);
+ assert.equal(f.c.mtsMeetingReplaceAudit_(f.book),f.sh);
+ assert.equal(f.rows[0][0],'Время');assert.equal(f.rows[0][16],'Статус');
+ assert.equal(f.rows[0][19],'Прежний ownerId');assert.equal(f.rows[0].length,20);
+ assert.equal(f.stats().frozen,1);assert.equal(f.stats().flushes,1);assert.equal(f.stats().created,0);
+});
+test('partial empty journal header is repaired and a legacy populated journal keeps its history',()=>{
+ const f=auditFixture([['Время','Лист']]);
+ f.c.mtsMeetingReplaceAudit_(f.book);
+ const legacy=Array.from(f.rows[0]).slice(0,17),entry=['2026-12-14','Лист',7];
+ const old=auditFixture([legacy,entry],17);
+ old.c.mtsMeetingReplaceAudit_(old.book);
+ assert.deepEqual(old.rows[1],entry);
+ assert.equal(old.rows[0][19],'Прежний ownerId');assert.equal(old.stats().width,20);
+ assert.equal(old.writes.length,1);assert.equal(old.writes[0].col,18);
+});
+test('nonempty unknown replacement journal is never overwritten',()=>{
+ const f=auditFixture([['Время','Неизвестный'],['existing','data']]);
+ assert.throws(()=>f.c.mtsMeetingReplaceAudit_(f.book),/столбец 2.*История не изменена/);
+ assert.equal(f.writes.length,0);assert.deepEqual(f.rows,[['Время','Неизвестный'],['existing','data']]);
+});
