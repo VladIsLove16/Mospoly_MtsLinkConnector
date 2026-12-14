@@ -70,8 +70,9 @@ function mtsMeetingReplaceExisting_(book){
   return ids;
 }
 function mtsMeetingReplaceSnapshot_(sh,row,map){
-  const d=mtsRoomsRow_(sh,row,map),cell=sh.getRange(row,map['ссылка'][0]);
-  return {d,linkNote:cell.getNote(),date:sh.getRange(row,map['дата создания'][0]).getDisplayValue()};
+  const values=sh.getRange(row,1,1,sh.getLastColumn()).getDisplayValues()[0];
+  const d=mtsRoomsRow_(sh,row,map,values),cell=sh.getRange(row,map['ссылка'][0]);
+  return {d,linkNote:cell.getNote(),date:String(values[map['дата создания'][0]-1]||'')};
 }
 function mtsMeetingReplaceAssertUnique_(sh,row,map,next,index){
   const col=map['ссылка'][0],count=sh.getLastRow()-1;
@@ -93,100 +94,184 @@ function mtsMeetingReplaceAssertUnique_(sh,row,map,next,index){
       throw Error('Новая встреча уже привязана к строке '+(i+2)+'. Замена запрещена.');
   }
 }
-function mtsMeetingReplaceFromMenu(){
-  const ui=SpreadsheetApp.getUi(),sh=mtsMeetingMaster_(),book=SpreadsheetApp.getActiveSpreadsheet();
-  if(SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())
-    throw Error('Откройте основной лист встреч.');
-  const selected=SpreadsheetApp.getActiveRange();
-  if(!selected||selected.getNumRows()!==1||selected.getRow()<2)throw Error('Выберите одну строку дисциплины.');
-  const row=selected.getRow(),map=mtsRoomsHeaderMap_(sh);
+// Separate HTML callbacks: never suspend a server execution in ui.prompt/alert.
+function mtsMeetingReplaceCache_(){return CacheService.getUserCache();}
+function mtsMeetingReplaceSave_(token,p){
+  const value=JSON.stringify(p);
+  if(Utilities.newBlob(value).getBytes().length>90000)
+    throw Error('Слишком много данных для одного подтверждения. Уточните период.');
+  mtsMeetingReplaceCache_().put('mts-replace:'+token,value,1200);
+}
+function mtsMeetingReplaceLoad_(token,phase){
+  if(!/^[a-f0-9-]{36}$/i.test(String(token||'')))throw Error('Неверный ID проверки.');
+  const raw=mtsMeetingReplaceCache_().get('mts-replace:'+token);
+  if(!raw)throw Error('Срок проверки истёк. Повторите проверку, ничего не изменяя вручную.');
+  const p=JSON.parse(raw);
+  if(p.phase!==phase)throw Error('Неверный этап проверки.');
+  return p;
+}
+function mtsMeetingReplaceRead_(fn){
+  for(let i=0;;i++){
+    try{return fn();}
+    catch(e){
+      if(i>=2||!/слишком долго|timeout|timed out|service spreadsheets failed|временно недоступ|internal error/i.test(String(e.message||e)))throw e;
+      Utilities.sleep(750*(i+1));
+    }
+  }
+}
+function mtsMeetingReplaceAt_(row,bookId,sheetId){
+  const book=SpreadsheetApp.getActiveSpreadsheet();
+  if(!book||book.getId()!==bookId)throw Error('Открыта другая таблица.');
+  const name=PropertiesService.getScriptProperties().getProperty('MTS_MASTER_SHEET');
+  const sh=name?book.getSheetByName(name):book.getSheets().find(s=>s.getSheetId()===sheetId);
+  if(!sh||sh.getSheetId()!==sheetId||!Number.isInteger(row)||row<2||row>sh.getLastRow())throw Error('Исходный лист или строка изменились.');
+  const map=mtsRoomsHeaderMap_(sh);
   for(const k of ['ссылка','аккаунт','дата создания','дисциплина','преподаватель'])
     if(map[k].length!==1)throw Error('Нужен ровно один столбец «'+k+'».');
-  const snapshot=mtsMeetingReplaceSnapshot_(sh,row,map),d=snapshot.d;
+  return {book,sh,map,snapshot:mtsMeetingReplaceSnapshot_(sh,row,map)};
+}
+function mtsMeetingReplaceFromMenu(){
+  const ui=SpreadsheetApp.getUi(),sh=mtsMeetingMaster_(),book=SpreadsheetApp.getActiveSpreadsheet();
+  if(SpreadsheetApp.getActiveSheet().getSheetId()!==sh.getSheetId())throw Error('Откройте основной лист встреч.');
+  const selected=SpreadsheetApp.getActiveRange();
+  if(!selected||selected.getNumRows()!==1||selected.getRow()<2)throw Error('Выберите одну строку дисциплины.');
+  const row=selected.getRow(),bookId=book.getId(),sheetId=sh.getSheetId();
+  const t=mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAt_(row,bookId,sheetId)),d=t.snapshot.d;
   if(!d.title||!d.description||!d.link)throw Error('В строке нет дисциплины, преподавателя или текущей ссылки.');
-  const input=ui.prompt('Замена ссылки существующей встречей',
-    'Строка '+row+': '+d.title+'\n'+d.description+'\nВставьте ранее выданную постоянную ссылку МТС.',ui.ButtonSet.OK_CANCEL);
-  if(input.getSelectedButton()!==ui.Button.OK)return {aborted:true};
-  const link=String(input.getResponseText()).trim();
-  const period=ui.prompt('Начало поиска записей','Введите дату начала поиска (ГГГГ-ММ-ДД), не позднее создания старой встречи.',ui.ButtonSet.OK_CANCEL);
-  if(period.getSelectedButton()!==ui.Button.OK)return {aborted:true};
-  const from=mtsMeetingReplaceDate_(period.getResponseText()),
-    to=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd');
+  const token=Utilities.getUuid();
+  mtsMeetingReplaceSave_(token,{phase:'input',row,bookId,sheetId,snapshot:t.snapshot});
+  const html=HtmlService.createTemplateFromFile('MeetingReplaceDialog');
+  html.token=token;html.caption='Строка '+row+' · '+d.title+' · '+d.description;
+  ui.showModalDialog(html.evaluate().setWidth(590).setHeight(540),'Замена ссылки существующей встречей');
+}
+function mtsMeetingReplacePrepare(token,link,from){
+  const p=mtsMeetingReplaceLoad_(token,'input'),d=p.snapshot.d;
+  link=String(link||'').trim();from=mtsMeetingReplaceDate_(from);
+  const to=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd');
   if(from>to)throw Error('Дата начала позже сегодняшней.');
-  const begin=Date.now();
-  const meetings=mtsRoomsListAll_('eventsessions/endless'),index=mtsBulkMeetingIndex_(meetings);
+  // All spreadsheet reads are grouped before the long inventory callback.
+  const t=mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAt_(p.row,p.bookId,p.sheetId));
+  if(JSON.stringify(t.snapshot)!==JSON.stringify(p.snapshot))throw Error('Строка изменилась. Откройте команду заново.');
+  const index=mtsBulkMeetingIndex_(mtsRoomsListAll_('eventsessions/endless'));
   const members=mtsAccountsMembers_(mtsRoomsListAll_('organization/members')).byId;
   const old=mtsMeetingReplaceResolve_(d.link,index,members),next=mtsMeetingReplaceResolve_(link,index,members);
   if(old.sessionId===next.sessionId||old.eventId===next.eventId)throw Error('Это уже та же встреча.');
-  const oldState=mtsRoomsReadState_(sh.getRange(row,map['ссылка'][0]));
+  const oldState=mtsRoomsReadState_(t.sh.getRange(p.row,t.map['ссылка'][0]));
   if(oldState&&(String(oldState.sessionId||'')!==old.sessionId||String(oldState.eventId||'')!==old.eventId||
-     mtsBulkCanonicalLink_(oldState.link)!==mtsBulkCanonicalLink_(d.link)))
-    throw Error('Текущая привязка конфликтует с API.');
-  mtsMeetingReplaceAssertUnique_(sh,row,map,next,index);
-  // Retain recordings from the discarded current meeting as well.
+     mtsBulkCanonicalLink_(oldState.link)!==mtsBulkCanonicalLink_(d.link)))throw Error('Текущая привязка конфликтует с API.');
+  mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAssertUnique_(t.sh,p.row,t.map,next,index));
+  const existing=mtsMeetingReplaceRead_(()=>[...mtsMeetingReplaceExisting_(t.book)]);
+  mtsMeetingReplaceSave_(token,{...p,phase:'scan',from,to,old,next,existing});
+  return {owner:next.ownerEmail,title:next.title,description:next.description,link:next.apiLink,
+    eventId:next.eventId,sessionId:next.sessionId};
+}
+function mtsMeetingReplaceScan(token){
+  const p=mtsMeetingReplaceLoad_(token,'scan'),targets=new Map([[p.old.sessionId,p.old],[p.next.sessionId,p.next]]);
+  // This long callback performs no SpreadsheetApp operations.
+  const records=mtsMeetingReplaceInventory_(p.from,p.to,targets,Date.now()+220000).map(r=>({
+    id:String(r.id),sid:String(r.eventSession.id),date:String(r.createAt||r.createdAt||''),
+    name:String(r.name||''),fields:mtsRecSourceFields_(r)}));
+  const count=sid=>records.filter(r=>r.sid===sid).length;
+  const existing=new Set(p.existing),missing=records.filter(r=>!existing.has(r.id)).length;
+  delete p.existing;
+  mtsMeetingReplaceSave_(token,{...p,phase:'ready',records});
+  return {old:count(p.old.sessionId),replacement:count(p.next.sessionId),missing,from:p.from,to:p.to,
+    owner:p.next.ownerEmail,title:p.next.title,description:p.next.description,link:p.next.apiLink,
+    eventId:p.next.eventId,sessionId:p.next.sessionId};
+}
+function mtsMeetingReplaceSafe_(v){return typeof v==='string'&&/^[=+\-@]/.test(v)?"'"+v:v;}
+function mtsMeetingReplaceBatchRows_(headers,records,ids,d,targets,urls){
+  const cols=new Map(headers.map((h,i)=>[mtsRoomsNormalize_(h),i]));
+  const rows=[];
+  for(const r of records){
+    if(ids.has(r.id))continue;
+    const m=targets.get(r.sid);
+    if(!m)throw Error('Неизвестный ID сессии при импорте.');
+    const values={'Дисциплина':d.title,'Преподаватель':mtsRecTeacherValue_(d.description),
+      'Аккаунт':m.ownerEmail,'ID сессии':r.sid,'ID записи':r.id,'Дата записи':r.date,
+      'Название записи':r.name||d.title,'Статус конвертации':'Найдена, не конвертирована',
+      ...r.fields,'Комментарий':'Импорт при замене ссылки · мероприятие '+m.eventId};
+    const url=String(values['МТС: просмотр записи']||'').trim();
+    if(url&&urls.has(url)&&urls.get(url)!==r.id)values['МТС: просмотр записи']='';
+    else if(url)urls.set(url,r.id);
+    for(const [raw,display] of MTS_REC_MB_PAIRS)
+      if(cols.has(mtsRoomsNormalize_(display))&&Object.hasOwn(values,raw))values[display]=mtsRecMegabytes_(values[raw]);
+    if(cols.has(mtsRoomsNormalize_('Длительность записи')))
+      values['Длительность записи']=mtsRecDurationDisplay_(values['Длительность записи, с']);
+    const row=Array(headers.length).fill('');
+    for(const [k,v] of Object.entries(values)){
+      const i=cols.get(mtsRoomsNormalize_(k));
+      if(i==null)throw Error('В «МТС Записи» отсутствует столбец «'+k+'».');
+      row[i]=mtsMeetingReplaceSafe_(v);
+    }
+    rows.push(row);ids.add(r.id);
+  }
+  return rows;
+}
+function mtsMeetingReplaceAppend_(dest,records,ids,d,targets){
+  const width=dest.getLastColumn(),last=dest.getLastRow(),headers=dest.getRange(1,1,1,width).getDisplayValues()[0];
+  const idCol=headers.findIndex(x=>mtsRoomsNormalize_(x)===mtsRoomsNormalize_('ID записи')),
+    urlCol=headers.findIndex(x=>mtsRoomsNormalize_(x)===mtsRoomsNormalize_('МТС: просмотр записи'));
+  if(idCol<0||urlCol<0)throw Error('Не найдены столбцы ID и просмотра записей.');
+  const urls=new Map();
+  if(last>1){
+    const min=Math.min(idCol,urlCol),data=dest.getRange(2,min+1,last-1,Math.abs(idCol-urlCol)+1).getDisplayValues();
+    for(const x of data){
+      const url=String(x[urlCol-min]||'').trim(),id=String(x[idCol-min]||'').trim();
+      if(url)urls.set(url,urls.has(url)&&urls.get(url)!==id?'!collision':id);
+    }
+  }
+  const rows=mtsMeetingReplaceBatchRows_(headers,records,ids,d,targets,urls);
+  if(!rows.length)return 0;
+  if(last+rows.length>dest.getMaxRows())dest.insertRowsAfter(dest.getMaxRows(),last+rows.length-dest.getMaxRows());
+  dest.getRange(last+1,1,rows.length,width).setValues(rows);
+  return rows.length;
+}
+function mtsMeetingReplaceApply(token){
+  const p=mtsMeetingReplaceLoad_(token,'ready'),{old,next,row,records}=p,d=p.snapshot.d;
+  const index=mtsBulkMeetingIndex_(mtsRoomsListAll_('eventsessions/endless'));
+  const members=mtsAccountsMembers_(mtsRoomsListAll_('organization/members')).byId;
+  const freshOld=mtsMeetingReplaceResolve_(d.link,index,members),freshNext=mtsMeetingReplaceResolve_(next.link,index,members);
+  if(JSON.stringify([freshOld,freshNext])!==JSON.stringify([old,next]))throw Error('Данные МТС изменились после проверки.');
   const targets=new Map([[old.sessionId,old],[next.sessionId,next]]);
-  const records=mtsMeetingReplaceInventory_(from,to,targets,begin+200000);
-  const existing=mtsMeetingReplaceExisting_(book);
-  const count=sid=>records.filter(r=>String(r.eventSession.id)===sid).length;
-  const missing=records.filter(r=>!existing.has(String(r.id))).length;
-  const summary='Строка '+row+': '+d.title+'\n'+d.description+
-    '\nТекущая встреча: '+old.eventId+' / '+old.sessionId+' · '+old.ownerEmail+' · записей '+count(old.sessionId)+
-    '\nЗамена: '+next.apiLink+'\nНазвание в МТС: '+next.title+'\nОписание: '+next.description+
-    '\nВладелец: '+next.ownerEmail+'\nID: '+next.eventId+' / '+next.sessionId+
-    '\nПериод: '+from+' — '+to+'\nЗаписей замены: '+count(next.sessionId)+
-    '\nНовых ID обеих встреч: '+missing+
-    '\nСмена ссылки и аккаунта в ППС, импорт найденных записей, сохранение прежней привязки в журнале. '+
-    'Встречи на сервере, права, внешние листы и конвертации не изменяются.';
-  if(ui.alert('Подтвердите принадлежность и замену',summary,ui.ButtonSet.YES_NO)!==ui.Button.YES)return {aborted:true};
   const result=mtsBulkLock_(()=>{
-    if(JSON.stringify(mtsMeetingReplaceSnapshot_(sh,row,map))!==JSON.stringify(snapshot))
-      throw Error('Строка изменилась после подтверждения.');
-    const freshIndex=mtsBulkMeetingIndex_(mtsRoomsListAll_('eventsessions/endless'));
-    const freshMembers=mtsAccountsMembers_(mtsRoomsListAll_('organization/members')).byId;
-    const freshOld=mtsMeetingReplaceResolve_(d.link,freshIndex,freshMembers),
-      freshNext=mtsMeetingReplaceResolve_(link,freshIndex,freshMembers);
-    if(JSON.stringify([freshOld,freshNext])!==JSON.stringify([old,next]))
-      throw Error('Данные МТС изменились после подтверждения. Повторите проверку.');
-    mtsMeetingReplaceAssertUnique_(sh,row,map,next,freshIndex);
-    const ids=mtsMeetingReplaceExisting_(book),dest=mtsRecSheet_();
+    const {book,sh,map,snapshot}=mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAt_(row,p.bookId,p.sheetId));
+    if(JSON.stringify(snapshot)!==JSON.stringify(p.snapshot))throw Error('Строка изменилась после подтверждения.');
+    mtsMeetingReplaceRead_(()=>mtsMeetingReplaceAssertUnique_(sh,row,map,next,index));
+    const ids=mtsMeetingReplaceRead_(()=>mtsMeetingReplaceExisting_(book)),dest=book.getSheetByName(MTS_REC.sheetName);
+    if(!dest)throw Error('Нет листа «МТС Записи».');
     let audit=book.getSheetByName('МТС Замена ссылок');
-    if(!audit){audit=book.insertSheet('МТС Замена ссылок');audit.appendRow(['Время','Лист','Строка','Дисциплина','Преподаватель','Прежняя ссылка','Прежний аккаунт','Прежнее примечание','Прежняя дата создания','Новая ссылка','Новый аккаунт','eventId','sessionId','Период поиска','Записей найдено','Добавлено','Статус']);audit.setFrozenRows(1);}
-    const header=audit.getRange(1,1,1,17).getDisplayValues()[0];
-    if(header[0]!=='Время'||header[16]!=='Статус')throw Error('Неизвестный формат журнала замены.');
+    const headers=['Время','Лист','Строка','Дисциплина','Преподаватель','Прежняя ссылка','Прежний аккаунт','Прежнее примечание','Прежняя дата создания','Новая ссылка','Новый аккаунт','eventId','sessionId','Период поиска','Записей найдено','Добавлено','Статус','Прежний eventId','Прежний sessionId','Прежний ownerId'];
+    if(!audit){audit=book.insertSheet('МТС Замена ссылок');audit.getRange(1,1,1,headers.length).setValues([headers]);audit.setFrozenRows(1);}
+    const header=audit.getRange(1,1,1,headers.length).getDisplayValues()[0];
+    if(header[0]!=='Время'||header[16]!=='Статус'||header.slice(17).some((h,i)=>h&&h!==headers[i+17]))throw Error('Неизвестный формат журнала замены.');
+    if(header.slice(17).some(h=>!h))audit.getRange(1,18,1,3).setValues([headers.slice(17)]);
     audit.appendRow([new Date(),sh.getName(),row,d.title,d.description,d.link,d.account,snapshot.linkNote,snapshot.date,
-      next.apiLink,next.ownerEmail,next.eventId,next.sessionId,from+' — '+to,records.length,0,'Начато']);
+      next.apiLink,next.ownerEmail,next.eventId,next.sessionId,p.from+' — '+p.to,records.length,0,'Начато',
+      old.eventId,old.sessionId,old.ownerId].map(mtsMeetingReplaceSafe_));
     const ar=audit.getLastRow();SpreadsheetApp.flush();
     let added=0;
     try{
-      for(const r of records){
-        const id=String(r.id),m=targets.get(String(r.eventSession.id));
-        if(ids.has(id))continue;
-        mtsRecAppend_(dest,{'Дисциплина':d.title,'Преподаватель':mtsRecTeacherValue_(d.description),
-          'Аккаунт':m.ownerEmail,'ID сессии':m.sessionId,'ID записи':id,
-          'Дата записи':String(r.createAt||r.createdAt||''),'Название записи':String(r.name||d.title),
-          'Статус конвертации':'Найдена, не конвертирована',...mtsRecSourceFields_(r),
-          'Комментарий':'Импорт при замене ссылки · мероприятие '+m.eventId});
-        ids.add(id);added++;
-      }
+      added=mtsMeetingReplaceAppend_(dest,records,ids,d,targets);
+      SpreadsheetApp.flush();
       const state={title:next.title||d.title,description:next.description,ownerId:next.ownerId,ownerEmail:next.ownerEmail,
         eventId:next.eventId,sessionId:next.sessionId,link:next.apiLink,eventPostStarted:false,sessionPostStarted:false,imported:true};
       const cell=sh.getRange(row,map['ссылка'][0]);
-      // Keep old metadata in the audit; never reuse old meeting IDs.
       cell.setValue(next.apiLink);
       sh.getRange(row,map['аккаунт'][0]).setValue(next.ownerEmail);
       const date=new Date(next.created);
-      if(next.created&&Number.isFinite(date.getTime()))
-        sh.getRange(row,map['дата создания'][0]).setValue(date);
+      if(next.created&&Number.isFinite(date.getTime()))sh.getRange(row,map['дата создания'][0]).setValue(date);
       mtsRoomsSaveState_(cell,state);
       SpreadsheetApp.flush();
       audit.getRange(ar,16,1,2).setValues([[added,'Готово']]);
     }catch(e){
-      audit.getRange(ar,16,1,2).setValues([[added,'Ошибка — проверить журнал и строку: '+String(e.message||e).slice(0,300)]]);
-      throw e;
+      // Never blindly retry a write with an unknown outcome.
+      try{audit.getRange(ar,16,1,2).setValues([[added,'Ошибка — проверить журнал и строку: '+String(e.message||e).slice(0,300)]]);}catch(_){}
+      throw Error('Этап записи в таблицу: '+String(e.message||e)+'. Проверьте «МТС Замена ссылок» перед повтором.');
     }
-    const result={complete:true,old:count(old.sessionId),replacement:count(next.sessionId),added,owner:next.ownerEmail};
-    return result;
+    return {complete:true,old:records.filter(r=>r.sid===old.sessionId).length,
+      replacement:records.filter(r=>r.sid===next.sessionId).length,added,owner:next.ownerEmail};
   });
-  ui.alert('Замена завершена. Владелец: '+result.owner+'; записей новой встречи: '+result.replacement+'; прежней: '+result.old+'; добавлено в МТС Записи: '+result.added+'.');
+  mtsMeetingReplaceCache_().remove('mts-replace:'+token);
   return result;
 }
