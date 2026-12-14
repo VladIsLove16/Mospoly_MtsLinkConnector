@@ -1,0 +1,78 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const c=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/RecordingReportDocx.js'),'utf8'),c);
+test('date-level highlight does not mark unhighlighted dates or highlighted breaks',()=>{
+ const r=c.mtsReportMarkedDates_([{text:'03.11.2026',yellow:true},{text:'\n',yellow:true},{text:'06.11.2026\n10.11.',yellow:false},{text:'2026',yellow:true}]);
+ assert.equal(JSON.stringify(r),JSON.stringify([{date:'2026-11-03',yellow:true},{date:'2026-11-06',yellow:false},{date:'2026-11-10',yellow:true}]));
+});
+test('report matching keeps all recordings per date and retains absent dates',()=>{
+ const p={rows:[{n:1,teacher:'Иванов Иван Иванович',subject:'Базы данных',hours:4,note:'',dates:[{date:'2026-11-03',yellow:true},{date:'2026-11-06',yellow:false}]}]};
+ const r=c.mtsReportMatch_(p,[{id:'1',day:'2026-11-03',teacher:p.rows[0].teacher,subject:p.rows[0].subject,link:'https://my.mts-link.ru/1'},{id:'2',day:'2026-11-03',teacher:p.rows[0].teacher,subject:p.rows[0].subject,link:'https://my.mts-link.ru/2'}],new Map(),new Set(['2026-11-06']));
+ assert.equal(r.exact,1);assert.equal(r.ids,2);assert.equal(r.missing,1);assert.equal(r.yellow,1);assert.equal(r.out.length,3);
+});
+test('invalid date and mismatched totals rejected',()=>{
+ assert.throws(()=>c.mtsReportDate_('31.11.2026'),/Некорректная/);
+ const cell=text=>({text,runs:[{text,yellow:false}]});
+ const t=[['№','Дисциплина','Даты проведения занятий','Кол-во ак. часов','ФИО'].map(cell),['1','Базы данных','03.11.2026','4','Иванов Иван Иванович'].map(cell)];
+ assert.throws(()=>c.mtsReportParseRows_([t],'Отчетный период с 01.11.2026 по 30.11.2026 Итого: 6 академических часа'),/Итог/);
+ const p=c.mtsReportParseRows_([t],'Отчетный период с 01.11.2026 по 30.11.2026 Итого: 4 академических часа');assert.equal(p.dateCount,1);
+});
+
+function reportFixture(){
+ const teacher='Иванов Иван Иванович',subject='Базы данных',day='2026-11-03';
+ const p={from:day,to:'2026-11-06',rows:[{n:1,teacher,subject,hours:4,note:'',dates:[{date:day,yellow:false},{date:'2026-11-06',yellow:true}]}]};
+ const sessions=new Map([['10',[{teacher,subject}]]]),records=new Map(),calls=[];
+ c.mtsRoomsItems_=v=>v;c.mtsWorkHistoryLocalDay_=v=>String(v||'').slice(0,10);
+ c.mtsRecSpecificViewerUrl_=x=>x.link||'';c.mtsRecDurationText_=x=>String(x);
+ return {p,teacher,subject,day,sessions,records,calls};
+}
+test('owner-independent missing-date lookup exhausts even short pages; known session verifies existence',()=>{
+ const f=reportFixture();
+ f.records.set('1',{id:'1',day:'2026-11-06',teacher:f.teacher,subject:f.subject,link:'https://my.mts-link.ru/local'});
+ c.mtsRoomsApi_=(_method,q)=>{
+   f.calls.push(q);assert.doesNotMatch(q,/userId=/);assert.match(q,/from=2026-11-03/);assert.match(q,/to=2026-11-03/);
+   const off=Number(q.match(/offset=(\d+)/)[1]);
+   if(off===0)return [{id:2,createAt:f.day,eventSession:{id:99,name:'Unrelated'}}];
+   if(off===1)return [{id:3,createAt:f.day,eventSession:{id:10,createUser:{id:999}},link:'https://my.mts-link.ru/record'}];
+   assert.equal(off,2);return [];
+ };
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions);
+ assert.equal(a.complete,true);assert.equal(a.checkedDays.size,1);assert.equal(f.calls.length,3);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
+ assert.equal(m.exact,2);assert.equal(m.remote,1);assert.equal(m.missing,0);assert.equal(m.unchecked,0);
+ assert.match(m.out[0][4],/Найдена в МТС/);
+});
+test('other room or historical ID is candidate; API failure never becomes negative proof',()=>{
+ const f=reportFixture();
+ c.mtsRoomsApi_=(_method,q)=>{
+   if(q.includes('from=2026-11-06'))throw Error('API 403');
+   return q.endsWith('offset=0')?[{id:4,createAt:f.day,eventSession:{id:22,name:f.subject}}]:[];
+ };
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions);
+ assert.equal(a.complete,false);assert.equal(a.checkedDays.size,1);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
+ assert.equal(m.candidate,1);assert.equal(m.unchecked,1);assert.equal(m.missing,0);assert.equal(m.exact,0);
+});
+test('ambiguous session never confirms hours; historical mapping remains a candidate',()=>{
+ const f=reportFixture();
+ const history=new Map([['33',[{teacher:f.teacher,subject:f.subject}]]]);
+ f.sessions.set('10',[{teacher:f.teacher,subject:f.subject},{teacher:'Другой',subject:f.subject}]);
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?
+ [{id:5,createAt:f.day,eventSession:{id:10}},{id:6,createAt:f.day,eventSession:{id:33}}]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,history);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
+ assert.equal(m.exact,0);assert.equal(m.candidate,1);assert.equal(m.missing,1);assert.equal(m.out.length,3);
+});
+test('no API or expired budget never labels an unchecked date as missing',()=>{
+ const f=reportFixture();c.mtsRoomsApi_=()=>{throw Error('must not call');};
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions,new Map(),Date.now()-1);
+ const m=c.mtsReportMatch_(f.p,[],f.sessions,a.checkedDays);
+ assert.equal(m.unchecked,2);assert.equal(m.missing,0);assert.equal(a.complete,false);
+});
+test('verified record ID proves existence even without a viewer URL',()=>{
+ const f=reportFixture();
+ c.mtsRoomsApi_=(_method,q)=>q.endsWith('offset=0')&&q.includes('from=2026-11-03')?[{id:8,createAt:f.day,eventSession:{id:10}}]:[];
+ const a=c.mtsReportApi_(f.p,f.records,f.sessions);
+ const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays);
+ assert.equal(m.remote,1);assert.equal(m.exact,1);assert.equal(m.out[0][7],'');assert.match(m.out[0][14],/ссылка просмотра не получена/);
+});
