@@ -362,8 +362,16 @@ function mtsArchiveQueueTick(e){
     }
     s.reason=s.reason||'Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
   }catch(err){
-    if(s&&s.status==='running'&&(!uid||uid===s.triggerUid))
+    if(s&&s.status==='running'&&(!uid||uid===s.triggerUid)){
+      // Transient read failures are not a reason to destroy the worker's
+      // trigger. Unknown POST failures still stop and retain their binding.
+      if(err?.mtsHttpMethod==='get'&&[408,429,500,502,503,504].includes(Number(err.httpCode))){
+        s.lastError=mtsArchiveMetaError_(err);
+        s.reason='Временная ошибка чтения МТС; очередь сохранена, повтор GET на следующем запуске.';
+        return mtsArchiveQueueSave_(s);
+      }
       return mtsArchiveQueueFinish_(s,'error',mtsArchiveMetaError_(err));
+    }
     throw err;
   }finally{lock.releaseLock();}
 }

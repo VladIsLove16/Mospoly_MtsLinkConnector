@@ -40,6 +40,7 @@ function mtsRoomsApiRaw_(method,path,payload,options={}){
     if (status < 200 || status >= 300) {
       const err = new Error('API HTTP ' + status + ' [' + path + ']: ' + body.slice(0, 350));
       err.httpCode = status;
+      err.mtsHttpMethod = method;
       if(method==='post'&&/\/conversions$/.test(path)){
         err.mtsConflictIds=mtsRecConflictIds_(body);
         err.mtsConversionQuota=/Simultaneous conversions quantity exceeded/i.test(body);
@@ -95,6 +96,7 @@ function mtsRoomsError_(error) {
 /** Only recognize a clear API response. Never use a generic HTTP error
  * as proof of owner quota, and never retry an uncertain POST. */
 function mtsRecPostRejection_(err,rid){
+  if(err?.mtsGatePreflight===true)return {kind:'rate',preflightCode:Number(err.httpCode)||0};
   if(err?.mtsGateKind==='capacity')return {kind:'organization',localLimit:true,count:err.mtsActiveCount};
   const code=Number(err&&err.httpCode),msg=String(err&&err.message||err);
   const fields=err?.mtsConflictIds||mtsRecConflictIds_(msg);
@@ -122,7 +124,7 @@ function mtsRecConflictIds_(body){
 
 function mtsRecRejectionNote_(refusal){
   if(refusal.localLimit)return 'Общий лимит наших аккаунтов: '+refusal.count+' / 10 активных заданий (waiting + processing). Запуск отложен до освобождения места.';
-  if(refusal.kind==='rate')return 'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
+  if(refusal.kind==='rate')return refusal.preflightCode?'МТС HTTP '+refusal.preflightCode+' при проверке перед POST; запрос конвертации не отправлен. Повтор позднее.':'МТС HTTP 429: ограничение частоты запросов; повтор позднее.';
   const scope=refusal.kind==='organization'?'МТС HTTP 403: исчерпан общий лимит одновременных конвертаций организации.':
     'МТС HTTP 409: у владельца уже идёт конвертация.';
   return scope+(refusal.recordId?' Запись '+refusal.recordId+'.':'')+
