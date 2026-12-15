@@ -55,3 +55,14 @@ test('existing rows keep positions across refresh so human input cells are not m
  assert.deepEqual(Array.from(x,r=>r[2]),['2026-11-05','2026-11-06','2026-11-01']);
  assert.throws(()=>c.mtsReportMonthStableRows_(prior,[newer,two]),/существующую дату/);
 });
+
+test('agreement formula is flat and uses only the locale delimiter',()=>{
+ const ru=c.mtsReportMonthAgreementFormula_(6,'ru_RU'),en=c.mtsReportMonthAgreementFormula_(6,'en_US');
+ assert.equal(ru,'=SWITCH(L6&"|"&M6;"Да|Да";"Согласовано: включить";"Нет|Нет";"Согласовано: не включать";"Да|Нет";"Разногласие";"Нет|Да";"Разногласие";"Ожидает решения")');
+ assert.equal(en,ru.replace(/;/g,','));
+});
+test('transcript display distinguishes checked negative from unknown',()=>{
+ assert.equal(c.mtsReportMonthTranscriptDisplay_('Есть (по дате создания)'),'Есть');
+ assert.equal(c.mtsReportMonthTranscriptDisplay_('Не найдено (по дате создания)'),'Нет');
+ for(const status of ['Не проверено','Готовится (по дате создания)','Ещё рано проверять'])assert.equal(c.mtsReportMonthTranscriptDisplay_(status),'');
+});

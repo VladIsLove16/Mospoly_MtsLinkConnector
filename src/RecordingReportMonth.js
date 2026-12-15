@@ -266,6 +266,14 @@ function mtsReportMonthRichLink_(value){
   }
   return builder.build();
 }
+// Flat SWITCH avoids the mixed locale delimiters seen with nested IF/AND.
+function mtsReportMonthAgreementFormula_(row,locale){
+  const sep=/^ru/i.test(locale)?';':',';
+  return '=SWITCH(L'+row+'&"|"&M'+row+sep+['"Да|Да"','"Согласовано: включить"','"Нет|Нет"','"Согласовано: не включать"','"Да|Нет"','"Разногласие"','"Нет|Да"','"Разногласие"','"Ожидает решения"'].join(sep)+')';
+}
+function mtsReportMonthTranscriptDisplay_(status){
+  return /^Есть(?:\s|$)/.test(status)?'Есть':/^Не найдено(?:\s|$)/.test(status)?'Нет':'';
+}
 function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,transcripts,b,remote,today){
   const cfg=MTS_REPORT_MONTH,name=mtsReportMonthName_(p),width=cfg.headers.length,hr=cfg.headerRow;
   const lock=LockService.getScriptLock();if(!lock.tryLock(5000))throw Error('Другая операция записывает данные. Повторите загрузку.');
@@ -277,8 +285,8 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
     if(!sh)sh=book.insertSheet(name);
     const exact=rows.filter(r=>r[17]).length,tr=rows.filter(r=>/^Есть/.test(r[8])).length;
     const summary=[['Сверка занятий РТК ИТ',fileName,p.from+' — '+p.to],
-      ['Пар преподаватель — дисциплина',pairs.size,'Дат в отчёте',p.dateCount,'Акад. часов в отчёте',p.hours,'Всего дат сверки',rows.length],
-      ['Есть запись',exact,'Есть расшифровка (дата создания)',tr,'Вне отчёта',rows.filter(r=>r[3]==='Нет').length],
+      ['Пар преподаватель — дисциплина',pairs.size,'Дат в отчёте',p.dateCount,'','','Всего дат сверки',rows.length,'Акад. часов в отчёте',p.hours],
+      ['Есть запись',exact,'Есть расшифровка (дата создания)',tr,'','','','','Вне отчёта',rows.filter(r=>r[3]==='Нет').length],
       ['Источники',coverage],cfg.headers];
     const n=hr+rows.length;
     if(sh.getMaxColumns()<width)sh.insertColumnsAfter(sh.getMaxColumns(),width-sh.getMaxColumns());
@@ -289,7 +297,7 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
     if(rows.length){
       // Existing rows retain their positions. Never rewrite human input L:O,
       // including notes, rich links and formulas; only append initial values.
-      sh.getRange(hr+1,1,rows.length,11).setNumberFormat('@').setValues(rows.map(r=>r.slice(0,11).map(safe))).setWrap(true);
+      sh.getRange(hr+1,1,rows.length,11).setNumberFormat('@').setValues(rows.map(r=>{const cells=r.slice(0,11);cells[8]=mtsReportMonthTranscriptDisplay_(r[8]);return cells.map(safe);})).setWrap(true);
       sh.getRange(hr+1,17,rows.length,4).setNumberFormat('@').setValues(rows.map(r=>r.slice(16,20).map(safe))).setWrap(true);
       const added=rows.slice(prior.size);
       if(added.length)sh.getRange(hr+prior.size+1,12,added.length,4).setNumberFormat('@').setValues(added.map(r=>r.slice(11,15).map(safe))).setWrap(true);
@@ -299,22 +307,22 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
       }
     }
     if(rows.length){
-      const sep=/^ru/i.test(book.getSpreadsheetLocale())?';':',';
-      const formulas=rows.map((_,i)=>{const j=hr+i+1;
-        return ['=IF(AND(L'+j+'="Да",M'+j+'="Да"),"Согласовано: включить",IF(AND(L'+j+'="Нет",M'+j+'="Нет"),"Согласовано: не включать",IF(AND(L'+j+'<>"",M'+j+'<>""),"Разногласие","Ожидает решения")))'.replace(/,/g,sep)];
-      });
+      const locale=book.getSpreadsheetLocale(),formulas=rows.map((_,i)=>[mtsReportMonthAgreementFormula_(hr+i+1,locale)]);
       sh.getRange(hr+1,16,rows.length,1).setNumberFormat('General').setFormulas(formulas);
       const rule=SpreadsheetApp.newDataValidation().requireValueInList(['Да','Нет'],true).setAllowInvalid(false).build();
       if(rows.length>prior.size)sh.getRange(hr+prior.size+1,12,rows.length-prior.size,2).setDataValidation(rule);
       sh.getRange(hr+1,5,rows.length,1).setBackgrounds(rows.map(r=>[r[4]==='Да'?'#fff176':'#ffffff']));
       sh.getRange(hr+1,20,rows.length,1).setBackgrounds(rows.map(r=>[r[19]==='Да'?'#b7e1a1':'#ffffff']));
-      sh.getRange(hr+1,9,rows.length,1).setNote('Дата создания расшифровки по API; не гарантирует дату занятия. Текст не загружается.');
+      sh.getRange(hr+1,9,rows.length,1).setNotes(rows.map(r=>[r[8]+'. Проверяется дата создания; пусто — проверка не завершена или расшифровка готовится. Текст не загружается.']));
     }
     const filter=sh.getFilter();if(filter)filter.remove();
     sh.getRange(hr,1,Math.max(1,n-hr+1),width).createFilter();
     sh.setFrozenRows(hr);sh.setFrozenColumns(3);
     sh.getRange(hr,1,1,width).setBackground('#e4ebf3').setFontWeight('bold');
-    [210,310,110,105,90,150,300,350,175,120,240,125,125,260,280,210,310,120,130,100].forEach((w,i)=>sh.setColumnWidth(i+1,w));
+    [210,310,110,105,90,150,300,350,125,120,240,125,125,260,280,210,310,120,130,100].forEach((w,i)=>sh.setColumnWidth(i+1,w));
+    sh.getRange(hr,9).setNote('Есть/Нет — результат проверки по дате создания. Пусто — проверка не завершена или расшифровка готовится.');
+    sh.getRange(hr,6).setNote('Сопоставление с расписанием. Столбец скрыт, если нет ни одной найденной даты расписания.');
+    if(rows.some(r=>r[5]==='Да'))sh.showColumns(6);else sh.hideColumns(6);
     sh.hideColumns(18,2);
     book.setActiveSheet(sh);return {name,dates:rows.length,exact,transcripts:tr,coverage};
   }finally{lock.releaseLock();}
