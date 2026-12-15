@@ -40,3 +40,18 @@ test('transcript cursor exhausts pages and keeps creation-day basis without retr
  const x=c.mtsReportMonthTranscripts_(p,b,'2026-12-01',Date.now()+10000);
  assert.equal(calls.length,2);assert.equal(x.complete.has('5'),true);assert.equal(x.byKey.get(k('2026-11-05'))[0].id,'1');
 });
+
+test('registered reporting periods contribute only active matching schedule dates, not decisions',()=>{
+ c.mtsWorkHistoryLocalDay_=v=>String(v||'').slice(0,10);
+ const reg=[['ID партнёра','Начало','Конец','ID листа преподавания'],['P001','2026-11-01','2026-11-30','10'],['P002','2026-11-01','2026-11-30','20'],['P001','2026-10-01','2026-10-31','30']];
+ const v=[['ID партнёра','Дисциплина','Преподаватель','Дата по расписанию','Состояние расписания'],['P001',subject,teacher,'2026-11-06','В расписании'],['P001',subject,teacher,'2026-11-07','Изменено / исчезло'],['P002',subject,teacher,'2026-11-08','В расписании']];
+ const x=c.mtsReportMonthPeriodSchedule_(reg,id=>{assert.equal(id,'10');return v;},p,'P001');
+ assert.equal(x.periods,1);assert.equal(x.rows.length,1);assert.equal(x.rows[0].day,'2026-11-06');
+});
+test('existing rows keep positions across refresh so human input cells are not moved',()=>{
+ const one=[teacher,subject,'2026-11-05'],two=[teacher,subject,'2026-11-06'],newer=[teacher,subject,'2026-11-01'];
+ const prior=new Map([[k('2026-11-05'),one],[k('2026-11-06'),two]]);
+ const x=c.mtsReportMonthStableRows_(prior,[newer,one,two]);
+ assert.deepEqual(Array.from(x,r=>r[2]),['2026-11-05','2026-11-06','2026-11-01']);
+ assert.throws(()=>c.mtsReportMonthStableRows_(prior,[newer,two]),/существующую дату/);
+});

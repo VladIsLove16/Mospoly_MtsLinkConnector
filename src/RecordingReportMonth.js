@@ -42,12 +42,45 @@ function mtsReportMonthAssignments_(book,p){
     const pid=at('id партнера')>=0?at('id партнера'):at('ид партнера');
     return v.slice(1).filter(r=>r[pid]===partner).map(r=>({teacher:r[at('преподаватель')],subject:r[at('дисциплина')],day:mtsWorkHistoryLocalDay_(r[at('дата')])})).filter(r=>r.teacher&&r.subject);
   };
-  return {assignments:read('Назначения',true),schedule:read('Занятия',false).filter(r=>r.day&&r.day>=p.from&&r.day<=p.to)};
+  const assignments=read('Назначения',true),schedule=read('Занятия',false).filter(r=>r.day&&r.day>=p.from&&r.day<=p.to);
+  let periodStatus='Рабочие периоды: не найдены';
+  try{
+    const registry=other.getSheetByName('Реестр отчётных периодов');
+    if(registry&&registry.getLastRow()>1){
+      const sheets=new Map(other.getSheets().map(sh=>[String(sh.getSheetId()),sh]));
+      const current=mtsReportMonthPeriodSchedule_(registry.getDataRange().getDisplayValues(),sid=>sheets.get(sid)?.getDataRange().getDisplayValues(),p,partner);
+      schedule.push(...current.rows);periodStatus='Рабочие периоды: '+current.periods+'; строк расписания '+current.rows.length+(current.unavailable?'; недоступно листов '+current.unavailable:'');
+    }
+  }catch(e){periodStatus='Рабочие периоды не проверены: '+String(e.message||e).slice(0,100);}
+  return {assignments,schedule,periodStatus};
+}
+// The reporting project's registered period sheets are authoritative for
+// observed schedule slots. Do not copy decisions or count hours from them.
+function mtsReportMonthPeriodSchedule_(registry,read,p,partner){
+  const h=(registry[0]||[]).map(mtsReportNorm_),ix=k=>h.indexOf(mtsReportNorm_(k));
+  if(['ID партнёра','Начало','Конец','ID листа преподавания'].some(k=>ix(k)<0))throw Error('Неизвестный реестр периодов');
+  const rows=[],seen=new Set();let periods=0,unavailable=0;
+  for(const r of registry.slice(1)){
+    if(r[ix('ID партнёра')]!==partner)continue;
+    const from=mtsWorkHistoryLocalDay_(r[ix('Начало')]),to=mtsWorkHistoryLocalDay_(r[ix('Конец')]);
+    if(!from||!to||from>p.to||to<p.from)continue;
+    const sid=String(r[ix('ID листа преподавания')]||'');if(!/^\d+$/.test(sid)||seen.has(sid)){unavailable++;continue;}
+    seen.add(sid);const v=read(sid);if(!v?.length){unavailable++;continue;}
+    const hh=v[0].map(mtsReportNorm_),at=k=>hh.indexOf(mtsReportNorm_(k));
+    if(['ID партнёра','Дисциплина','Преподаватель','Дата по расписанию','Состояние расписания'].some(k=>at(k)<0)){unavailable++;continue;}
+    periods++;
+    for(const z of v.slice(1)){
+      if(z[at('ID партнёра')]!==partner||mtsReportNorm_(z[at('Состояние расписания')])!=='в расписании')continue;
+      const day=mtsWorkHistoryLocalDay_(z[at('Дата по расписанию')]);
+      if(day&&day>=p.from&&day<=p.to&&day>=from&&day<=to&&z[at('Дисциплина')]&&z[at('Преподаватель')])rows.push({teacher:z[at('Преподаватель')],subject:z[at('Дисциплина')],day});
+    }
+  }
+  return {rows,periods,unavailable};
 }
 function mtsReportMonthSchedule_(p,pairs,local){
   const dates=new Set();
   for(const r of local)if(pairs.has(mtsReportPair_(r)))dates.add(mtsReportMonthKey_(r,r.day));
-  let status='Лист «Занятия»: '+dates.size+' дат';
+  let status='Расписание из отчётности: '+dates.size+' дат';
   try{
     const candidates=new Map([...pairs].map(([key,z])=>[key,{key,teacher:z.teacher,subject:z.subject,subjectKey:mtsWfSubject_(z.subject)}]));
     const out=mtsWfExpand_(mtsWfFetch_(),candidates,{from:p.from,to:p.to});
@@ -209,13 +242,29 @@ function mtsReportMonthPrior_(sh){
   if(cfg.headers.some((x,i)=>h[i]!==x))throw Error('Лист уже существует с другой структурой. Не перезаписываем данные.');
   const n=sh.getLastRow()-cfg.headerRow;if(n<=0)return out;
   for(const r of sh.getRange(cfg.headerRow+1,1,n,h.length).getDisplayValues()){
-    if(!r[0]&&!r[1]&&!r[2])continue;
+    if(!r[0]&&!r[1]&&!r[2])throw Error('В таблице сверки есть пустая строка внутри данных. Удалите пустую строку перед обновлением.');
     const day=mtsWorkHistoryLocalDay_(r[2]);if(!r[0]||!r[1]||!day)throw Error('Некорректная строка существующей сверки.');
     const k=mtsReportMonthKey_({teacher:r[0],subject:r[1]},day);
     if(out.has(k))throw Error('Повтор даты в существующей сверке.');
     out.set(k,r);
   }
   return out;
+}
+function mtsReportMonthStableRows_(prior,fresh){
+  const next=new Map(fresh.map(r=>[mtsReportMonthKey_({teacher:r[0],subject:r[1]},r[2]),r])),rows=[];
+  for(const k of prior.keys()){
+    if(!next.has(k))throw Error('Новый период исключает существующую дату. Исходные решения не перезаписываются.');
+    rows.push(next.get(k));next.delete(k);
+  }
+  rows.push(...next.values());return rows;
+}
+function mtsReportMonthRichLink_(value){
+  const s=String(value||''),builder=SpreadsheetApp.newRichTextValue().setText(s);let offset=0;
+  for(const line of s.split('\n')){
+    if(/^https:\/\/(?:[a-z0-9-]+\.)*(?:mts-link\.ru|webinar\.ru)\/[^\s]+$/i.test(line))builder.setLinkUrl(offset,offset+line.length,line);
+    offset+=line.length+1;
+  }
+  return builder.build();
 }
 function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,transcripts,b,remote,today){
   const cfg=MTS_REPORT_MONTH,name=mtsReportMonthName_(p),width=cfg.headers.length,hr=cfg.headerRow;
@@ -224,7 +273,7 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
     let sh=book.getSheetByName(name);
     // Re-read decisions immediately before the write, never clear the old
     // report or its manually maintained fields when a source is incomplete.
-    const prior=mtsReportMonthPrior_(sh),rows=mtsReportMonthRows_(p,pairs,schedule,records,transcripts,b,remote,today,prior);
+    const prior=mtsReportMonthPrior_(sh),fresh=mtsReportMonthRows_(p,pairs,schedule,records,transcripts,b,remote,today,prior),rows=mtsReportMonthStableRows_(prior,fresh);
     if(!sh)sh=book.insertSheet(name);
     const exact=rows.filter(r=>r[17]).length,tr=rows.filter(r=>/^Есть/.test(r[8])).length;
     const summary=[['Сверка занятий РТК ИТ',fileName,p.from+' — '+p.to],
@@ -236,8 +285,19 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
     if(sh.getMaxRows()<n)sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
     const safe=v=>typeof v==='string'&&/^[=+\-@]/.test(v)?"'"+v:v;
     // Keep typed cells as text. Set agreement formulas separately, respecting locale.
-    sh.getRange(1,1,n,width).setNumberFormat('@').setValues([...summary,...rows].map(r=>Array.from({length:width},(_,i)=>safe(r[i]??'')))).setWrap(true);
-    if(sh.getLastRow()>n)sh.getRange(n+1,1,sh.getLastRow()-n,width).clearContent();
+    sh.getRange(1,1,hr,width).setNumberFormat('@').setValues(summary.map(r=>Array.from({length:width},(_,i)=>safe(r[i]??'')))).setWrap(true);
+    if(rows.length){
+      // Existing rows retain their positions. Never rewrite human input L:O,
+      // including notes, rich links and formulas; only append initial values.
+      sh.getRange(hr+1,1,rows.length,11).setNumberFormat('@').setValues(rows.map(r=>r.slice(0,11).map(safe))).setWrap(true);
+      sh.getRange(hr+1,17,rows.length,4).setNumberFormat('@').setValues(rows.map(r=>r.slice(16,20).map(safe))).setWrap(true);
+      const added=rows.slice(prior.size);
+      if(added.length)sh.getRange(hr+prior.size+1,12,added.length,4).setNumberFormat('@').setValues(added.map(r=>r.slice(11,15).map(safe))).setWrap(true);
+      for(const col of [7,8]){
+        const rich=rows.map(r=>[mtsReportMonthRichLink_(r[col-1])]);
+        sh.getRange(hr+1,col,rows.length,1).setRichTextValues(rich);
+      }
+    }
     if(rows.length){
       const sep=/^ru/i.test(book.getSpreadsheetLocale())?';':',';
       const formulas=rows.map((_,i)=>{const j=hr+i+1;
@@ -245,7 +305,7 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
       });
       sh.getRange(hr+1,16,rows.length,1).setNumberFormat('General').setFormulas(formulas);
       const rule=SpreadsheetApp.newDataValidation().requireValueInList(['Да','Нет'],true).setAllowInvalid(false).build();
-      sh.getRange(hr+1,12,rows.length,2).setDataValidation(rule);
+      if(rows.length>prior.size)sh.getRange(hr+prior.size+1,12,rows.length-prior.size,2).setDataValidation(rule);
       sh.getRange(hr+1,5,rows.length,1).setBackgrounds(rows.map(r=>[r[4]==='Да'?'#fff176':'#ffffff']));
       sh.getRange(hr+1,20,rows.length,1).setBackgrounds(rows.map(r=>[r[19]==='Да'?'#b7e1a1':'#ffffff']));
       sh.getRange(hr+1,9,rows.length,1).setNote('Дата создания расшифровки по API; не гарантирует дату занятия. Текст не загружается.');
@@ -263,7 +323,7 @@ function mtsReportMonthRun_(book,p,fileName,api,deadline){
   mtsReportMonthName_(p);
   const today=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd');
   let source={assignments:[],schedule:[]},status='';
-  try{source=mtsReportMonthAssignments_(book,p);status='Назначения: '+source.assignments.length;}
+  try{source=mtsReportMonthAssignments_(book,p);status='Назначения: '+source.assignments.length+(source.periodStatus?'; '+source.periodStatus:'');}
   catch(e){status='Назначения не прочитаны: '+String(e.message||e).slice(0,120);}
   const pairs=mtsReportMonthRoster_(p,source.assignments),schedule=mtsReportMonthSchedule_(p,pairs,source.schedule);
   const local=mtsReportRead_(book,p),b=mtsReportMonthBindings_(book,pairs,api);
