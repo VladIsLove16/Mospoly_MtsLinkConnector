@@ -179,6 +179,10 @@ function mtsConversionGateSubmit_(path,payload,options,send){
       e.mtsActiveCount=capacity.count;
       throw e;
     }
+    if(typeof mtsDispatchCheck_==='function'){
+      try{mtsDispatchCheck_(rid,all,capacity,props);}
+      catch(e){if(e?.mtsGateKind==='priority')mtsConversionGateAudit_(rid,path,'ожидание приоритета',e.message);throw e;}
+    }
     const at=new Date().toISOString();
     mtsConversionGateReserve_(props,capacity.reserved,rid,{phase:'sent',at});
     props.setProperty(key,JSON.stringify({phase:'sent',at,route:path}));

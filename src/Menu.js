@@ -134,6 +134,7 @@ function onOpen(){
       .addSeparator()
 
 
+      .addItem('Приоритеты автоматической очереди — настроить', 'mtsLogged_mtsDispatchOpen')
       .addItem('Повысить приоритет — выделенные записи', 'mtsLogged_mtsPriorityStart')
       .addItem('Приоритет — статус / продолжить', 'mtsLogged_mtsPriorityContinue')
       .addItem('Приоритет — восстановить без приоритета', 'mtsLogged_mtsPriorityRestore')
@@ -719,3 +720,5 @@ function mtsLogged_mtsReportDocxDialog(){return mtsMenuAuditRun_('Монитор
 function mtsLogged_mtsReportRecheckFromMenu(){return mtsMenuAuditRun_('Мониторинг','Перепроверить ненайденные записи на листе',()=>mtsReportRecheckFromMenu(),true);}
 
 function mtsLogged_mtsMeetingReplaceFromMenu(){return mtsMenuAuditRun_('Замена ссылки встречи','Заменить ссылку существующей встречей и найти записи',()=>mtsMeetingReplaceFromMenu());}
+
+function mtsLogged_mtsDispatchOpen(){return mtsMenuAuditRun_('Конвертация','Приоритеты автоматической очереди — настроить',()=>mtsDispatchOpen_(),true);}

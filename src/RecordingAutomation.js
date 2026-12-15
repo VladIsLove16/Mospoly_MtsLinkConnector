@@ -141,16 +141,27 @@ function mtsAutoConvert_(ctx){
   // Permanent-meeting accounts have the usual one-active-job limit.
   // Keep fairness across owners, independently of the archive queue.
   const seenOwners=new Set();
-  const candidates=mtsAutoRecordRows_(sh,c=>{
+  const ranks=typeof mtsDispatchRead_==='function'?mtsDispatchRead_(SpreadsheetApp.getActiveSpreadsheet()):null;
+  const allCandidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
-    if(!owner||seenOwners.has(owner)||
+    if(!owner||
        !['Найдена, не конвертирована','Повтор конвертации','Ожидает лимита МТС','Ожидает API МТС']
          .includes(c.get('Статус конвертации'))||
        (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
-    seenOwners.add(owner);
     return true;
   },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
+  // Rotate by the original scan order; within each configured rank retain
+  // that order. Pick the best-ranked candidate for each owner.
+  if(ranks){
+    const rank=c=>ranks.get(mtsDispatchCategory_(ctx.index.get(c.get('ID сессии'))?.partnerName));
+    allCandidates.sort((a,b)=>rank(a)-rank(b));
+  }
+  const candidates=allCandidates.filter(c=>{
+    const owner=owners.get(c.get('ID сессии'));
+    if(seenOwners.has(owner))return false;
+    seenOwners.add(owner);return true;
+  });
   if(!candidates.length)return {started:recovery?.started||0,existing:recovery?.adopted||0,recovery};
   // Advance fairness even when a complete scan returns to the same cursor.
   // Otherwise a blocked owner's earliest recording can monopolize future passes.

@@ -317,7 +317,7 @@ function mtsRecRetrySubmit_(c,checked){
            String(result.id)===String(checked.oldId))
           throw Error('API не подтвердил новый уникальный ID конвертации.');
       }catch(e){
-        if(e?.mtsGateKind==='capacity'){
+        if(['capacity','priority'].includes(e?.mtsGateKind)){
           c.set('ID конвертации',String(checked.oldId));
           c.set('Статус конвертации',MTS_REC_RETRY_PENDING);
           c.set('Комментарий',String(e.message));
