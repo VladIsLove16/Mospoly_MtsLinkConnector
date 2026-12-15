@@ -141,10 +141,11 @@ function mtsAutoConvert_(ctx){
   // Permanent-meeting accounts have the usual one-active-job limit.
   // Keep fairness across owners, independently of the archive queue.
   const seenOwners=new Set();
-  const ranks=typeof mtsDispatchRead_==='function'?mtsDispatchRead_(SpreadsheetApp.getActiveSpreadsheet()):null;
+  const ranks=ctx.dispatchRanks||(typeof mtsDispatchRead_==='function'?mtsDispatchRead_(SpreadsheetApp.getActiveSpreadsheet()):null);
+  const rankOf=c=>ranks?ranks.get(mtsDispatchCategory_(ctx.index.get(c.get('ID сессии'))?.partnerName)):null;
   const allCandidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
-    if(!owner||
+    if(!owner||(ctx.dispatchRank!=null&&rankOf(c)!==ctx.dispatchRank)||
        !['Найдена, не конвертирована','Повтор конвертации','Ожидает лимита МТС','Ожидает API МТС']
          .includes(c.get('Статус конвертации'))||
        (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
@@ -153,10 +154,7 @@ function mtsAutoConvert_(ctx){
   },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
   // Rotate by the original scan order; within each configured rank retain
   // that order. Pick the best-ranked candidate for each owner.
-  if(ranks){
-    const rank=c=>ranks.get(mtsDispatchCategory_(ctx.index.get(c.get('ID сессии'))?.partnerName));
-    allCandidates.sort((a,b)=>rank(a)-rank(b));
-  }
+  if(ranks)allCandidates.sort((a,b)=>rankOf(a)-rankOf(b));
   const candidates=allCandidates.filter(c=>{
     const owner=owners.get(c.get('ID сессии'));
     if(seenOwners.has(owner))return false;
@@ -172,7 +170,7 @@ function mtsAutoConvert_(ctx){
   const remote=mtsBulkRemoteConversions_(selected,owners);
   let started=recovery?.started||0,existing=recovery?.adopted||0;const usedOwners=new Set();
   for(const c of candidates){
-    if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
+    if(started>=Math.min(MTS_AUTO.convert,ctx.dispatchLimit??MTS_AUTO.convert)||Date.now()>ctx.deadline)break;
     const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
     const retry=c.get('Статус конвертации')==='Повтор конвертации';
     // The old conversion ID is deliberately retained for a retry. Do not
@@ -199,6 +197,7 @@ function mtsAutoConvert_(ctx){
         // Permission/rate limit errors must not hammer other record IDs in
         // this invocation; future scheduled checks may resume safely.
         if([401,403,429].includes(code))break;
+        if(typeof mtsAutoDispatchExclude_==='function')mtsAutoDispatchExclude_(id);
         continue;
       }
       try{
@@ -255,6 +254,7 @@ function mtsAutoConvert_(ctx){
         existing++;continue;
       }
       if(['busy','organization','rate'].includes(refusal.kind)){
+        if(refusal.kind==='busy'&&typeof mtsAutoDispatchExclude_==='function')mtsAutoDispatchExclude_(id,owner);
         c.set('Комментарий',mtsRecRejectionNote_(refusal));
         c.set('Статус конвертации',refusal.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
         SpreadsheetApp.flush();

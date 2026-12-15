@@ -30,6 +30,50 @@ function mtsDispatchParse_(rows){
   if(ranks.size!==names.size)throw Error('«'+MTS_DISPATCH.sheet+'»: не хватает категорий.');
   return ranks;
 }
+// Current records follow the existing global conversion schedule. Secondary
+// registers join it by default, without an operator-created queue or trigger.
+// Column D is a durable operator pause, not a per-batch launch command.
+function mtsDispatchSecondarySettings_(book){
+  const sh=book.getSheetByName(MTS_DISPATCH.sheet),enabled={commission:true,archive:true};
+  if(!sh)return enabled;
+  const rows=sh.getRange(3,1,6,4).getDisplayValues();
+  if(!rows[0][3]){
+    if(rows.slice(1).some(row=>row[3]))throw Error('Столбец D настроек приоритета занят.');
+    return enabled;
+  }
+  if(rows[0][3]!=='Автопополнение')throw Error('Неверный заголовок D3 настроек очереди.');
+  for(const [name,key] of [['Комиссионные','commission'],['Архивные','archive']]){
+    const matches=rows.slice(1).filter(row=>row[0]===name);
+    if(matches.length!==1||!['Да','Нет'].includes(matches[0][3]))
+      throw Error('Автопополнение «'+name+'»: выберите Да или Нет.');
+    enabled[key]=matches[0][3]==='Да';
+  }
+  return enabled;
+}
+function mtsDispatchEnsureSecondarySettings_(sh){
+  const rows=sh.getRange(3,1,6,4).getDisplayValues();
+  if(rows[0][3]){
+    if(rows[0][3]!=='Автопополнение')throw Error('Столбец D настроек приоритета занят.');
+    return;
+  }
+  if(rows.slice(1).some(row=>row[3]))throw Error('Столбец D настроек приоритета занят.');
+  sh.getRange(3,4).setValue('Автопополнение').setBackground('#e4ebf3').setFontWeight('bold');
+  const rule=SpreadsheetApp.newDataValidation().requireValueInList(['Да','Нет'],true).setAllowInvalid(false).build();
+  for(let i=1;i<rows.length;i++){
+    const cell=sh.getRange(i+3,4),secondary=['Комиссионные','Архивные'].includes(rows[i][0]);
+    cell.setValue(secondary?'Да':'По расписанию');
+    if(secondary)cell.setDataValidation(rule).setBackground('#e8f0fe');
+  }
+  sh.setColumnWidth(4,160);
+}
+function mtsDispatchPauseSecondary_(book,category){
+  const sh=book.getSheetByName(MTS_DISPATCH.sheet);
+  if(!sh)throw Error('Не найден лист «'+MTS_DISPATCH.sheet+'».');
+  mtsDispatchRead_(book);mtsDispatchEnsureSecondarySettings_(sh);
+  const rows=sh.getRange(4,1,5,1).getDisplayValues(),i=rows.findIndex(row=>row[0]===category);
+  if(i<0)throw Error('Категория не найдена.');
+  sh.getRange(i+4,4).setValue('Нет');SpreadsheetApp.flush();
+}
 function mtsDispatchRead_(book){
   const sh=book.getSheetByName(MTS_DISPATCH.sheet);
   if(!sh)return mtsDispatchParse_(MTS_DISPATCH.rows);
@@ -52,7 +96,7 @@ function mtsDispatchOpen_(){
         .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['1','2','3','4','5'],true).setAllowInvalid(false).build());
       sh.setFrozenRows(3);sh.setColumnWidth(1,210);sh.setColumnWidth(2,180);sh.setColumnWidth(3,430);sh.setRowHeight(2,48);
     }
-    mtsDispatchRead_(book);book.setActiveSheet(sh);return {opened:true};
+    mtsDispatchRead_(book);mtsDispatchEnsureSecondarySettings_(sh);mtsDispatchSecondarySettings_(book);book.setActiveSheet(sh);return {opened:true};
   }finally{lock.releaseLock();}
 }
 // Snapshot all registries once for one gate decision. Status markers on the
@@ -73,15 +117,21 @@ function mtsDispatchBuild_(book){
   const ownerEmails=new Map();
   for(const x of index.values())if(x.ownerId&&x.account)ownerEmails.set(String(x.account).toLowerCase(),String(x.ownerId));
   const all=[],mainAllowed=mtsRecordingScheduleEnabled_()&&mtsRecordingScheduleAllowed_('convert',new Date());
+  const settings=mtsDispatchSecondarySettings_(book);
   const ar=mtsArchiveQueueState_(),co=mtsCommissionState_();
-  const archiveEnabled=ar?.status==='running'&&ar.bookId===book.getId()&&!mtsArchiveQueueCancelled_(ar);
-  const commissionEnabled=co?.bookId===book.getId();
-  const selected=new Map(commissionEnabled?(co.rows||[]).map(x=>[x.row,x]):[]);
-  const scheduleAllowed=mainAllowed&&typeof mtsComSchedulePendingRows_==='function';
-  const scheduled=new Map(scheduleAllowed?mtsComSchedulePendingRows_(book).map(x=>[x.row,x]):[]);
+  const archiveManual=ar?.status==='running'&&ar.bookId===book.getId()&&!mtsArchiveQueueCancelled_(ar);
+  const commissionManual=co?.bookId===book.getId();
+  const selected=new Map(commissionManual?(co.rows||[]).map(x=>[x.row,x]):[]);
+  const registryNames=['МТС Записи','Комиссионные записи','МТС Архив записей'];
+  const registries=new Map(registryNames.map(name=>[name,mtsDispatchRows_(book,name)]));
+  const otherIds=new Set([...registries.get('МТС Записи'),...registries.get('Комиссионные записи')].map(row=>row.rid).filter(Boolean));
+  const mainIds=new Set(registries.get('МТС Записи').map(row=>row.rid).filter(Boolean));
+  const archiveIds=new Set(registries.get('МТС Архив записей').map(row=>row.rid).filter(Boolean));
+  const autoCommission=mainAllowed&&settings.commission&&typeof mtsAutoDispatchCommissionRows_==='function'?
+    new Set(mtsAutoDispatchCommissionRows_(book,registries.get('Комиссионные записи')).map(row=>row.row)):new Set();
   const id=v=>/^[1-9]\d*$/.test(String(v||''));
   for(const [name,type] of [['МТС Записи','main'],['Комиссионные записи','commission'],['МТС Архив записей','archive']]){
-    const rows=mtsDispatchRows_(book,name),counts=new Map();
+    const rows=registries.get(name),counts=new Map();
     for(const row of rows)counts.set(row.rid,(counts.get(row.rid)||0)+1);
     for(const row of rows){
       if(!id(row.rid))continue;
@@ -91,18 +141,20 @@ function mtsDispatchBuild_(book){
       let eligible=false;
       if(valid&&!row.cv){
         if(type==='main')eligible=mainAllowed&&!!meeting?.ownerId&&MTS_DISPATCH.pending.includes(row.state);
-        if(type==='archive')eligible=archiveEnabled&&mtsArchiveQueueInScope_(ar,row)&&mtsArchiveQueuePending_(row.state);
+        if(type==='archive')eligible=!otherIds.has(row.rid)&&!mtsArchiveExpState_()&&
+          ((mainAllowed&&settings.archive)||(archiveManual&&mtsArchiveQueueInScope_(ar,row)))&&mtsArchiveQueuePending_(row.state);
         if(type==='commission'){
-          const item=selected.get(row.row)||scheduled.get(row.row);
+          const item=selected.get(row.row);
           const due=typeof mtsComScheduleEndMs_==='function'?mtsComScheduleEndMs_(row.get):NaN;
-          eligible=!!item&&item.link===row.get('МТС: исходная ссылка')&&
-            (!Number.isFinite(due)||Date.now()>=due)&&MTS_COMMISSION.pending.includes(row.state);
+          eligible=!mainIds.has(row.rid)&&!archiveIds.has(row.rid)&&
+            (autoCommission.has(row.row)||!!item&&item.link===row.get('МТС: исходная ссылка')&&
+              (!Number.isFinite(due)||Date.now()>=due)&&MTS_COMMISSION.pending.includes(row.state));
         }
       }
       all.push({rid:row.rid,sid:row.sid,owner,category,rank:ranks.get(category),eligible,main:type==='main'});
     }
   }
-  return {all,ranks,index};
+  return {all,ranks,index,settings};
 }
 // Count distinct, currently available higher-priority requests. An ordinary
 // pending record reserves at most one slot per permanent-meeting owner.
@@ -123,6 +175,7 @@ function mtsDispatchDecision_(snapshot,rid,active,capacity,props){
   const higher=new Map(),categories=new Set();
   for(const x of snapshot.all){
     if(x.rid===rid||!x.eligible||x.rank>=rank||occupied.has(x.rid)||x.main&&busy.has(x.owner))continue;
+    if(typeof mtsAutoDispatchUnavailable_==='function'&&mtsAutoDispatchUnavailable_(x.rid,x.owner,x.main))continue;
     // A previous accepted/sent POST is not a new job. Never reserve a slot
     // forever for a record whose uncertain or already-finished POST needs GET.
     if(props.getProperty(MTS_CONVERSION_GATE.prefix+x.rid))continue;

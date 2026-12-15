@@ -194,7 +194,10 @@ function mtsRecoveryRun_(sh,ctx){
   const book=SpreadsheetApp.getActiveSpreadsheet();
   if(typeof mtsRecTimingRenameHeaders_==='function')mtsRecTimingRenameHeaders_(book);
   const report={started:0,adopted:0,scheduled:0,manual:0,deferred:0};
-  const rows=mtsAutoRecordRows_(sh,c=>mtsRecoveryDue_(book,c.get('ID записи'),c.get('ID сессии'),c.get('Статус конвертации'),c.get('Комментарий'),c.get('ID конвертации')),MTS_REC_RECOVERY.max,'MTS_REC_RECOVERY_CURSOR');
+  const rows=mtsAutoRecordRows_(sh,c=>
+    (ctx.dispatchRank==null||ctx.dispatchRanks.get(mtsDispatchCategory_(ctx.index.get(c.get('ID сессии'))?.partnerName))===ctx.dispatchRank)&&
+    mtsRecoveryDue_(book,c.get('ID записи'),c.get('ID сессии'),c.get('Статус конвертации'),c.get('Комментарий'),c.get('ID конвертации')),
+    Math.min(MTS_REC_RECOVERY.max,ctx.dispatchLimit??MTS_REC_RECOVERY.max),'MTS_REC_RECOVERY_CURSOR');
   for(const c of rows){
     if(Date.now()>ctx.deadline-15000)break;
     try{

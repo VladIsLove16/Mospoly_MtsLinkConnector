@@ -189,7 +189,9 @@ function mtsMonitorSecondary_(book,push,snapshot){
     if(archive&&typeof mtsArchiveQueueState_==='function'){
       try{
         const s=mtsArchiveQueueState_();
-        if(s&&s.bookId===book.getId()&&['running','error'].includes(s.status))
+        const unified=typeof mtsAutoDispatchRun_==='function'&&mtsDispatchSecondarySettings_(book).archive;
+        if(unified&&pending)push('В работе','Конвертация',name,'—','Архивная очередь','Обрабатывается общей автоочередью','Непроверенных строк: '+pending,'МТС Приоритеты очереди');
+        if(s&&s.bookId===book.getId()&&['running','error'].includes(s.status)&&(!unified||s.probe))
           push(s.status==='error'?'Проблема':'В работе','Конвертация',name,'—','Архивная очередь',
             s.status==='running'?'Очередь работает':'Очередь остановилась с ошибкой',
             [s.reason,s.lastError,'Непроверенных строк: '+pending].filter(Boolean).join(' — '),

@@ -172,7 +172,9 @@ function mtsRecordingScheduleWindow_(date){
 /** Sheet-only query; no API calls and no tab creation if no jobs exist. */
 function mtsRecordingSchedulePending_(allowed){
   allowed=allowed||mtsRecordingScheduleModes_();
-  if(allowed.convert&&typeof mtsComSchedulePendingRows_==='function'&&mtsComSchedulePendingRows_(SpreadsheetApp.getActiveSpreadsheet()).length)return true;
+  if(allowed.convert&&typeof mtsAutoDispatchPending_==='function'){
+    if(mtsAutoDispatchPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
+  }else if(allowed.convert&&typeof mtsComSchedulePendingRows_==='function'&&mtsComSchedulePendingRows_(SpreadsheetApp.getActiveSpreadsheet()).length)return true;
   if(typeof mtsCommissionYdPending_==='function'&&mtsCommissionYdPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
@@ -294,14 +296,21 @@ function mtsRecordingScheduleRun_(mode){
           mtsRecordingAuditPoll_('выполнено',summary,runId,'Поиск записей');
       }
     }
-    if(allowed.check&&Date.now()<ctx.deadline)report.check=mtsAutoCheckConversions_(ctx);
-    if(allowed.convert&&Date.now()<ctx.deadline)report.convert=mtsAutoConvert_(ctx);
+    const unifiedDispatch=mode==='poll'&&typeof mtsAutoDispatchRun_==='function';
+    // Reserve processing time for the shared queue, even when a large
+    // conversion-check backlog exists. Other work keeps its original order.
+    if(allowed.check&&Date.now()<ctx.deadline)
+      report.check=mtsAutoCheckConversions_(unifiedDispatch&&allowed.convert?{...ctx,deadline:Math.min(ctx.deadline,Date.now()+25000)}:ctx);
+    if(allowed.convert&&Date.now()<ctx.deadline){
+      if(unifiedDispatch)report.convert=mtsAutoDispatchRun_(ctx);
+      else report.convert=mtsAutoConvert_(ctx);
+    }
     if(allowed.upload&&
        mtsRecordingScheduleProps_().getProperty(MTS_RECORD_SCHEDULE.uploadFlag)==='true'&&
        Date.now()<ctx.deadline)report.upload=mtsAutoUpload_(ctx);
     if(allowed.uploadCheck&&Date.now()<ctx.deadline)
       report.uploadCheck=mtsAutoCheckUploads_(ctx);
-    if(mode==='poll'&&allowed.convert&&typeof mtsComSchedulePoll_==='function'&&Date.now()<ctx.deadline-60000){
+    if(!unifiedDispatch&&mode==='poll'&&allowed.convert&&typeof mtsComSchedulePoll_==='function'&&Date.now()<ctx.deadline-60000){
       try{report.commissionSchedule=mtsComSchedulePoll_(SpreadsheetApp.getActiveSpreadsheet(),ctx.deadline);}
       catch(e){log('ошибка','Графики комиссий: '+mtsArchiveMetaError_(e));}
     }
@@ -311,6 +320,7 @@ function mtsRecordingScheduleRun_(mode){
       'MP4 проверено: '+(report.check?.checked||0)+
       ', готово: '+(report.check?.done||0)+
       ', запущено конвертаций: '+(report.convert?.started||0)+
+      (report.convert?.bySource?'; основная '+report.convert.bySource.main+', комиссионные '+report.convert.bySource.commission+', архив '+report.convert.bySource.archive+'; свободно перед запуском '+report.convert.free:'')+
       ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
       ', повторов Яндекса: '+(report.upload?.retried||0)+
       ', проверено загрузок: '+(report.uploadCheck?.checked||0)+
