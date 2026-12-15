@@ -43,3 +43,13 @@ test('secondary backlog alone wakes the existing scheduler',()=>{
  f.c.mtsDispatchSecondarySettings_=()=>({commission:false,archive:true});
  assert.equal(f.c.mtsAutoDispatchPending_(f.book),false);
 });
+
+test('secondary trigger handoff is tied to global automation and each durable switch',()=>{
+ const f=fixture();f.c.mtsRecordingScheduleEnabled_=()=>true;
+ assert.equal(f.c.mtsAutoDispatchOwnsSecondary_(f.book,'archive'),true);
+ f.c.mtsDispatchSecondarySettings_=()=>({commission:true,archive:false});
+ assert.equal(f.c.mtsAutoDispatchOwnsSecondary_(f.book,'archive'),false);
+ assert.equal(f.c.mtsAutoDispatchOwnsSecondary_(f.book,'commission'),true);
+ f.c.mtsRecordingScheduleEnabled_=()=>false;
+ assert.equal(f.c.mtsAutoDispatchOwnsSecondary_(f.book,'commission'),false);
+});

@@ -724,6 +724,13 @@ function mtsCommissionTick(){
     const s=mtsCommissionState_();if(!s)return;
     const book=SpreadsheetApp.openById(s.bookId),sh=book.getSheetByName(MTS_COMMISSION.sheet);
     if(!sh||String(sh.getSheetId())!==s.sheetId){mtsCommissionEnd_();throw Error('Лист комиссионных записей изменён.');}
+    // Preserve explicitly approved canceled retries. Ordinary work is now
+    // picked from the live register by the global automatic dispatcher.
+    if(typeof mtsAutoDispatchOwnsSecondary_==='function'&&mtsAutoDispatchOwnsSecondary_(book,'commission')){
+      s.rows=s.rows.filter(row=>row.retryCanceledId);
+      if(!s.rows.length){mtsCommissionEnd_();return {handedOff:true};}
+      mtsCommissionSave_(s);
+    }
     const result=mtsCommissionPass_(book,sh,s.rows,'convert');
     if(result.retry.length){s.rows=result.retry;mtsCommissionSave_(s);}else mtsCommissionEnd_();
     return result.stats;

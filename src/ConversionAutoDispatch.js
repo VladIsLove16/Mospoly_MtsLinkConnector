@@ -5,7 +5,7 @@
 let MTS_AUTO_DISPATCH_PASS_=null;
 function mtsAutoDispatchUnavailable_(rid,owner,main){
   return !!MTS_AUTO_DISPATCH_PASS_&&(MTS_AUTO_DISPATCH_PASS_.records.has(rid)||
-    !!main&&MTS_AUTO_DISPATCH_PASS_.owners.has(owner));
+    !!owner&&MTS_AUTO_DISPATCH_PASS_.owners.has(owner));
 }
 function mtsAutoDispatchExclude_(rid,owner){
   if(!MTS_AUTO_DISPATCH_PASS_)return;
@@ -59,6 +59,9 @@ function mtsAutoDispatchArchiveRows_(book){
 function mtsAutoDispatchCommissionReady_(book){
   const other=new Set([...mtsDispatchRows_(book,'МТС Записи'),...mtsDispatchRows_(book,'МТС Архив записей')].map(row=>row.rid).filter(Boolean));
   return mtsAutoDispatchCommissionRows_(book).filter(row=>!row.rid||!other.has(row.rid));
+}
+function mtsAutoDispatchOwnsSecondary_(book,source){
+  return mtsRecordingScheduleEnabled_()&&mtsDispatchSecondarySettings_(book)[source]===true;
 }
 function mtsAutoDispatchPending_(book){
   const settings=mtsDispatchSecondarySettings_(book);
@@ -158,7 +161,7 @@ function mtsAutoDispatchArchive_(book,limit,deadline){
       if(result.deferred){
         report.deferred++;
         if(result.kind==='rate'||result.kind==='organization')break;
-        mtsAutoDispatchExclude_(row.rid);if(owner)blocked.add(owner);
+        mtsAutoDispatchExclude_(row.rid,owner);if(owner)blocked.add(owner);
       }else if(result.adopted)report.existing++;
       else report.started++;
     }catch(e){

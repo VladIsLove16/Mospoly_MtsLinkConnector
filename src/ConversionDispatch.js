@@ -118,7 +118,7 @@ function mtsDispatchBuild_(book){
   for(const x of index.values())if(x.ownerId&&x.account)ownerEmails.set(String(x.account).toLowerCase(),String(x.ownerId));
   const all=[],mainAllowed=mtsRecordingScheduleEnabled_()&&mtsRecordingScheduleAllowed_('convert',new Date());
   const settings=mtsDispatchSecondarySettings_(book);
-  const ar=mtsArchiveQueueState_(),co=mtsCommissionState_();
+  const ar=mtsArchiveQueueState_(),co=mtsCommissionState_(),archiveExperiment=mtsArchiveExpState_();
   const archiveManual=ar?.status==='running'&&ar.bookId===book.getId()&&!mtsArchiveQueueCancelled_(ar);
   const commissionManual=co?.bookId===book.getId();
   const selected=new Map(commissionManual?(co.rows||[]).map(x=>[x.row,x]):[]);
@@ -135,14 +135,15 @@ function mtsDispatchBuild_(book){
     for(const row of rows)counts.set(row.rid,(counts.get(row.rid)||0)+1);
     for(const row of rows){
       if(!id(row.rid))continue;
-      const meeting=index.get(row.sid),owner=String(meeting?.ownerId||ownerEmails.get(row.email)||'');
+      const meeting=index.get(row.sid),owner=String(meeting?.ownerId||row.get('ID владельца по API')||ownerEmails.get(row.email)||'');
       const category=type==='main'?mtsDispatchCategory_(meeting?.partnerName):type==='commission'?'Комиссионные':'Архивные';
       const valid=id(row.sid)&&counts.get(row.rid)===1;
       let eligible=false;
       if(valid&&!row.cv){
         if(type==='main')eligible=mainAllowed&&!!meeting?.ownerId&&MTS_DISPATCH.pending.includes(row.state);
-        if(type==='archive')eligible=!otherIds.has(row.rid)&&!mtsArchiveExpState_()&&
-          ((mainAllowed&&settings.archive)||(archiveManual&&mtsArchiveQueueInScope_(ar,row)))&&mtsArchiveQueuePending_(row.state);
+        if(type==='archive')eligible=!otherIds.has(row.rid)&&!archiveExperiment&&
+          ((mainAllowed&&settings.archive)||(archiveManual&&mtsArchiveQueueInScope_(ar,row)))&&mtsArchiveQueuePending_(row.state)&&
+          (typeof mtsAutoDispatchNoFile_!=='function'||mtsAutoDispatchNoFile_(row)&&!row.get('МТС: удаление')&&!row.get('МТС: удалена, дата'));
         if(type==='commission'){
           const item=selected.get(row.row);
           const due=typeof mtsComScheduleEndMs_==='function'?mtsComScheduleEndMs_(row.get):NaN;
@@ -173,12 +174,13 @@ function mtsDispatchDecision_(snapshot,rid,active,capacity,props){
     for(const x of snapshot.all)if(x.rid===key&&x.owner)busy.add(x.owner);
   }
   const higher=new Map(),categories=new Set();
+  const markers=typeof props.getProperties==='function'?props.getProperties():null;
   for(const x of snapshot.all){
     if(x.rid===rid||!x.eligible||x.rank>=rank||occupied.has(x.rid)||x.main&&busy.has(x.owner))continue;
     if(typeof mtsAutoDispatchUnavailable_==='function'&&mtsAutoDispatchUnavailable_(x.rid,x.owner,x.main))continue;
     // A previous accepted/sent POST is not a new job. Never reserve a slot
     // forever for a record whose uncertain or already-finished POST needs GET.
-    if(props.getProperty(MTS_CONVERSION_GATE.prefix+x.rid))continue;
+    if(markers?markers[MTS_CONVERSION_GATE.prefix+x.rid]:props.getProperty(MTS_CONVERSION_GATE.prefix+x.rid))continue;
     const key=x.main?'owner:'+x.owner:'record:'+x.rid;
     const prev=higher.get(key);
     if(!prev||x.rank<prev.rank)higher.set(key,x);

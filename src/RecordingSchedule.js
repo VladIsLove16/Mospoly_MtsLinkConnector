@@ -320,7 +320,10 @@ function mtsRecordingScheduleRun_(mode){
       'MP4 проверено: '+(report.check?.checked||0)+
       ', готово: '+(report.check?.done||0)+
       ', запущено конвертаций: '+(report.convert?.started||0)+
-      (report.convert?.bySource?'; основная '+report.convert.bySource.main+', комиссионные '+report.convert.bySource.commission+', архив '+report.convert.bySource.archive+'; свободно перед запуском '+report.convert.free:'')+
+      (report.convert?.bySource?'; основная '+report.convert.bySource.main+', комиссионные '+report.convert.bySource.commission+', архив '+report.convert.bySource.archive+'; свободно перед запуском '+report.convert.free+
+        (report.convert.busy?'; шлюз занят':'')+
+        (report.convert.priorityPaused?'; выполняется ручная перестановка очереди':'')+
+        (report.convert.stages||[]).filter(stage=>stage.error||stage.errors).map(stage=>'; '+stage.source+' (приоритет '+stage.rank+'): '+(stage.error||'ошибок '+stage.errors)).join(''):'')+
       ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
       ', повторов Яндекса: '+(report.upload?.retried||0)+
       ', проверено загрузок: '+(report.uploadCheck?.checked||0)+

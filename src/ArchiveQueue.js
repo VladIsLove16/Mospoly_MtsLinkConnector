@@ -229,6 +229,11 @@ function mtsArchiveQueueTick(e){
     if(typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_())return {manualPriority:true};
     const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
+    // Ordinary selected/all continuations no longer need a separate trigger
+    // when the global dispatcher owns this register. Explicit limit probes
+    // retain their original scope; existing remote jobs remain untouched.
+    if(uid&&!s.probe&&typeof mtsAutoDispatchOwnsSecondary_==='function'&&mtsAutoDispatchOwnsSecondary_(book,'archive'))
+      return mtsArchiveQueueFinish_(s,'stopped','Передано в общую автоочередь; уже запущенные конвертации сохранены.');
     const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)throw Error('Порядок исходных записей изменился. Запустите очередь заново.');
     if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
