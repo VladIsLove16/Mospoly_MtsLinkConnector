@@ -338,7 +338,7 @@ function mtsRecordingSchedulePoll(){
     // Local operational view refresh is independent of recording/MP4 work.
     // Partner API reconciliation runs on its own daily trigger, not here.
     if(typeof mtsMonitorRefresh_==='function'){
-      try{mtsMonitorRefresh_();}
+      try{mtsMonitorRefresh_(true);}
       catch(e){Logger.log('МТС Контроль: не удалось обновить мониторинг.');}
     }
   }

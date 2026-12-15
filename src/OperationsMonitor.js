@@ -474,11 +474,19 @@ function mtsMonitorRefreshUnlocked_(book){
   ]]);
   return {...summary,sheet:sh};
 }
-function mtsMonitorRefresh_(){
+function mtsMonitorRefresh_(syncTiming=false){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Лист занят другим процессом'};
-  try{return mtsMonitorRefreshUnlocked_(SpreadsheetApp.getActiveSpreadsheet());}
-  finally{lock.releaseLock();}
+  try{
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    // Only the existing ten-minute recording poll requests the local timing
+    // synchronization, after its conversion work. No extra API calls here.
+    if(syncTiming&&typeof mtsProcTimingSyncPending_==='function'){
+      try{mtsProcTimingSyncPending_(book);}
+      catch(e){Logger.log('Хронометраж: '+mtsMonitorSafe_(e&&e.message||e,160));}
+    }
+    return mtsMonitorRefreshUnlocked_(book);
+  }finally{lock.releaseLock();}
 }
 /** One independent daily READ-ONLY partner check, including weekends.
  * Runs via dedicated daily trigger; avoids long partner reads inside MP4 polling.

@@ -65,3 +65,32 @@ test('recording date normalizes ISO offsets and UTC to the existing Moscow date 
  assert.equal(ctx.mtsOrgQueueRecordDate_('2026-11-17 21:41:27'),'2026-11-17 21:41:27');
  assert.equal(ctx.mtsOrgQueueRecordDate_(''),'');
 });
+
+test('monitor lease releases the shared ScriptLock before network or sheet work and serializes monitor executions',()=>{
+ const c=fixture(),p=new Map();let held=false,n=0;
+ c.PropertiesService={getScriptProperties:()=>({getProperty:k=>p.get(k),setProperty:(k,v)=>p.set(k,v),deleteProperty:k=>p.delete(k)})};
+ c.LockService={getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})};
+ c.Utilities.getUuid=()=>String(++n);
+ const lease=c.mtsOrgQueueClaim_();assert.ok(lease);assert.equal(held,false);
+ assert.equal(c.mtsOrgQueueClaim_(),null);
+ held=true;assert.equal(c.mtsOrgQueueClaim_(),null);held=false;
+ c.mtsOrgQueueRelease_(lease);assert.equal(c.mtsOrgQueueLeaseActive_(),false);
+ const next=c.mtsOrgQueueClaim_();c.mtsOrgQueueRelease_(lease);assert.equal(c.mtsOrgQueueLeaseActive_(),true);
+ c.mtsOrgQueueRelease_(next);
+});
+test('automatic monitor performs GET and its own snapshot writes outside shared lock; no register synchronization',()=>{
+ const c=fixture(),p=new Map();let held=false;const calls=[];
+ c.PropertiesService={getScriptProperties:()=>({getProperty:k=>p.get(k),setProperty:(k,v)=>p.set(k,v),deleteProperty:k=>p.delete(k)})};
+ c.LockService={getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})};
+ c.Utilities.getUuid=()=> 'lease';
+ p.set('MTS_ORG_QUEUE_V1',JSON.stringify({bookId:'book',sheetId:'sheet',triggerUid:'trigger',peak:0}));
+ const sh={};c.SpreadsheetApp={openById:()=>({}),flush:()=>assert.equal(held,false)};
+ c.mtsOrgQueueFind_=()=>sh;
+ c.mtsRoomsListAll_=()=>{assert.equal(held,false);calls.push('GET');return [item(1,'waiting')];};
+ c.mtsProcTimingLedger_=()=>{assert.equal(held,false);calls.push('ledger');};
+ c.mtsProcTimingSync_=()=>{throw Error('register synchronization forbidden');};
+ c.mtsOrgQueueEnrich_=()=>{assert.equal(held,false);calls.push('enrich');};
+ c.mtsOrgQueueWrite_=()=>{assert.equal(held,false);calls.push('snapshot');};
+ assert.equal(c.mtsOrgQueueTick({triggerUid:'trigger'}).waiting,1);
+ assert.deepEqual(calls,['GET','ledger','enrich','snapshot']);assert.equal(c.mtsOrgQueueLeaseActive_(),false);
+});

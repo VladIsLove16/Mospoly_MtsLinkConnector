@@ -146,3 +146,25 @@ function mtsProcTimingSync_(book,byId,at){
     }
   }
 }
+
+// Called only by the existing recording poll while it owns ScriptLock.
+// Do not modify the source registers from an independent monitoring trigger.
+// Claiming a new monitor lease also requires ScriptLock, so a finished ledger
+// cannot be replaced while we read it. Skip an already-running monitor.
+function mtsProcTimingSyncPending_(book){
+  if(typeof mtsOrgQueueState_!=='function'||typeof mtsOrgQueueLeaseActive_!=='function'||mtsOrgQueueLeaseActive_())return {skipped:true};
+  const state=mtsOrgQueueState_();
+  if(!state||state.bookId!==book.getId()||!mtsRecTimingIso_(state.updatedAt))return {skipped:true};
+  const props=PropertiesService.getScriptProperties(),key='MTS_PROC_TIMING_SYNC_V1:'+book.getId();
+  if(props.getProperty(key)===state.updatedAt)return {skipped:true};
+  const sh=book.getSheetByName(MTS_PROC_TIME.sheet);
+  if(!sh||sh.getLastRow()<1)return {skipped:true};
+  const h=MTS_PROC_TIME.headers,actual=sh.getRange(1,1,1,h.length).getDisplayValues()[0];
+  if(h.some((v,i)=>actual[i]!==v))throw Error('Хронометраж: другая структура технического листа.');
+  const n=sh.getLastRow()-1,rows=n?sh.getRange(2,1,n,h.length).getDisplayValues():[],byId=new Map();
+  for(const a of rows){if(!a[0])continue;if(byId.has(a[0]))throw Error('Хронометраж: повтор ID '+a[0]);byId.set(a[0],a);}
+  mtsProcTimingSync_(book,byId,state.updatedAt);
+  SpreadsheetApp.flush();
+  props.setProperty(key,state.updatedAt);
+  return {synced:byId.size};
+}
