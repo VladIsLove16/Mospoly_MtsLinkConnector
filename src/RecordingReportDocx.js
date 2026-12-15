@@ -1,4 +1,4 @@
-/** Read a partner's DOCX report, preserve date-level yellow markup, compare
+/** Read a partner's DOCX report, preserve date-level yellow and optional green markup, compare
  * with existing registers and optionally GET /records. Never start conversion. */
 const MTS_REPORT_DOCX=Object.freeze({limit:500,maxPages:500,maxMs:230000,maxBytes:2000000,maxExpanded:12000000,
   sources:[['МТС Записи',1],['МТС Архив записей',1],['Комиссионные записи',1],['МТС Единый реестр записей',9]],
@@ -13,8 +13,8 @@ function mtsReportDate_(s){
 }
 // Mark only date characters, not highlighted whitespace or a note in another cell.
 function mtsReportMarkedDates_(runs){
-  let s='',marks=[];for(const r of runs){s+=r.text;for(let i=0;i<r.text.length;i++)marks.push(r.yellow);}
-  return Array.from(s.matchAll(/\d{2}\.\d{2}\.\d{4}/g),m=>({date:mtsReportDate_(m[0]),yellow:marks.slice(m.index,m.index+m[0].length).some(Boolean)}));
+  let s='',marks=[],greens=[];for(const r of runs){s+=r.text;for(let i=0;i<r.text.length;i++){marks.push(r.yellow);greens.push(r.green);}}
+  return Array.from(s.matchAll(/\d{2}\.\d{2}\.\d{4}/g),m=>({date:mtsReportDate_(m[0]),yellow:marks.slice(m.index,m.index+m[0].length).some(Boolean),...(greens.slice(m.index,m.index+m[0].length).some(Boolean)?{green:true}:{})}));
 }
 function mtsReportParseRows_(tables,bodyText){
   const period=/отч[её]тный\s+период\s+с\s*(\d{2}\.\d{2}\.\d{4})\s+по\s*(\d{2}\.\d{2}\.\d{4})/i.exec(bodyText);
@@ -71,16 +71,16 @@ function mtsReportDocxParse_(blob){
   if(!body)throw Error('DOCX: не найдено содержимое документа.');
   const runs=e=>{
     const out=[];
-    const visit=(x,yellow)=>{
+    const visit=(x,yellow,green)=>{
       const name=x.getName();
-      if(name==='r'){const h=x.getChild('rPr',ns)?.getChild('highlight',ns);yellow=h?.getAttribute('val',ns)?.getValue()==='yellow';}
-      if(name==='t'){out.push({text:x.getText(),yellow});return;}
-      if(['br','cr','tab'].includes(name)){out.push({text:name==='tab'?' ':'\n',yellow});return;}
+      if(name==='r'){const h=x.getChild('rPr',ns)?.getChild('highlight',ns),color=h?.getAttribute('val',ns)?.getValue();yellow=color==='yellow';green=color==='green'||color==='darkGreen';}
+      if(name==='t'){out.push({text:x.getText(),yellow,green});return;}
+      if(['br','cr','tab'].includes(name)){out.push({text:name==='tab'?' ':'\n',yellow,green});return;}
       if(name==='rPr'||name==='pPr'||name==='tcPr')return;
-      for(const child of x.getChildren())visit(child,yellow);
-      if(name==='p')out.push({text:'\n',yellow:false});
+      for(const child of x.getChildren())visit(child,yellow,green);
+      if(name==='p')out.push({text:'\n',yellow:false,green:false});
     };
-    visit(e,false);return out;
+    visit(e,false,false);return out;
   };
   const cell=e=>{const r=runs(e);return {text:r.map(x=>x.text).join('').trim(),runs:r};};
   const tables=body.getChildren('tbl',ns).map(t=>t.getChildren('tr',ns).map(r=>r.getChildren('tc',ns).map(cell)));
@@ -127,7 +127,7 @@ function mtsReportMatch_(p,records,sessions,checkedDays=new Set(),identity=null)
       if(d.yellow){y++;yellow++;}
       for(const x of selected){
         const status=result===MTS_REPORT_DOCX.exact&&x.remoteVerified&&x.outsideRegistry?MTS_REPORT_DOCX.remote:result;
-        out.push([r.n,r.teacher,r.subject,d.date,status,d.yellow?'Да':'Нет',x.id||'',x.link||'',x.teacher||'',x.subject||'',x.date||'',x.duration||'',x.status||'',x.yd||'',x.source||'',r.note]);
+        out.push([r.n,r.teacher,r.subject,d.date,status,d.yellow?'Да':'Нет',x.id||'',x.link||'',x.teacher||'',x.subject||'',x.date||'',x.duration||'',x.status||'',x.yd||'',x.source||'',r.note,d.green?'Да':'']);
       }
     }
     summary.push([r.n,r.teacher,r.subject,r.hours,r.dates.length,a,b,c,y,r.note,ar,u]);
@@ -363,17 +363,18 @@ function mtsReportWrite_(book,p,m,fileName,coverage,master){
     ['Преподавателей',new Set(p.rows.map(r=>mtsReportNorm_(r.teacher))).size,'Строк',p.rows.length,'Акад. часов',p.hours,'Дат',p.dateCount],
     ['Совпало',m.exact,'Кандидаты',m.candidate,'Не найдено',m.missing,'Жёлтых дат',m.yellow,'Уникальных ID',m.ids],
     ['Проверка API',coverage,'Отсутствие записи не означает 0 часов. Совпадение не подтверждает полноту видео или воспроизведение.','Найдено в МТС вне реестра (дат)',m.remote,'Не проверено (дат)',m.unchecked],
-    ['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки','Жёлтым в DOCX','ID записи','Ссылка на запись МТС','ФИО в источнике','Дисциплина в источнике','Дата записи','Длительность видео','Статус MP4','Яндекс','Источник','Примечание'],...m.out];
-  const sh=book.insertSheet(name),width=16,n=rows.length;
+    ['№','ФИО по справке','Дисциплина по справке','Дата занятия','Результат сверки','Жёлтым в DOCX','ID записи','Ссылка на запись МТС','ФИО в источнике','Дисциплина в источнике','Дата записи','Длительность видео','Статус MP4','Яндекс','Источник','Примечание','Зелёным в DOCX'],...m.out];
+  const sh=book.insertSheet(name),width=17,n=rows.length;
   if(sh.getMaxColumns()<width)sh.insertColumnsAfter(sh.getMaxColumns(),width-sh.getMaxColumns());
   if(sh.getMaxRows()<n)sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
   const safe=v=>typeof v==='string'&&/^[=+\-@]/.test(v)?"'"+v:v;
   sh.getRange(1,1,n,width).setNumberFormat('@').setValues(rows.map(r=>Array.from({length:width},(_,i)=>safe(r[i]??'')))).setWrap(true);
   sh.getRange(5,1,1,width).setFontWeight('bold').setBackground('#e4ebf3');sh.setFrozenRows(5);
   sh.getRange(5,1,n-4,width).createFilter();
-  const widths=[65,210,310,110,220,110,125,350,210,260,150,110,130,130,180,200];
+  const widths=[65,210,310,110,220,110,125,350,210,260,150,110,130,130,180,200,110];
   widths.forEach((w,i)=>sh.setColumnWidth(i+1,w));
   const colors=m.out.map(r=>[r[5]==='Да'?'#fff176':'#ffffff']);if(colors.length)sh.getRange(6,6,colors.length,1).setBackgrounds(colors);
+  const greens=m.out.map(r=>[r[16]==='Да'?'#b7e1a1':'#ffffff']);if(greens.length)sh.getRange(6,17,greens.length,1).setBackgrounds(greens);
   const ss=[['Сводка по дисциплинам'],['№','ФИО','Дисциплина','Ак. ч','Дат','Совпало','Кандидаты','Не найдено','Жёлтых дат','Примечание','Из совпадений: МТС вне реестра','Поиск не завершён / не выполнен'],...m.summary];
   if(sh.getMaxColumns()<29)sh.insertColumnsAfter(sh.getMaxColumns(),29-sh.getMaxColumns());
   sh.getRange(5,18,ss.length,12).setNumberFormat('@').setValues(ss.map(r=>Array.from({length:12},(_,i)=>safe(r[i]??'')))).setWrap(true);
