@@ -385,15 +385,11 @@ function mtsReportWrite_(book,p,m,fileName,coverage,master){
 }
 function mtsReportDocxUpload(form){
   const deadline=Date.now()+MTS_REPORT_DOCX.maxMs;
-  const p=mtsReportDocxParse_(form?.report),book=SpreadsheetApp.getActiveSpreadsheet(),master=mtsReportSessions_(book),records=mtsReportRead_(book,p);
-  let coverage='Только локальные реестры; отсутствие в МТС не проверено',checkedDays=new Set();
-  if(form.api){const a=mtsReportApi_(p,records,master.map,master.historical,deadline);checkedDays=a.checkedDays;
-    coverage=(a.complete?'Обход доступных токену данных завершён':'Обход API частичный')+'; дат '+a.checkedDays.size+'/'+a.totalDays+'; новых ID '+a.added+(a.error?'; '+a.error:'');}
-  const m=mtsReportMatch_(p,[...records.values()],master.map,checkedDays);
-  return mtsReportWrite_(book,p,m,form.report.getName(),coverage,master);
+  const p=mtsReportDocxParse_(form?.report),book=SpreadsheetApp.getActiveSpreadsheet();
+  return mtsReportMonthRun_(book,p,form.report.getName(),!!form.api,deadline);
 }
 function mtsReportDocxDialog_(){
-  const html=HtmlService.createHtmlOutput('<div style="font:14px Arial;padding:16px"><p>Загрузите справку DOCX. Будет создан отдельный лист сверки. Записи и конвертации не изменяются.</p><form id="f"><input type="file" name="report" accept=".docx" required><p><label><input type="checkbox" name="api" checked> Проверить отсутствующие записи напрямую в МТС (все доступные аккаунты)</label></p><button id="b">Сверить</button></form><p id="s"></p></div><script>document.getElementById("f").onsubmit=function(e){e.preventDefault();var b=document.getElementById("b"),s=document.getElementById("s");b.disabled=true;s.textContent="Сверка...";google.script.run.withSuccessHandler(function(r){s.textContent="Создан лист: "+r.name+". Совпало: "+r.exact+", кандидаты: "+r.candidate+", из них в МТС вне реестра: "+r.remote+", не найдено: "+r.missing+", поиск не завершён / не выполнен: "+r.unchecked+". "+r.coverage;b.disabled=false;}).withFailureHandler(function(e){s.textContent=e.message;b.disabled=false;}).mtsReportDocxUpload(this);};</script>').setWidth(540).setHeight(270);
+  const html=HtmlService.createHtmlOutput('<div style="font:14px Arial;padding:16px"><p>Загрузите справку DOCX. Будет создан или обновлён лист занятий за месяц. Решения и комментарии сохраняются. Назначения, записи и конвертации не изменяются.</p><form id="f"><input type="file" name="report" accept=".docx" required><p><label><input type="checkbox" name="api" checked> Проверить записи и расшифровки непосредственно в МТС</label></p><button id="b">Сверить</button></form><p id="s"></p></div><script>document.getElementById("f").onsubmit=function(e){e.preventDefault();var b=document.getElementById("b"),s=document.getElementById("s");b.disabled=true;s.textContent="Сверка...";google.script.run.withSuccessHandler(function(r){s.textContent="Лист: "+r.name+". Дат: "+r.dates+", с записью: "+r.exact+", с расшифровкой: "+r.transcripts+". "+r.coverage;b.disabled=false;}).withFailureHandler(function(e){s.textContent=e.message;b.disabled=false;}).mtsReportDocxUpload(this);};</script>').setWidth(540).setHeight(270);
   SpreadsheetApp.getUi().showModalDialog(html,'Сверка отчёта DOCX');
 }
 
@@ -458,6 +454,7 @@ function mtsReportRecheckResults_(p,m,checkedDays,stamp,identity=null){
 function mtsReportRecheckFromMenu(){
   const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
   const deadline=Date.now()+MTS_REPORT_DOCX.maxMs;
+  if(/^РТК ИТ — занятия \d{2}\.\d{4}$/.test(sh.getName())){ui.alert('Для обновления месячной сверки повторно загрузите исходный DOCX через существующую команду. Решения и комментарии сохранятся.');return {checked:0};}
   const n=sh.getLastRow(),read=()=>sh.getRange(1,1,n,16).getDisplayValues();
   if(n<6)throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
   const original=read(),plan=mtsReportRecheckPlan_(original);
