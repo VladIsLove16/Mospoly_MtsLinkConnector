@@ -185,3 +185,14 @@ test('strict matching cannot reuse a room record for another teacher by text; mi
  const m=c.mtsReportMatch_(f.p,[...f.records.values()],f.sessions,a.checkedDays,index);
  assert.equal(m.exact,1);assert.equal(m.missing,1);assert.equal(m.unchecked,1);assert.equal(m.candidate,0);
 });
+
+test('optional green mark follows date characters, remains independent of yellow and occupies the last detail column',()=>{
+ const dates=c.mtsReportMarkedDates_([{text:'03.12.2026',yellow:true},{text:'\n',green:true},{text:'06.12.2026\n10',green:false},{text:'.12.2026',green:true}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(dates)),[{date:'2026-12-03',yellow:true},{date:'2026-12-06',yellow:false},{date:'2026-12-10',yellow:false,green:true}]);
+ const p={rows:[{n:1,teacher:'Иванов',subject:'Базы данных',hours:6,note:'',dates}]};
+ const m=c.mtsReportMatch_(p,[],new Map());
+ assert.deepEqual(Array.from(m.out,x=>x[16]),['','','Да']);
+ assert.equal(m.yellow,1);
+ assert.equal(m.out[2][5],'Нет');
+ assert.equal(m.out[2].length,17);
+});
