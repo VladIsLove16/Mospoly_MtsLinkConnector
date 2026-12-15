@@ -62,16 +62,17 @@ function fixture(){
   mtsRecordingScheduleSettingsFromMenu:()=>{calls.push(['schedule-dialog']);},
   mtsRecordingScheduleStatusNativeFromMenu:()=>{calls.push(['schedule-native:status']);return {policy:{convert:'work'}};},
   mtsRecordingScheduleConvert247NativeFromMenu:()=>{calls.push(['schedule-native:convert247']);return {policy:{convert:'always'}};},
+  mtsDispatchOpen_:()=>{calls.push(['dispatch-priorities']);return {opened:true};},
   mtsUnifiedStatusFromMenu:()=>undefined
  });
  vm.runInContext(source,ctx,{filename:'Menu.js'});
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 138 commands are routed through declared static journal wrappers',()=>{
+test('all 139 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,138);
+ assert.equal(f.items.length,139);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -406,4 +407,12 @@ test('recording conversion has one menu home; archive setup is under settings',(
  assert.ok(!f.menus.some(m=>m.name==='Архивная конвертация'));
  assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveLayoutFromMenu').menu,'Листы и отображение');
  assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveDiscoverFromMenu').menu,'Поиск записей');
+});
+
+test('automatic priority settings open from the conversion submenu',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const item=f.items.find(x=>x.handler==='mtsLogged_mtsDispatchOpen');
+ assert.ok(item);assert.equal(item.menu,'Конвертация');
+ assert.equal(f.ctx.mtsLogged_mtsDispatchOpen().opened,true);
+ assert.deepEqual(f.calls,[['dispatch-priorities']]);
 });
