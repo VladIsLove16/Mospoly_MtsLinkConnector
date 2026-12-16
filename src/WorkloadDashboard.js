@@ -109,24 +109,37 @@ function mtsWdOverviewRefresh_(book,sh,rows,notes,s,today,data){
   o.getRange(2,1).setValue('Снимок '+stamp+' МСК • история '+data.from+' — '+mtsWfAddDay_(today,-1)+' • полнота не подтверждена; сценарный прогноз');
   const p=s.forecast?.pdSchedule;
   o.getRange(33,6).setValue((p?p.status+'. Совпали преподаватели с положительным планом: '+(p.matched??0)+' из '+(p.roster??'—')+'; будущие часы по совпадениям: '+(p.matchedHours??'—')+'. ':'ПД: сверка MosRasp не завершена. ')+
-    'Полный план не равен остатку. Даты и объём непокрытых занятий требуют сверки; расчёт по плану остаётся сценарным.');
+    'Полный план не равен остатку. '+
+    (s.pd?.scenario?.hours!=null?'Отдельно: плановый сценарий ПД '+s.pd.scenario.from+' — '+s.pd.scenario.to+': '+Math.round(s.pd.scenario.hours*10)/10+' ч видео, '+s.pd.scenario.days.length+' учебных дней. ':'')+
+    'Даты и объём непокрытых занятий требуют сверки; не суммировать плановый сценарий с MosRasp.');
 }
 function mtsWdPdCalendar_(book,s){
-  const p=s.forecast?.pdSchedule;
-  if(!p)return {skipped:'ПД: расписание не получено'};
+  const p=s.forecast?.pdSchedule,scenario=s.pd?.scenario;
+  if(!p&&!scenario)return {skipped:'ПД: расписание и план не получены'};
   const name='МТС ПД — расписание',marker='ПД РТК ИТ — сверка плана с MosRasp';
   let sh=book.getSheetByName(name);
   if(!sh)sh=book.insertSheet(name);
   if(sh.getLastRow()&&sh.getRange(1,1).getDisplayValue()!==marker)return {skipped:'Чужое содержимое листа ПД'};
-  const rows=[[marker,'',''],[p.status||'Не проверено','',''],
-    ['Преподавателей с положительным планом',p.roster??'',''],
-    ['Преподавателей с совпадениями',p.matched??'',''],
-    ['Часы будущих занятий по совпадениям',p.matchedHours??'',''],
-    ['Полный план преподавателей без совпадений, ч',p.unmatchedPlanHours??'',''],
-    ['Период',p.from||'',p.to||''],
+  const rows=[[marker,'',''],[p?.status||'MosRasp не проверен','',''],
+    ['Преподавателей с положительным планом',p?.roster??'',''],
+    ['Преподавателей с совпадениями',p?.matched??'',''],
+    ['Часы будущих занятий по совпадениям',p?.matchedHours??'',''],
+    ['Полный план преподавателей без совпадений, ч',p?.unmatchedPlanHours??'',''],
+    ['Период',p?.from||'',p?.to||''],
     ['Данные неполные; отсутствие совпадений не означает отсутствие занятий.','',''],
     ['Дата','Часы совпавших занятий','Источник']];
-  for(const [day,hours] of p.days||[])rows.push([day,hours,'MosRasp: совпадение ПД и ФИО']);
+  for(const [day,hours] of p?.days||[])rows.push([day,hours,'MosRasp: совпадение ПД и ФИО']);
+  if(scenario){
+    rows.push(['','',''],['ПД — плановый сценарий на ближайшие 14 полных дней','',''],
+      [scenario.status,'',''],['Период',scenario.from,scenario.to],
+      ['Начало плана (год по текущему периоду)',scenario.start,''],
+      ['Недель по умолчанию',scenario.defaultWeeks,'Для строк без указанного периода'],
+      ['Индивидуальный план, ч видео',scenario.plannedHours,'Не остаток'],
+      ['Строк с неполными параметрами',scenario.unknown,''],
+      ['Итого прогноз, ч видео',scenario.hours??'',scenario.hours==null?'Только известная часть: '+scenario.knownHours:'Не складывать с MosRasp'],
+      ['Дата','Прогноз, ч видео','Источник']);
+    for(const [day,hours] of scenario.days)rows.push([day,Math.round(hours*100)/100,'План партнёра; пропорция длительности слотов']);
+  }
   const n=Math.max(rows.length,sh.getLastRow());
   if(n>sh.getMaxRows())sh.insertRowsAfter(sh.getMaxRows(),n-sh.getMaxRows());
   while(rows.length<n)rows.push(['','','']);
@@ -134,7 +147,7 @@ function mtsWdPdCalendar_(book,s){
   sh.getRange(1,1,1,3).setFontWeight('bold').setBackground('#e4ebf3');
   sh.getRange(9,1,1,3).setFontWeight('bold').setBackground('#e4ebf3');
   sh.setColumnWidth(1,330);sh.setColumnWidth(2,160);sh.setColumnWidth(3,320);sh.setFrozenRows(9);
-  return {matched:p.matched??0,days:(p.days||[]).length};
+  return {matched:p?.matched??0,days:(p?.days||[]).length,scenarioHours:scenario?.hours??null};
 }
 function mtsWdSerial_(day){return (Date.parse(day+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;}
 function mtsWdCollect_(rows,notes,s,today){

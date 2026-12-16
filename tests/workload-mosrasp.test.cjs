@@ -55,3 +55,24 @@ test('weekly PD summary preserves an edited plan horizon and leaves unknown plan
  assert.equal(ctx.mtsWfPdWeeklySummary_(book,sh,{unknown:0}).skipped,'Заняты ячейки O1:R1');
  assert.equal(data[1][0],'Не трогать');
 });
+
+test('PD fourteen-day scenario uses individual plans and explicit weeks, not a single observed recording day',()=>{
+ const source={names:['А','Б','В',''],plans:['776','12','0','776'],weeks:['','3','',''],
+ monday:['10:40-12:10\n12:20-13:50\n14:30-16:00\n16:10-17:40\n17:50-19:20','10:40-12:10\n12:20-13:50\n14:30-16:00\n16:10-17:40\n17:50-19:20','',''],
+ wednesday:['14:30-16:00\n16:10-17:40\n17:50-19:20\n19:30-21:00','14:30-16:00\n16:10-17:40\n17:50-19:20\n19:30-21:00','','']};
+ // 776 hours belongs to 20 individual rows, not one teacher.
+ const f={names:Array.from({length:21},(_,i)=>'Учитель '+i).concat(['Б','']),plans:[40,56,72,16,40,40,72,16,24,16,24,24,72,0,24,40,72,32,24,16,56,12,'776'].map(String),
+ weeks:Array(21).fill('').concat(['3','']),monday:Array(23).fill(source.monday[0]),wednesday:Array(23).fill(source.wednesday[0])};
+ const start=ctx.mtsWfPdPlanStart_('плановое количество ак. часов, выход с 07.12','2026-12-16');
+ assert.equal(start,'2026-12-07');
+ const r=ctx.mtsWfPdScenario_(f,start,4,'2026-12-17','2026-12-30');
+ assert.equal(r.people,21);assert.equal(r.unknown,0);assert.equal(r.plannedHours,591);
+ assert.deepEqual(plain(r.days.map(x=>x[0])),['2026-12-21','2026-12-23','2026-12-28','2026-12-30']);
+ assert.ok(Math.abs(r.hours-294)<1e-8);
+});
+test('PD missing weeks/slots are not zero and duplicate intervals do not inflate capacity',()=>{
+ assert.equal(ctx.mtsWfPdSlotMinutes_('10:40-12:10\n10:40-12:10'),90);
+ const f={names:['А'],plans:['40'],weeks:['неизвестно'],monday:['10:40-12:10'],wednesday:['14:30-16:00']};
+ assert.equal(ctx.mtsWfPdScenario_(f,'2026-12-07',4,'2026-12-17','2026-12-30').hours,null);
+ assert.equal(ctx.mtsWfPdPlanStart_('нет даты','2026-12-16'),'');
+});

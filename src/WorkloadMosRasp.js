@@ -391,15 +391,80 @@ function mtsWfPdRead_(book){
   const src=SpreadsheetApp.openById(m[1]).getSheetByName(tab);if(!src||src.getLastRow()<2)return null;
   const header=src.getRange(1,1,1,src.getLastColumn()).getDisplayValues()[0].map(mtsWorkloadNorm_);
   const teacher=header.indexOf('фио'),plan=header.findIndex(k=>/^плановое количество ак\.?\s*часов/.test(k)),
-    mon=header.indexOf('понедельник'),wed=header.indexOf('среда');
+    mon=header.indexOf('понедельник'),wed=header.indexOf('среда'),weeks=header.indexOf('кол-во недель');
   if(teacher<0||plan<0||mon<0||wed<0)return null;
   const n=src.getLastRow()-1,read=i=>src.getRange(2,i+1,n,1).getDisplayValues().map(x=>x[0]);
   const names=read(teacher),plans=read(plan),monday=read(mon),wednesday=read(wed);
-  return {names,plans,monday,wednesday,label:header[plan]};
+  return {names,plans,monday,wednesday,weeks:weeks>=0?read(weeks):[],label:header[plan]};
+}
+// Forecast is based on the partner's individual plan, independent of how
+// many days MTS has recorded or MosRasp happens to match. Slots are capacity
+// and weights, not evidence that every slot will be used.
+function mtsWfPdSlotMinutes_(value){
+  const intervals=[];
+  for(const line of String(value||'').split(/\n+/).filter(x=>x.trim())){
+    const m=/^\s*(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})\s*$/.exec(line);
+    if(!m||Number(m[1])>23||Number(m[3])>23||Number(m[2])>59||Number(m[4])>59)return null;
+    const a=Number(m[1])*60+Number(m[2]),b=Number(m[3])*60+Number(m[4]);
+    if(b<=a)return null;intervals.push([a,b]);
+  }
+  intervals.sort((a,b)=>a[0]-b[0]);let minutes=0,end=-1;
+  for(const [a,b] of intervals){minutes+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
+  return minutes;
+}
+function mtsWfPdPlanStart_(label,today){
+  const m=/выход\s+с\s+(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?(?!\d)/i.exec(String(label||''));
+  if(!m||!mtsWfDay_(today))return '';
+  const date=y=>mtsWfDay_(y+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0'));
+  if(m[3])return date(Number(m[3]));
+  const year=Number(today.slice(0,4)),at=Date.parse(today+'T00:00:00Z');
+  const possible=[year-1,year,year+1].map(date).filter(Boolean).sort((a,b)=>Math.abs(Date.parse(a)-at)-Math.abs(Date.parse(b)-at));
+  return possible[0]&&Math.abs(Date.parse(possible[0])-at)<=90*86400000?possible[0]:'';
+}
+function mtsWfPdScenario_(source,start,defaultWeeks,from,to){
+  const out={from,to,start,defaultWeeks,days:[],hours:null,knownHours:0,plannedHours:0,people:0,unknown:0,assumedWeeks:0,explicitWeeks:0};
+  if(!mtsWfDay_(start)||!mtsWfDay_(from)||!mtsWfDay_(to)||from>to||
+     !Number.isInteger(defaultWeeks)||defaultWeeks<1||defaultWeeks>52)
+    return {...out,status:'ПД: не подтверждены начало или длительность плана'};
+  const days=new Map();
+  for(let i=0;i<source.names.length;i++){
+    if(!String(source.names[i]||'').trim())continue;
+    const raw=String(source.plans[i]??'').trim().replace(',','.'),h=Number(raw);
+    if(!raw||!Number.isFinite(h)||h<0){out.unknown++;continue;}
+    if(h===0)continue;
+    out.people++;out.plannedHours+=h*.75;
+    const explicit=String(source.weeks?.[i]??'').trim(),n=explicit?Number(explicit):defaultWeeks;
+    if(!Number.isInteger(n)||n<1||n>52){out.unknown++;continue;}
+    const mon=mtsWfPdSlotMinutes_(source.monday[i]),wed=mtsWfPdSlotMinutes_(source.wednesday[i]);
+    if(mon===null||wed===null||mon+wed<=0){out.unknown++;continue;}
+    const end=mtsWfAddDay_(start,7*n-1),eligible=[];
+    let capacity=0;
+    for(let day=start;day<=end;day=mtsWfAddDay_(day,1)){
+      const weekday=new Date(day+'T00:00:00Z').getUTCDay(),weight=weekday===1?mon:weekday===3?wed:0;
+      if(weight>0){eligible.push([day,weight]);capacity+=weight;}
+    }
+    if(capacity<h*45){out.unknown++;continue;}
+    if(explicit)out.explicitWeeks++;else out.assumedWeeks++;
+    for(const [day,weight] of eligible)if(day>=from&&day<=to)
+      days.set(day,(days.get(day)||0)+h*.75*weight/capacity);
+  }
+  out.days=[...days].sort((a,b)=>a[0].localeCompare(b[0]));
+  out.knownHours=out.days.reduce((n,x)=>n+x[1],0);
+  out.hours=out.unknown?null:out.knownHours;
+  out.status=out.unknown?'ПД: частичный плановый сценарий, есть строки без подтверждённых параметров':
+    'ПД: сценарий по плану партнёра и доступным слотам, не подтверждённое расписание';
+  return out;
 }
 function mtsWfPdPlan_(book){
   const p=mtsWfPdRead_(book);
-  return p?mtsWfPdTotals_(p.names,p.plans,p.monday,p.wednesday,p.label):null;
+  if(!p)return null;
+  const result=mtsWfPdTotals_(p.names,p.plans,p.monday,p.wednesday,p.label);
+  const today=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd'),registry=book.getSheetByName(MTS_WORKLOAD.sheet);
+  const settings=registry&&registry.getRange(1,15,1,2).getDisplayValues()[0];
+  const weeks=settings?.[0]==='ПД: период плана, недель'?Number(settings[1]):4;
+  const start=mtsWfPdPlanStart_(p.label,today);
+  result.scenario=mtsWfPdScenario_(p,start,weeks,mtsWfAddDay_(today,1),mtsWfAddDay_(today,14));
+  return result;
 }
 function mtsWfPdTotals_(names,plans,monday,wednesday,label){
   let hours=0,unknown=0,people=0,slotSeconds=0,invalid=0;
