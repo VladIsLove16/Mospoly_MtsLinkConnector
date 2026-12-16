@@ -113,7 +113,7 @@ function mtsPartnerOnboardReset_(job,ref,mode,options){
   return {...job,partnerId:ref.partnerId,partnerName:ref.partnerName,
     mode,options,phase:options.import?'import':'sync',status:'pending',
     imported:0,synced:0,created:0,verified:0,updated:0,
-    syncFrom:0,createRow:2,deliverRow:2,updateRow:2,updateTask:0,
+    syncFrom:0,syncScanned:0,syncTotal:0,createRow:2,deliverRow:2,updateRow:2,updateTask:0,
     sourceAvailable:!!ref.tableId,deliveryAvailable:undefined,
     sourceDiagnostics:undefined,lastError:undefined,refreshRequested:undefined,
     issues:[],startedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
@@ -125,7 +125,7 @@ function mtsPartnerOnboardEnqueueLocked_(ref,mode,explicit){
     props=PropertiesService.getScriptProperties(),lease=JSON.parse(props.getProperty(MTS_PARTNER_ONBOARD.leaseKey)||'null');
   const active=prior&&lease&&lease.until>Date.now()&&lease.partnerId===prior.partnerId;
   if(prior&&!explicit&&prior.status==='paused')return prior;
-  if(prior&&!explicit&&mtsPartnerOnboardRunnable_(prior))return prior;
+  if(prior&&!explicit&&mtsPartnerOnboardRunnable_(prior)&&prior.options&&!(mode==='manual'&&prior.mode==='scheduled'))return prior;
   let job;
   if(active){
     job={...prior,refreshRequested:{mode,options},status:'pending'};
@@ -170,7 +170,7 @@ function mtsPartnerOnboardFinishBatch_(job,lease){
   if(!lock.tryLock(10000))throw Error('Не удалось сохранить состояние обработки партнёра.');
   try{
     const latest=mtsPartnerOnboardRead_(job.partnerId);
-    if(latest?.status==='paused'&&job.phase!=='done')job.status='paused';
+    if(latest?.status==='paused'){job.status=job.phase==='done'?job.status:'paused';delete job.refreshRequested;}
     else if(latest?.refreshRequested){
       const req=latest.refreshRequested;
       Object.assign(job,mtsPartnerOnboardReset_(job,{partnerId:job.partnerId,partnerName:job.partnerName,tableId:job.sourceAvailable},req.mode,req.options));
@@ -275,15 +275,17 @@ function mtsPartnerOnboardContinue(){
     if(typeof mtsPartnerEntries_==='function'){
       const ref=mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet()).find(r=>r.partnerId===job.partnerId);
       if(!ref)throw Error('Партнёр с сохранённым ID отключён или отсутствует в реестре.');
-      if(job.partnerName!==ref.partnerName){
+      if(job.partnerName!==ref.partnerName||!job.options){
         const oldName=job.partnerName;
         Object.assign(job,mtsPartnerOnboardReset_(job,ref,job.mode||'manual',job.options||mtsPartnerOnboardOptions_('manual')));
-        mtsPartnerOnboardAudit_(job,'идентификация','предупреждение','Имя по ID уточнено: '+oldName+' → '+ref.partnerName+'; повторная проверка источника.');
+        mtsPartnerOnboardAudit_(job,'идентификация','предупреждение','Проверка сохранённого задания: '+oldName+' → '+ref.partnerName+'; повторная проверка источника.');
       }
     }
     const stage=job.phase;
     let detail='';
-    if(job.phase==='import'){
+    if(job.mode==='scheduled'&&job.phase==='import'&&PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')!=='true'){
+      job.phase='sync';detail='Импорт отключён настройкой.';
+    }else if(job.phase==='import'){
       const plan=mtsPartnerImportPlan_({partnerId:job.partnerId});
       if(plan.conflicts.length)throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
       mtsPartnerOnboardValidateImport_(plan);
@@ -332,7 +334,8 @@ function mtsPartnerOnboardContinue(){
         if(result.next==null)job.phase='create';
       }
     }else if(job.phase==='create'){
-      const result=job.options?.create===false?{created:0,nextRow:job.createRow,done:true,issues:[]}:
+      const disabled=job.options?.create===false||job.mode==='scheduled'&&PropertiesService.getScriptProperties().getProperty('MTS_AUTO_CREATE_MEETINGS')!=='true';
+      const result=disabled?{created:0,nextRow:job.createRow,done:true,issues:[]}:
         mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
       detail='Создано '+result.created+' встреч; всего '+job.created+

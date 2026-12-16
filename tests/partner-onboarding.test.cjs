@@ -243,3 +243,15 @@ test('a stale saved name is resolved from the stable registry ID before any crea
  assert.equal(s.c.mtsPartnerOnboardContinue().partnerName,'Example');
  assert.ok(s.calls.includes('apply'));assert.ok(!s.calls.includes('create'));
 });
+
+test('scheduled jobs never run when global automation is disabled, explicit manual launch takes over',()=>{
+ const s=scenario();
+ const ref={partnerId:'partner-id',partnerName:'Example',tableId:'source'};
+ let job=s.c.mtsPartnerOnboardEnqueueLocked_(ref,'scheduled',false);
+ assert.equal(job.mode,'scheduled');
+ assert.equal(s.c.mtsPartnerOnboardContinue().skipped,true);
+ assert.equal(s.calls.length,0);
+ job=s.c.mtsPartnerOnboardEnqueueLocked_(ref,'manual',true);
+ assert.equal(job.phase,'import');
+ assert.equal(s.c.mtsPartnerOnboardContinue().imported,1);
+});

@@ -39,7 +39,7 @@ function mtsMeetingBulk_(opts){
   const limit=Math.min(Math.max(1,Number(opts.limit||MTS_UPD.limit)),50);
   const report={dryRun,task,scope:all?'all':'selected',
     scanned:0,changed:0,skipped:0,details:[],errors:[],nextRow:null};
-  const begun=Date.now(),excluded=new Set((opts.excludePartners||[]).map(mtsRoomsNormalize_));
+  const begun=Date.now(),excluded=new Set((opts.excludePartners||[]).map(value=>mtsRoomsNormalize_(value)));
   const target=opts.partnerName==null?null:mtsRoomsNormalize_(opts.partnerName);
   try{
     let partnerCol=0;

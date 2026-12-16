@@ -49,12 +49,12 @@ function mtsAutoCreateMeetingsBatch_(options={}){
     if(all.has(k))duplicated.add(k);else all.add(k);
   }
   const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Автоматическое создание встреч"):LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Создание встреч: другой запуск ещё работает.');
+  if(!lock.tryLock(options.partnerName==null?30000:1000))throw Error('Создание встреч: другой запуск ещё работает.');
   try{
     const props=PropertiesService.getScriptProperties();
     const key='MTS_AUTO_CREATE_CURSOR';
     const start=Math.max(2,Math.min(sh.getLastRow(),Number(options.startRow??(props.getProperty(key)||2))));
-    const excluded=new Set((options.excludePartners||[]).map(mtsRoomsNormalize_));
+    const excluded=new Set((options.excludePartners||[]).map(value=>mtsRoomsNormalize_(value)));
     const target=options.partnerName==null?null:mtsRoomsNormalize_(options.partnerName);
     let snapshot=null;
     let visited=0,created=0,skipped=0;
