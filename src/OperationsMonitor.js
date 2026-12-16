@@ -326,6 +326,19 @@ function mtsMonitorCollect_(book){
       }
     }catch(e){push('Проблема','Обработка партнёров','МТС Партнёры','—','Очередь партнёров','Не удалось прочитать состояние',e.message||e,'Диагностика');}
   }
+  if(typeof mtsWorkloadState_==='function'&&typeof mtsWorkloadProgress_==='function'){
+    try{
+      const job=mtsWorkloadState_();
+      if(job&&job.bookId===book.getId()){
+        const p=mtsWorkloadProgress_(job);
+        push(job.phase==='error'||p.stale||p.partial?'Проблема':job.phase==='done'?'Готово':'В работе',
+          'Прогноз нагрузки','МТС Единый реестр записей',job.requestedDay||'—','Сбор данных и пересчёт',
+          p.status,mtsWorkloadProgressText_(p)+(job.error?'; '+job.error:''),
+          job.phase==='error'?'Мониторинг → Обновить прогноз нагрузки':'Открыть единый реестр записей (A2)');
+        if(job.updatedAt&&Number.isFinite(Date.parse(job.updatedAt)))rows[rows.length-1][8]=Utilities.formatDate(new Date(job.updatedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+      }
+    }catch(e){push('Проблема','Прогноз нагрузки','МТС Единый реестр записей','—','Состояние пересчёта','Не удалось прочитать состояние',e.message||e,'Диагностика');}
+  }
   const snapshot=mtsMonitorPartnerRead_();
   const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
   let dailyTrigger=false;

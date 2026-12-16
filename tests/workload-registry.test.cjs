@@ -204,3 +204,16 @@ test('planned commission row and exact history row coalesce without losing manua
  const conflict=history.slice();conflict[at('Комментарий')]='Другая ручная пометка';
  assert.throws(()=>ctx.mtsWorkloadCoalesce_(conflict,pending,resolved,'new'),/разные значения/);
 });
+
+test('forecast progress is derived from existing checkpoints, with honest stage percentage and no page total invented',()=>{
+ const now=Date.parse('2026-12-16T10:35:00Z');
+ ctx.Utilities={formatDate:()=> '16.12.2026 13:30:00'};
+ const state={phase:'running',source:3,history:{page:13,seen:316,done:false},updatedAt:'2026-12-16T10:30:00Z'};
+ const before=JSON.stringify(state),p=ctx.mtsWorkloadProgress_(state,now);
+ assert.equal(p.step,2);assert.equal(p.completed,1);assert.equal(p.percent,16);assert.equal(p.remaining,5);assert.equal(p.stale,false);
+ assert.match(p.detail,/13.*316/);assert.equal(JSON.stringify(state),before);
+ assert.equal(ctx.mtsWorkloadProgress_(state,now+20*60000).stale,true);
+ const last={...state,phase:'done',history:{done:true},recordScan:{done:true},forecast:{},pdChecked:true,dashboard:{error:'ошибка'}};
+ const end=ctx.mtsWorkloadProgress_(last,now);
+ assert.equal(end.percent,100);assert.equal(end.partial,true);assert.equal(end.status,'Завершено с ограничениями');
+});

@@ -222,12 +222,39 @@ function mtsWorkloadTransient_(e){
   return [429,502,503,504].includes(code)||
     /слишком долго|timed?\s*out|timeout|service unavailable|internal error|internal server error|внутренн.*ошибк|ошибка сервера|повторите попытку позже|временно недоступ|service spreadsheets failed|сервис.*таблиц.*не удалось/i.test(String(e?.message||e));
 }
-function mtsWorkloadStatusSafe_(sh,note){
+/** Observe the existing checkpoint without changing the generation, cursor
+ * or trigger. The API does not expose a reliable total page count: percentage
+ * refers to completed stages, not volume of records or elapsed time.
+ */
+function mtsWorkloadProgress_(s,now=Date.now()){
+  const stages=['Импорт исходных реестров','История конвертаций МТС','Онлайн-записи МТС','Расписание MosRasp','План ПД','Итоговые расчёты и обзор'];
+  const done=[Number(s.source)>=MTS_WORKLOAD.sources.length,!!s.history?.done,!!s.recordScan?.done,!!s.forecast,!!s.pdChecked,s.phase==='done'];
+  const completed=done.filter(Boolean).length,idx=done.findIndex(x=>!x),at=Date.parse(s.updatedAt||'');
+  const stale=s.phase==='running'&&Number.isFinite(at)&&now-at>15*60000;
+  const partial=!!(s.dashboard?.error||s.dashboard?.skipped||s.pdError||s.forecast?.error);
+  const status=s.phase==='done'?(partial?'Завершено с ограничениями':'Завершено'):s.phase==='error'?'Ошибка':
+    stale?'Нет свежего подтверждения прогресса':s.retries?'Ожидает автоматического повтора':'В процессе / между порциями';
+  const detail=idx===0?'Источник '+(Number(s.source||0)+1)+'/'+MTS_WORKLOAD.sources.length+'; следующая строка '+(s.next||2)+'; просмотрено '+(s.scanned||0):
+    idx===1?'Страница '+(s.history?.page||1)+'; получено ответов '+(s.history?.seen||0)+(s.history?.mode==='completedProbe'?'; проверка завершённых':''):
+    idx===2?'Получено записей '+(s.recordScan?.seen||0)+'; смещение '+(s.recordScan?.offset||0):
+    idx<0?'Просмотрено '+(s.scanned||0)+'; обновлено '+(s.updated||0):'';
+  const stamp=Number.isFinite(at)?Utilities.formatDate(new Date(at),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+' МСК':'нет отметки (старый checkpoint)';
+  return {stage:idx<0?'Завершение':stages[idx],step:idx<0?stages.length:idx+1,total:stages.length,completed,
+    percent:Math.floor(100*completed/stages.length),remaining:stages.length-completed,status,stale,partial,stamp,detail};
+}
+function mtsWorkloadProgressText_(p){
+  return 'Этап '+p.step+'/'+p.total+' — '+p.stage+'; завершено '+p.completed+'/'+p.total+' ('+p.percent+'% этапов); осталось '+p.remaining+
+    '; последнее сохранение: '+p.stamp+(p.detail?'; '+p.detail:'');
+}
+function mtsWorkloadStatusSafe_(sh,note,s){
   if(!sh)return;
-  try{sh.getRange(2,1).setValue(note);}catch(_){/* Persisted state and trigger take precedence over a display write. */}
+  try{
+    const progress=s?mtsWorkloadProgressText_(mtsWorkloadProgress_(s)):'';
+    sh.getRange(2,1).setValue(note+(progress?' | '+progress:''));
+  }catch(_){/* Persisted state and trigger take precedence over a display write. */}
 }
 function mtsWorkloadState_(){const raw=PropertiesService.getScriptProperties().getProperty(MTS_WORKLOAD.key);return raw?JSON.parse(raw):null;}
-function mtsWorkloadSave_(s){PropertiesService.getScriptProperties().setProperty(MTS_WORKLOAD.key,JSON.stringify(s));}
+function mtsWorkloadSave_(s){s.updatedAt=new Date().toISOString();PropertiesService.getScriptProperties().setProperty(MTS_WORKLOAD.key,JSON.stringify(s));}
 function mtsWorkloadIndex_(sh){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
   const byKey=new Map(),byLink=new Map(),linkRows=new Map(),rows=[];
@@ -431,12 +458,12 @@ function mtsWorkloadFinish_(sh,s){
   sh.getRange(4,8).setValue(unknown);
   sh.getRange(4,6).setNote('Включает плановую длительность '+estimated+' записей без фактической длительности. Не включает неизвестные часы.');
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
-  sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
+  mtsWorkloadSave_(s);
+  mtsWorkloadStatusSafe_(sh,'Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
     '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. '+(s.forecast?.status||'MosRasp пока не импортирован')+'.'+
     (s.dashboard?.error?' Обзор нагрузки НЕ обновлён: '+s.dashboard.error+'.':s.dashboard?.skipped?' Обзор нагрузки не обновлён: '+s.dashboard.skipped+'.':'')+
-    (s.pdError?' План ПД не обновлён: '+s.pdError+'.':''));
-  mtsWorkloadSave_(s);
+    (s.pdError?' План ПД не обновлён: '+s.pdError+'.':''),s);
 }
 function mtsWorkloadContinue(){
   const executionDeadline=Date.now()+270000;
@@ -465,7 +492,7 @@ function mtsWorkloadContinue(){
     }
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
     if(s.forecastPending&&!s.forecast){
-      mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий');
+      mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий',s);
       s.forecast=mtsWfRun_(sh,s,book);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
     }
     if(s.source<MTS_WORKLOAD.sources.length){
@@ -473,22 +500,23 @@ function mtsWorkloadContinue(){
       do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
       while(s.source<MTS_WORKLOAD.sources.length&&Date.now()-started<35000);
       mtsWorkloadStatusSafe_(sh,'Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
-        '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated);
+        '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated,s);
     }
     if(s.source>=MTS_WORKLOAD.sources.length){
       if(!s.history?.done){
         const h=mtsWorkHistoryInit_(s);
-        mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen);
         mtsWorkloadSave_(s);
+        mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen,s);
         const began=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
         do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
         while(!h.done&&Date.now()-began<25000);
+        mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; '+(h.done?'завершена':'страница '+h.page)+'; получено '+h.seen,s);
       }
       if(s.history?.done&&!s.recordScan?.done&&Date.now()<executionDeadline-10000){
         const accounts=mtsWorkHistoryAccounts_(book,sh);
-        mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0));
+        mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0),s);
         do{mtsWrPage_(sh,s,accounts,executionDeadline-10000);s.retries=0;mtsWorkloadSave_(s);
-          mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen);}
+          mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen,s);}
         while(!s.recordScan.done&&Date.now()<executionDeadline-10000);
       }
       if(s.history?.done&&s.recordScan?.done&&Date.now()<executionDeadline-45000){
@@ -497,12 +525,15 @@ function mtsWorkloadContinue(){
         // Existing local and history data are already checkpointed.
         if(!s.forecast){
           s.forecastPending=true;mtsWorkloadSave_(s);
+          mtsWorkloadStatusSafe_(sh,'История и онлайн-записи собраны; следующий этап — расписание MosRasp',s);
         }else{
           mtsWfSummary_(sh,s.forecast);
           if(!s.pdChecked){
+            mtsWorkloadStatusSafe_(sh,'Чтение актуального плана ПД',s);
             try{s.pd=mtsWfPdPlan_(book);}catch(e){s.pd=null;s.pdError=String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200);}
             s.pdChecked=true;mtsWorkloadSave_(s);
           }
+          mtsWorkloadStatusSafe_(sh,'Итоговые расчёты нагрузки и обновление обзора',s);
           mtsWfPdSummary_(sh,s.pd);
           s.pdWeekly=mtsWfPdWeeklySummary_(book,sh,s.pd);
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
@@ -533,17 +564,17 @@ function mtsWorkloadContinue(){
       s.phase='running';mtsWorkloadSave_(s);
       mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
       mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,Math.min(600000,60000*Math.pow(2,attempts-1)));
-      mtsWorkloadStatusSafe_(sh,'Временная ошибка: '+note+'; автоматический повтор '+attempts+'/6.');
+      mtsWorkloadStatusSafe_(sh,'Временная ошибка: '+note+'; автоматический повтор '+attempts+'/6.',s);
       return s;
     }
     if(s.forecastPending&&!s.forecast){
       s.forecast={status:'MosRasp: прогноз не получен',error:note,own:null,external:null};s.forecastPending=false;s.retries=0;
       mtsWorkloadSave_(s);mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
-      mtsWorkloadStatusSafe_(sh,'MosRasp: '+note+'; сохранены данные реестра, прогноз не подтверждён.');return s;
+      mtsWorkloadStatusSafe_(sh,'MosRasp: '+note+'; сохранены данные реестра, прогноз не подтверждён.',s);return s;
     }
     s.phase='error';mtsWorkloadSave_(s);
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
-    mtsWorkloadStatusSafe_(sh,'Импорт прерван: '+note+'; повторите команду обновления.');
+    mtsWorkloadStatusSafe_(sh,'Импорт прерван: '+note+'; повторите команду обновления.',s);
     return s;
   }finally{lock.releaseLock();}
 }
