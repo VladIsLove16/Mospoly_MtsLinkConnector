@@ -230,17 +230,18 @@ function mtsWorkloadState_(){const raw=PropertiesService.getScriptProperties().g
 function mtsWorkloadSave_(s){PropertiesService.getScriptProperties().setProperty(MTS_WORKLOAD.key,JSON.stringify(s));}
 function mtsWorkloadIndex_(sh){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),first=MTS_WORKLOAD.headerRow+1,n=sh.getLastRow()-first+1;
-  const byKey=new Map(),byLink=new Map(),rows=[];
-  if(n<=0)return {byKey,byLink,rows};
+  const byKey=new Map(),byLink=new Map(),linkRows=new Map(),rows=[];
+  if(n<=0)return {byKey,byLink,linkRows,rows};
   // Read only identity columns, not the full technical table.
   const key=sh.getRange(first,at('Ключ реестра')+1,n,1).getDisplayValues();
   const link=sh.getRange(first,at('МТС: исходная ссылка')+1,n,1).getDisplayValues();
   for(let i=0;i<n;i++){
     const k=String(key[i][0]||''),l=String(link[i][0]||''),r=first+i;
     if(k){if(byKey.has(k))throw Error('Повтор ключа в едином реестре: '+k.slice(0,100));byKey.set(k,r);rows.push(r);}
-    if(l){if(byLink.has(l))byLink.set(l,0);else byLink.set(l,r);}
+    if(l){if(byLink.has(l))byLink.set(l,0);else byLink.set(l,r);
+      if(!linkRows.has(l))linkRows.set(l,[]);linkRows.get(l).push(r);}
   }
-  return {byKey,byLink,rows};
+  return {byKey,byLink,linkRows,rows};
 }
 function mtsWorkloadMerge_(previous,item,generation){
   const h=MTS_WORKLOAD.headers,at=mtsWorkloadAt_(h),row=previous?previous.slice():Array(h.length).fill('');
@@ -269,6 +270,39 @@ function mtsWorkloadMerge_(previous,item,generation){
   row[at('Ключ реестра')]=item.key;row[at('Отметка импорта')]=generation;
   return row.map(v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v);
 }
+/** Coalesce a previously planned source row with its independently
+ * discovered record, but only when the current source proves both identities.
+ * Never merge two record IDs or two distinct source rows by link alone.
+ */
+function mtsWorkloadCoalesce_(exact,placeholder,item,generation){
+  const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),val=(row,k)=>String(row[at(k)]??'').trim();
+  const fail=reason=>{throw Error('Неоднозначная привязка исходной ссылки: '+item.name+' строка '+item.number+'; '+reason);};
+  const fromHistory=val(exact,'Источник данных')==='История конвертаций МТС';
+  const sameSource=val(exact,'Источник данных')===item.name&&Number(val(exact,'Строка источника'))===item.number;
+  if(!item.rid||!item.sid||!item.original||val(exact,'Ключ реестра')!==item.key||
+     val(exact,'ID записи')!==item.rid||val(exact,'ID сессии')!==item.sid||
+     (!fromHistory&&!sameSource)||
+     val(placeholder,'Ключ реестра')!=='link:'+item.original||
+     val(placeholder,'МТС: исходная ссылка')!==item.original||
+     val(placeholder,'ID записи')||val(placeholder,'ID конвертации')||
+     val(placeholder,'ID сессии')&&val(placeholder,'ID сессии')!==item.sid||
+     val(placeholder,'Источник данных')!==item.name||Number(val(placeholder,'Строка источника'))!==item.number||
+     val(exact,'МТС: исходная ссылка')&&val(exact,'МТС: исходная ссылка')!==item.original)
+    fail('не совпадают ID записи, сессия или происхождение плановой строки');
+  const next=mtsWorkloadMerge_(exact,item,generation);
+  if(/^Конфликт/.test(val(next,'Сверка источника')))fail('конфликт источников');
+  for(const name of ['Категория','Партнёр / проект','Инициатор поручения','Плановая дата занятия','Плановое время начала',
+    'Плановая длительность','Источник прогноза','Прогнозируемая дата завершения','Пакет записей','Приоритет поручения','Комментарий']){
+    const i=at(name),a=val(exact,name),b=val(placeholder,name);
+    if(!b)continue;
+    const historyDefault=fromHistory&&['Категория','Партнёр / проект','Инициатор поручения','Источник прогноза'].includes(name);
+    if(a&&a!==b&&!historyDefault)fail('разные значения поля «'+name+'»; нужна ручная сверка');
+    next[i]=typeof placeholder[i]==='string'?mtsWorkloadText_(placeholder[i]):placeholder[i];
+  }
+  for(const name of ['Дисциплина','Преподаватель'])if(!val(next,name)&&val(placeholder,name))
+    next[at(name)]=mtsWorkloadText_(placeholder[at(name)]);
+  return next;
+}
 function mtsWorkloadChunk_(book,sh,s){
   const name=MTS_WORKLOAD.sources[s.source],source=book.getSheetByName(name);
   if(!source)throw Error('Отсутствует исходный лист '+name);
@@ -284,15 +318,43 @@ function mtsWorkloadChunk_(book,sh,s){
     if(items.has(item.key))throw Error('Повтор ID в пакете '+name+'; проверьте исходные строки.');
     items.set(item.key,item);
   }
-  const updates=[],append=[],claimed=new Set(),aliases=new Set();
+  const updates=[],append=[],coalesced=[],claimed=new Set(),aliases=new Set(),widthOut=MTS_WORKLOAD.headers.length;
   for(const item of items.values()){
     const exact=index.byKey.get(item.key),alias=item.original?index.byLink.get(item.original):undefined;
-    if(alias===0||exact&&alias&&exact!==alias)throw Error('Неоднозначная привязка исходной ссылки.');
-    const dest=exact||alias;
-    if((dest&&claimed.has(dest))||(item.original&&aliases.has(item.original)))throw Error('Несколько строк претендуют на одну запись реестра.');
-    if(dest)claimed.add(dest);
+    if(item.original&&aliases.has(item.original))throw Error('Несколько строк претендуют на одну исходную ссылку: '+name+' строка '+item.number);
     if(item.original)aliases.add(item.original);
+    if(alias===0||exact&&alias&&exact!==alias){
+      const other=(index.linkRows.get(item.original)||[]).filter(row=>row!==exact);
+      if(!exact||other.length!==1||claimed.has(exact)||claimed.has(other[0]))
+        throw Error('Неоднозначная привязка исходной ссылки: '+name+' строка '+item.number);
+      const old=sh.getRange(exact,1,1,widthOut),pending=sh.getRange(other[0],1,1,widthOut);
+      const merged=mtsWorkloadCoalesce_(old.getValues()[0],pending.getValues()[0],item,s.generation);
+      // Preserve cell notes as well as manual values. A conflicting note is
+      // not silently discarded; the history notes on the exact row stay put.
+      const notes=old.getNotes()[0],pendingNotes=pending.getNotes()[0];
+      for(let i=0;i<notes.length;i++)if(pendingNotes[i]&&notes[i]&&notes[i]!==pendingNotes[i])
+        throw Error('Разные примечания в объединяемых строках: '+name+' строка '+item.number);
+      coalesced.push({exact,placeholder:other[0],item,merged,notes:notes.map((v,i)=>v||pendingNotes[i]||'')});
+      claimed.add(exact);claimed.add(other[0]);continue;
+    }
+    const dest=exact||alias;
+    if(dest&&claimed.has(dest))throw Error('Несколько строк претендуют на одну запись реестра: '+name+' строка '+item.number);
+    if(dest)claimed.add(dest);
     if(dest)updates.push({dest,item});else append.push(mtsWorkloadMerge_(null,item,s.generation));
+  }
+  // Write the canonical exact ID first. If execution stops before retiring
+  // the planned alias, next pass can prove the same local source and finish.
+  // Never delete source rows or API history, only an absorbed analytical row.
+  for(const x of coalesced){
+    const target=sh.getRange(x.exact,1,1,widthOut),old=sh.getRange(x.placeholder,1,1,widthOut);
+    const fresh=mtsWorkloadCoalesce_(target.getValues()[0],old.getValues()[0],x.item,s.generation);
+    if(JSON.stringify(fresh)!==JSON.stringify(x.merged))throw Error('Строки изменились во время сверки: '+name+' строка '+x.item.number);
+    target.setValues([x.merged]).setNotes([x.notes]);SpreadsheetApp.flush();
+    const at=mtsWorkloadAt_(MTS_WORKLOAD.headers),written=target.getDisplayValues()[0];
+    if(String(written[at('Ключ реестра')])!==x.item.key||String(written[at('ID сессии')])!==x.item.sid||
+       String(written[at('Источник данных')])!==x.item.name||Number(written[at('Строка источника')])!==x.item.number)
+      throw Error('Не подтверждено сохранение объединённой строки: '+name+' строка '+x.item.number);
+    old.clearContent();old.clearNote();
   }
   updates.sort((a,b)=>a.dest-b.dest);
   for(let i=0;i<updates.length;){
@@ -307,7 +369,7 @@ function mtsWorkloadChunk_(book,sh,s){
     const range=sh.getRange(first,1,append.length,MTS_WORKLOAD.headers.length);
     range.setNumberFormat('@');range.setValues(append);
   }
-  SpreadsheetApp.flush();s.next+=count;s.scanned+=count;s.updated+=updates.length+append.length;
+  SpreadsheetApp.flush();s.next+=count;s.scanned+=count;s.updated+=updates.length+append.length+coalesced.length;
   return count;
 }
 function mtsWorkloadSummaryRepair_(book,sh){

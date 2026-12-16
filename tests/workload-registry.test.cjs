@@ -179,3 +179,28 @@ test('manual forecast refresh starts a new generation for a failed or stale hist
     assert.equal(ctx.mtsWorkloadRefreshState_(stale,'book',today,()=> 'new').generation,'new');
   }
 });
+
+test('planned commission row and exact history row coalesce without losing manual fields or counting two records',()=>{
+ const link='https://my.mts-link.ru/j/100/200';
+ const pending=ctx.mtsWorkloadMerge_(null,item('Комиссионные записи',{'ID записи':'','ID сессии':'','МТС: исходная ссылка':link}),'old');
+ pending[at('Плановая дата занятия')]='2026-12-01';pending[at('Плановая длительность')]='01:30:00';
+ pending[at('Инициатор поручения')]='Ручное значение';pending[at('Комментарий')]='Примечание';
+ pending[at('Приоритет поручения')]='Высокий';pending[at('Источник прогноза')]='График комиссий';
+ const history=ctx.mtsWorkloadMerge_(null,item(),'old');
+ history[at('Источник данных')]='История конвертаций МТС';
+ history[at('Источник прогноза')]='История МТС';history[at('Инициатор поручения')]='';
+ const resolved=item('Комиссионные записи',{'МТС: исходная ссылка':link,'Статус конвертации':'completed'});
+ const merged=ctx.mtsWorkloadCoalesce_(history,pending,resolved,'new');
+ assert.equal(merged[at('Ключ реестра')],'record:123');assert.equal(merged[at('Источник данных')],'Комиссионные записи');
+ assert.equal(merged[at('Статус конвертации')],'completed');
+ for(const k of ['Плановая дата занятия','Плановая длительность','Инициатор поручения','Комментарий','Приоритет поручения','Источник прогноза'])
+   assert.equal(merged[at(k)],pending[at(k)]);
+ // Replaying after target write but before placeholder clear is safe.
+ assert.deepEqual(ctx.mtsWorkloadCoalesce_(merged,pending,resolved,'new'),merged);
+ const wrong=history.slice();wrong[at('ID сессии')]='999';
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(wrong,pending,resolved,'new'),/не совпадают/);
+ const wrongRow=pending.slice();wrongRow[at('Строка источника')]=3;
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(history,wrongRow,resolved,'new'),/не совпадают/);
+ const conflict=history.slice();conflict[at('Комментарий')]='Другая ручная пометка';
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(conflict,pending,resolved,'new'),/разные значения/);
+});
