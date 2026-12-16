@@ -21,7 +21,7 @@ function onOpen(){
       .addItem('Остановить очередь повторов canceled', 'mtsLogged_mtsRecRetryCanceledAllStop')
       .addItem('Остановить сверку длительности','mtsLogged_mtsRecDurationRepairStopFromMenu')
       .addItem('Архив: остановить дозаполнение', 'mtsLogged_mtsArchiveMetadataStopFromMenu')
-      .addItem('Остановить обработку партнёра', 'mtsLogged_mtsPartnerOnboardPauseFromMenu'))
+      .addItem('Приостановить обработку выбранного партнёра', 'mtsLogged_mtsPartnerOnboardPauseFromMenu'))
     .addSubMenu(ui.createMenu('Автоматизация встреч')
       .addItem('Вкл./выкл. автоизменение названия/описания', 'mtsLogged_mtsMeetingAutoDetailsToggleFromMenu')
       .addItem('Вкл./выкл. автоизменение участников/ADMIN', 'mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu'))
@@ -174,7 +174,7 @@ function onOpen(){
       .addItem('Удалить исходную запись МТС — одна строка', 'mtsLogged_mtsRecDeleteSelected'));
 
   const partners=ui.createMenu('Партнёры')
-    .addItem('Обработать нового партнёра', 'mtsLogged_mtsPartnerOnboardFromMenu')
+    .addItem('Обработать выбранного партнёра', 'mtsLogged_mtsPartnerOnboardFromMenu')
 
     .addSeparator()
     .addSubMenu(ui.createMenu('Синхронизация')
@@ -522,10 +522,10 @@ function mtsLogged_mtsRecDeleteSelected(){
   return mtsMenuAuditRun_("Удаление","Удалить исходную запись МТС — одна строка",()=>mtsRecDeleteSelected());
 }
 function mtsLogged_mtsPartnerOnboardFromMenu(){
-  return mtsMenuAuditRun_("Партнёры","Обработать нового партнёра",()=>mtsPartnerOnboardFromMenu());
+  return mtsMenuAuditRun_("Партнёры","Обработать выбранного партнёра",()=>mtsPartnerOnboardFromMenu());
 }
 function mtsLogged_mtsPartnerOnboardPauseFromMenu(){
-  return mtsMenuAuditRun_("Партнёры","Остановить обработку партнёра",()=>mtsPartnerOnboardPauseFromMenu());
+  return mtsMenuAuditRun_("Партнёры","Приостановить обработку выбранного партнёра",()=>mtsPartnerOnboardPauseFromMenu());
 }
 function mtsLogged_mtsPartnersApplySelected(){
   return mtsMenuAuditRun_("Синхронизация ссылок","Синхронизировать — выделенные",()=>mtsPartnersApplySelected());

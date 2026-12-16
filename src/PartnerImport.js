@@ -20,6 +20,9 @@ function mtsPartnerImportPlan_(opts){
   const diagnostics={sourcesRead:0,sourceFailures:0,sourceRows:0,
     rowsWithData:0,missingColumns:0,existingMasterRows:0,mergedValuesExpanded:0,
     skippedIncomplete:0,sourcesSkipped:0,deliverySources:0};
+  const entries=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
+  if(opts.partnerId&&!entries.length)throw Error('Партнёр не найден или отключён в реестре.');
+  const selectedNames=new Set(entries.map(ref=>mtsPartnerNorm_(ref.partnerName)));
   const byLink=new Map(),unassignedLinks=new Set(),claimedMaster=new Set();
   for(const m of masters){
     const text=mtsPartnerGet_(m,mh,'ссылка');
@@ -30,13 +33,13 @@ function mtsPartnerImportPlan_(opts){
       const owner=mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName);
       if(!owner){unassignedLinks.add(link);continue;}
       const key=mtsPartnerScopedLink_(owner,link);
-      if(byLink.has(key))conflicts.push('Повтор ссылки у партнёра '+owner+' на основном листе: '+link);
-      else byLink.set(key,m);
+      if(byLink.has(key)){
+        if(!opts.partnerId||selectedNames.has(mtsPartnerNorm_(owner)))
+          conflicts.push('Повтор ссылки у партнёра '+owner+' на основном листе: '+link);
+      }else byLink.set(key,m);
     }catch(e){warnings.push('Основная строка '+m.row+': '+String(e.message||e));}
   }
   const linksSeen=new Set();
-  const entries=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
-  if(opts.partnerId&&!entries.length)throw Error('Партнёр не найден или отключён в реестре.');
   if(opts.partnerId){
     const ref=entries[0];
     diagnostics.existingMasterRows=masters.filter(m=>

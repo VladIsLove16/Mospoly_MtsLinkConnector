@@ -13,6 +13,7 @@ function scenario() {
     Utilities:{getUuid:()=>String(calls.length+1)},
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     PropertiesService:{getScriptProperties:()=>({
+      getProperties:()=>Object.fromEntries(props),
       getProperty:k=>props.get(k)||'',
       setProperty:(k,v)=>props.set(k,v),
       deleteProperty:k=>props.delete(k)
@@ -20,8 +21,8 @@ function scenario() {
     ScriptApp:{
       getProjectTriggers:()=>triggers.slice(),
       deleteTrigger:t=>{const i=triggers.indexOf(t);if(i>=0)triggers.splice(i,1);},
-      newTrigger:handler=>({timeBased(){return this;},after(){return this;},
-        create(){const t={getHandlerFunction:()=>handler};triggers.push(t);return t;}})
+      newTrigger:handler=>({timeBased(){return this;},everyMinutes(n){assert.equal(n,1);return this;},
+        create(){const id=String(triggers.length+1);const t={getHandlerFunction:()=>handler,getUniqueId:()=>id};triggers.push(t);return t;}})
     },
     mtsPartnerImportPlan_:opts=>{
       assert.equal(opts.partnerId,'partner-id');
@@ -161,4 +162,44 @@ test('master-only partner skips import and link delivery but still creates meeti
   assert.equal(result.verified,0);
   assert.equal(s.calls.filter(x=>x==='deliver').length,0);
   assert.equal(s.triggers.length,0);
+});
+
+test('legacy RTK checkpoint survives new partner enqueue and partners rotate independently',()=>{
+ const s=scenario(),legacy=s.c.mtsPartnerOnboardRead_('partner-id');
+ s.props.clear();s.props.set('MTS_PARTNER_ONBOARD_V1',JSON.stringify(legacy));
+ s.c.mtsPartnerOnboardSave_({partnerId:'other-id',partnerName:'Other',phase:'import',status:'pending',imported:0,created:0,verified:0,createRow:2,deliverRow:2,issues:[]});
+ assert.equal(s.c.mtsPartnerOnboardJobs_().length,2);
+ const ids=[];
+ s.c.mtsPartnerImportPlan_=opts=>{ids.push(opts.partnerId);return {conflicts:[],warnings:[],candidates:[]};};
+ assert.equal(s.c.mtsPartnerOnboardContinue().partnerId,'other-id');
+ assert.equal(s.c.mtsPartnerOnboardContinue().partnerId,'partner-id');
+ assert.deepEqual(ids,['other-id','partner-id']);
+ assert.equal(s.c.mtsPartnerOnboardRead_('other-id').phase,'create');
+ assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').phase,'create');
+ assert.equal(s.triggers.length,1);
+});
+test('a failed partner does not stop another pending job or its recurring trigger',()=>{
+ const s=scenario();
+ s.c.mtsPartnerOnboardSave_({partnerId:'z-other',partnerName:'Other',phase:'import',status:'pending',imported:0,created:0,verified:0,createRow:2,deliverRow:2,issues:[]});
+ s.c.mtsPartnerImportPlan_=opts=>opts.partnerId==='partner-id'?{conflicts:['problem'],candidates:[]}:{conflicts:[],warnings:[],candidates:[]};
+ assert.throws(()=>s.c.mtsPartnerOnboardContinue(),/Конфликты/);
+ assert.equal(s.triggers.length,1);
+ assert.equal(s.c.mtsPartnerOnboardContinue().partnerId,'z-other');
+ assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').status,'error');
+});
+test('temporary contention defers a partner rather than stopping the queue',()=>{
+ const s=scenario();
+ s.c.mtsPartnerImportApply_=()=>{throw Error('Импорт: другая операция выполняется.');};
+ assert.equal(s.c.mtsPartnerOnboardContinue().status,'pending');
+ assert.equal(s.triggers.length,1);
+});
+test('menu queues another partner while an unrelated partner has an active lease',()=>{
+ const s=scenario();
+ s.c.mtsPartnerOnboardSelection_=()=>({partnerId:'other',partnerName:'Other',tableId:'source'});
+ s.c.SpreadsheetApp={getUi:()=>({alert:()=>1,ButtonSet:{YES_NO:0},Button:{YES:1}})};
+ s.props.set('MTS_PARTNER_ONBOARD_LEASE_V1',JSON.stringify({id:'run',partnerId:'partner-id',until:Date.now()+60000}));
+ const job=s.c.mtsPartnerOnboardFromMenu();
+ assert.equal(job.partnerId,'other');assert.equal(job.status,'pending');
+ assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').status,'pending');
+ assert.equal(s.calls.length,0);assert.equal(s.triggers.length,1);
 });
