@@ -177,6 +177,7 @@ function mtsRecordingSchedulePending_(allowed){
   }else if(allowed.convert&&typeof mtsComSchedulePendingRows_==='function'&&mtsComSchedulePendingRows_(SpreadsheetApp.getActiveSpreadsheet()).length)return true;
   if(typeof mtsCommissionYdPending_==='function'&&mtsCommissionYdPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   if(allowed.check&&typeof mtsSecondaryReconcilePending_==='function'&&mtsSecondaryReconcilePending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
+  if(allowed.check&&typeof mtsConversionLostPending_==='function'&&mtsConversionLostPending_(SpreadsheetApp.getActiveSpreadsheet()))return true;
   const sh=SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MTS_REC.sheetName);
   if(!sh||sh.getLastRow()<2)return false;
   const map=mtsRecColumns_(sh),key=k=>map[mtsRoomsNormalize_(k)]||0;
@@ -300,10 +301,14 @@ function mtsRecordingScheduleRun_(mode){
     // Reserve processing time for the shared queue, even when a large
     // conversion-check backlog exists. Other work keeps its original order.
     if(allowed.check&&Date.now()<ctx.deadline)
-      report.check=mtsAutoCheckConversions_(unifiedDispatch&&allowed.convert?{...ctx,deadline:Math.min(ctx.deadline,Date.now()+25000)}:ctx);
+      report.check=mtsAutoCheckConversions_(unifiedDispatch&&allowed.convert?{...ctx,deadline:Math.min(ctx.deadline,Date.now()+45000)}:ctx);
     if(allowed.convert&&Date.now()<ctx.deadline){
       if(unifiedDispatch)report.convert=mtsAutoDispatchRun_(ctx);
       else report.convert=mtsAutoConvert_(ctx);
+    }
+    if(mode==='poll'&&allowed.check&&typeof mtsConversionLostReconcile_==='function'&&Date.now()<ctx.deadline-20000){
+      try{report.lost=mtsConversionLostReconcile_(SpreadsheetApp.getActiveSpreadsheet(),Math.min(ctx.deadline-10000,Date.now()+20000));}
+      catch(e){log('ошибка','Сверка неопределённых конвертаций: '+mtsArchiveMetaError_(e));}
     }
     if(allowed.upload&&
        mtsRecordingScheduleProps_().getProperty(MTS_RECORD_SCHEDULE.uploadFlag)==='true'&&
@@ -324,6 +329,7 @@ function mtsRecordingScheduleRun_(mode){
         (report.convert.busy?'; шлюз занят':'')+
         (report.convert.priorityPaused?'; выполняется ручная перестановка очереди':'')+
         (report.convert.stages||[]).filter(stage=>stage.error||stage.errors).map(stage=>'; '+stage.source+' (приоритет '+stage.rank+'): '+(stage.error||'ошибок '+stage.errors)).join(''):'')+
+      (report.lost?'; сверка неопределённых POST: подтверждено '+report.lost.adopted+', проверено '+report.lost.checked:'')+
       ', отправлено на Яндекс: '+(report.upload?.uploaded||0)+
       ', повторов Яндекса: '+(report.upload?.retried||0)+
       ', проверено загрузок: '+(report.uploadCheck?.checked||0)+

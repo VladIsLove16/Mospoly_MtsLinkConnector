@@ -928,8 +928,8 @@ function mtsPartnerPlan_(opts){
 function mtsPartnerRun_(opts){
   opts=opts||{};
   const dryRun=opts.dryRun!==false;
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Другая синхронизация выполняется.');
+  const lock=dryRun?null:LockService.getScriptLock();
+  if(lock&&!lock.tryLock(opts.partnerId?1000:30000))throw Error('Другая синхронизация выполняется.');
   try{
     const plan=mtsPartnerPlan_(opts);
     const differences=plan.plan.flatMap(({item,ops})=>ops.map(op=>{
@@ -1002,7 +1002,7 @@ function mtsPartnerRun_(opts){
       'Проверено '+report.scanned+'; синхронизировано ячеек '+report.applied+
       '; конфликтов '+report.conflicts.length+'; предупреждений '+report.warnings.length);
     return report;
-  }finally{lock.releaseLock();}
+  }finally{if(lock)lock.releaseLock();}
 }
 function mtsPartnerShow_(r){
   const quoted=value=>'«'+(String(value||'').trim()||'(пусто)')+'»';

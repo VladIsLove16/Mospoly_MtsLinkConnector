@@ -111,7 +111,7 @@ function mtsAutoDiscover_(ctx){
   if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
   return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
 }
-function mtsAutoRecordRows_(sh,filter,max,cursorKey){
+function mtsAutoRecordRows_(sh,filter,max,cursorKey,previewOnly=false){
   const result=[],n=sh.getLastRow()-1;
   if(n<1)return result;
   const cols=mtsRecColumns_(sh);
@@ -128,7 +128,7 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
       if(!col)throw Error('Нет столбца '+name);
       return String(vals[col-1]||'').trim();
     }};
-    if(filter(preview))result.push(mtsRecContext_(sh,idx+2));
+    if(filter(preview))result.push(previewOnly?preview:mtsRecContext_(sh,idx+2));
   }
   if(cursorKey)prop.setProperty(cursorKey,String((start+examined)%n));
   return result;
@@ -151,7 +151,7 @@ function mtsAutoConvert_(ctx){
        (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
     return true;
-  },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
+  },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR',true);
   // Rotate by the original scan order; within each configured rank retain
   // that order. Pick the best-ranked candidate for each owner.
   if(ranks)allCandidates.sort((a,b)=>rankOf(a)-rankOf(b));
@@ -159,7 +159,7 @@ function mtsAutoConvert_(ctx){
     const owner=owners.get(c.get('ID сессии'));
     if(seenOwners.has(owner))return false;
     seenOwners.add(owner);return true;
-  });
+  }).map(c=>mtsRecContext_(sh,c.row));
   if(!candidates.length)return {started:recovery?.started||0,existing:recovery?.adopted||0,recovery};
   // Advance fairness even when a complete scan returns to the same cursor.
   // Otherwise a blocked owner's earliest recording can monopolize future passes.
@@ -230,6 +230,7 @@ function mtsAutoConvert_(ctx){
       existing++;continue;
     }
     if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+    if(typeof mtsAutoDispatchUnavailable_==='function'&&mtsAutoDispatchUnavailable_(id,owner,true))continue;
     mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
@@ -351,6 +352,8 @@ function mtsSecondaryReconcile_(ctx){
 
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
+  // Secondary checks used to be skipped when main consumed the entire slice.
+  const secondary=mtsSecondaryReconcile_({...ctx,deadline:Math.min(ctx.deadline,Date.now()+32000)});
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
     !['completed','failed','canceled','cancelled','повтор конвертации']
       .includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
@@ -360,7 +363,6 @@ function mtsAutoCheckConversions_(ctx){
     try{if(mtsRecRefresh_(c,progress)==='completed')done++;checked++;}
     catch(e){c.set('Комментарий',String(e.message||e).slice(0,300));}
   }
-  const secondary=mtsSecondaryReconcile_(ctx);
   return {checked:checked+secondary.checked,done:done+secondary.done,secondary};
 }
 function mtsAutoUpload_(ctx){
@@ -560,7 +562,7 @@ function mtsAutoRecordingsRun_(options){
     if(scheduledAllowed('check')&&Date.now()<ctx.deadline)
       report.conversionChecks=mtsAutoCheckConversions_(ctx);
     if(scheduledAllowed('convert')&&Date.now()<ctx.deadline)
-      report.conversions=mtsAutoConvert_(ctx);
+      report.conversions=typeof mtsAutoDispatchRun_==='function'?mtsAutoDispatchRun_(ctx):mtsAutoConvert_(ctx);
     if(scheduledAllowed('upload')&&
        (options.scheduled!==true||
          mtsAutoProps_().getProperty('MTS_RECORD_AUTO_UPLOAD')==='true')&&

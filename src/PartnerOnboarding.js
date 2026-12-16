@@ -113,7 +113,7 @@ function mtsPartnerOnboardReset_(job,ref,mode,options){
   return {...job,partnerId:ref.partnerId,partnerName:ref.partnerName,
     mode,options,phase:options.import?'import':'sync',status:'pending',
     imported:0,synced:0,created:0,verified:0,updated:0,
-    syncFrom:0,syncScanned:0,syncTotal:0,createRow:2,deliverRow:2,updateRow:2,updateTask:0,
+    syncFrom:0,syncScanned:0,syncTotal:0,createRow:2,deliverRow:2,deliverFrom:0,updateRow:2,updateTask:0,
     sourceAvailable:!!ref.tableId,deliveryAvailable:undefined,
     sourceDiagnostics:undefined,lastError:undefined,refreshRequested:undefined,
     issues:[],startedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
@@ -218,6 +218,13 @@ function mtsPartnerOnboardCreateBatch_(name,startRow){
   return {created:r.created,nextRow,done:nextRow>last,issues:r.warnings||[],found:r.scanned,withLinks:r.skipped};
 }
 
+function mtsPartnerOnboardDeliverScoped_(job){
+  const r=mtsPartnerRun_({scope:'all',partnerId:job.partnerId,from:job.deliverFrom||0,dryRun:false,deliverMissingLinks:true});
+  if(r.conflicts.length)throw Error('Конфликты передачи ссылок: '+r.conflicts.slice(0,5).join('; '));
+  job.deliverFrom=r.next||0;
+  return {checked:(r.differences||[]).filter(d=>d.target==='partner'&&d.field==='Ссылка на встречу').length,
+    nextRow:job.deliverRow,done:r.next==null,issues:r.warnings||[]};
+}
 function mtsPartnerOnboardDeliverBatch_(name,startRow){
   const sh=mtsMeetingMaster_(),h=mtsPartnerHeader_(sh);
   const nameColumn=h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)],linkColumn=h['ссылка'];
@@ -355,7 +362,7 @@ function mtsPartnerOnboardContinue(){
         job.phase=mtsPartnerOnboardAfterDelivery_(job);
         detail='Передача во внешнюю таблицу пропущена: источник или столбец ссылки не настроен.';
       }else{
-      const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
+      const result=job.options?.sync?mtsPartnerOnboardDeliverScoped_(job):mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
       detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
       job.deliverRow=result.nextRow;
