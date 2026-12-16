@@ -224,10 +224,10 @@ function mtsReportMonthRows_(p,pairs,schedule,records,transcripts,bindings,remot
     if(!r.length&&old?.[7])checks.push('Ссылка из предыдущей сверки, повторно не подтверждена');
     checks.push(...(bindings.notes.get(pair)||[]));
     const row=[z?.teacher||old[0],z?.subject||old[1],day,d?'Да':'Нет',d?.yellow?'Да':d?'Нет':'',
-      schedule.dates.has(k)?'Да':'Не найдено / не проверено',unique([...(bindings.links.get(pair)||[])]),
-      unique(r.map(x=>x.link))||old?.[7]||'',trStatus,unique(r.map(x=>x.duration)),d?.note||'',
+      schedule.dates.has(k)?'Да':old?.[5]==='Да'?'Да':'',unique([...(bindings.links.get(pair)||[])])||old?.[6]||'',
+      unique(r.map(x=>x.link))||old?.[7]||'',trStatus==='Не проверено'&&old?.[8]==='Есть'?'Есть (по дате создания)':trStatus,unique(r.map(x=>x.duration))||old?.[9]||'',d?.note||'',
       old?old[11]:d?'Да':'',old?old[12]:r.length?'Да':'',old?.[13]||'',old?.[14]||'','',
-      checks.join('; '),unique(r.map(x=>x.id)),unique(sids),d?.green?'Да':''];
+      checks.join('; '),unique(r.map(x=>x.id))||old?.[17]||'',unique(sids)||old?.[18]||'',d?.green?'Да':''];
     out.push(row);
   }
   return out;
@@ -321,8 +321,8 @@ function mtsReportMonthWrite_(book,p,fileName,coverage,pairs,schedule,records,tr
     sh.getRange(hr,1,1,width).setBackground('#e4ebf3').setFontWeight('bold');
     [210,310,110,105,90,150,300,350,125,120,240,125,125,260,280,210,310,120,130,100].forEach((w,i)=>sh.setColumnWidth(i+1,w));
     sh.getRange(hr,9).setNote('Есть/Нет — результат проверки по дате создания. Пусто — проверка не завершена или расшифровка готовится.');
-    sh.getRange(hr,6).setNote('Сопоставление с расписанием. Столбец скрыт, если нет ни одной найденной даты расписания.');
-    if(rows.some(r=>r[5]==='Да'))sh.showColumns(6);else sh.hideColumns(6);
+    sh.getRange(hr,6).setNote('Да — занятие найдено в источнике расписания; пусто — отсутствие не подтверждено. Ранее найденные даты сохранены.');
+    sh.showColumns(6);
     sh.hideColumns(18,2);
     book.setActiveSheet(sh);return {name,dates:rows.length,exact,transcripts:tr,coverage};
   }finally{lock.releaseLock();}
@@ -342,5 +342,10 @@ function mtsReportMonthRun_(book,p,fileName,api,deadline){
   const remote=api&&b.verified?mtsReportMonthRemote_(p,b,today,Math.min(deadline-60000,Date.now()+90000)):emptyRemote;
   const tr=api&&b.verified?mtsReportMonthTranscripts_(p,b,today,deadline-15000):emptyTr;
   const records=mtsReportMonthRecords_(p,pairs,local,remote,b);
-  return mtsReportMonthWrite_(book,p,fileName,[status,schedule.status,b.status,remote.status,tr.status].join(' · '),pairs,schedule,records,tr,b,remote,today);
+  const result=mtsReportMonthWrite_(book,p,fileName,[status,schedule.status,b.status,remote.status,tr.status].join(' · '),pairs,schedule,records,tr,b,remote,today);
+  if(typeof mtsReportScheduleEnqueue_==='function'){
+    try{result.scheduleJob=mtsReportScheduleEnqueue_(book,book.getSheetByName(result.name));}
+    catch(e){result.scheduleJobError=String(e.message||e);Logger.log('MosRasp: '+result.scheduleJobError);}
+  }
+  return result;
 }

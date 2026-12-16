@@ -454,7 +454,11 @@ function mtsReportRecheckResults_(p,m,checkedDays,stamp,identity=null){
 function mtsReportRecheckFromMenu(){
   const book=SpreadsheetApp.getActiveSpreadsheet(),sh=book.getActiveSheet(),ui=SpreadsheetApp.getUi();
   const deadline=Date.now()+MTS_REPORT_DOCX.maxMs;
-  if(/^РТК ИТ — занятия \d{2}\.\d{4}$/.test(sh.getName())){ui.alert('Для обновления месячной сверки повторно загрузите исходный DOCX через существующую команду. Решения и комментарии сохранятся.');return {checked:0};}
+  if(/^РТК ИТ — занятия \d{2}\.\d{4}$/.test(sh.getName())){
+    if(ui.alert('Обновить месячную сверку?','Повторно проверить записи, расшифровки и расписание, используя сохранённые строки отчёта. Решения и комментарии не изменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return {skipped:true};
+    const p=mtsReportMonthFromSheet_(sh),result=mtsReportMonthRun_(book,p,p.fileName,true,deadline);
+    ui.alert('Сверка обновлена: '+result.dates+' дат; записи '+result.exact+'; расшифровки '+result.transcripts+'; проверка групп MosRasp: '+(result.scheduleJobError||'поставлена в очередь')+'.');return result;
+  }
   const n=sh.getLastRow(),read=()=>sh.getRange(1,1,n,16).getDisplayValues();
   if(n<6)throw Error('Откройте лист ранее сформированной сверки РТК ИТ.');
   const original=read(),plan=mtsReportRecheckPlan_(original);

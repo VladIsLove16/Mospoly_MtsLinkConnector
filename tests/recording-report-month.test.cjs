@@ -66,3 +66,10 @@ test('transcript display distinguishes checked negative from unknown',()=>{
  assert.equal(c.mtsReportMonthTranscriptDisplay_('Не найдено (по дате создания)'),'Нет');
  for(const status of ['Не проверено','Готовится (по дате создания)','Ещё рано проверять'])assert.equal(c.mtsReportMonthTranscriptDisplay_(status),'');
 });
+
+test('monthly refresh preserves past positive schedule evidence but never invents negatives',()=>{
+ const f=fixture(),old=c.mtsReportMonthRows_(p,f.pairs,f.schedule,f.records,f.tr,f.b,f.remote,'2026-12-01');
+ const prior=new Map(old.map(r=>[k(r[2]),r]));
+ const rows=c.mtsReportMonthRows_(p,f.pairs,{dates:new Set()},new Map(),{byKey:new Map(),complete:new Set()},f.b,{days:new Set()},'2026-12-01',prior);
+ assert.equal(rows.find(r=>r[2]==='2026-11-06')[5],'Да');assert.equal(rows.find(r=>r[2]==='2026-11-05')[5],'');
+});

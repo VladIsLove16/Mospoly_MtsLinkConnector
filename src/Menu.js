@@ -41,7 +41,7 @@ function onOpen(){
     .addItem('Открыть обзор нагрузки', 'mtsLogged_mtsWorkloadOverviewView')
     .addItem('Открыть единый реестр записей', 'mtsLogged_mtsWorkloadRegistryView')
     .addItem('Сверить отчёт DOCX с записями', 'mtsLogged_mtsReportDocxDialog')
-    .addItem('Перепроверить ненайденные записи на листе', 'mtsLogged_mtsReportRecheckFromMenu')
+    .addItem('Обновить сверку занятий / записи — текущий лист', 'mtsLogged_mtsReportRecheckFromMenu')
     .addSubMenu(ui.createMenu('Состояние фоновых задач')
       .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
       .addItem('Статус сверки длительности','mtsLogged_mtsRecDurationRepairStatusFromMenu')
@@ -717,7 +717,7 @@ function mtsMenuOpenSheet_(name){
 
 function mtsLogged_mtsReportDocxDialog(){return mtsMenuAuditRun_('Мониторинг','Сверить отчёт DOCX с записями',()=>mtsReportDocxDialog_(),true);}
 
-function mtsLogged_mtsReportRecheckFromMenu(){return mtsMenuAuditRun_('Мониторинг','Перепроверить ненайденные записи на листе',()=>mtsReportRecheckFromMenu(),true);}
+function mtsLogged_mtsReportRecheckFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить сверку занятий / записи — текущий лист',()=>mtsReportRecheckFromMenu(),true);}
 
 function mtsLogged_mtsMeetingReplaceFromMenu(){return mtsMenuAuditRun_('Замена ссылки встречи','Заменить ссылку существующей встречей и найти записи',()=>mtsMeetingReplaceFromMenu());}
 
