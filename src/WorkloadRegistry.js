@@ -371,7 +371,9 @@ function mtsWorkloadFinish_(sh,s){
   s.phase='done';s.stale=stale;s.conflicts=conflicts;
   sh.getRange(2,1).setValue('Обновлено: '+Utilities.formatDate(new Date(),'Europe/Moscow','dd.MM.yyyy HH:mm:ss')+
     '; просмотрено '+s.scanned+'; обновлено '+s.updated+'; отсутствуют в источнике '+stale+'; конфликты '+conflicts+
-    '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. '+(s.forecast?.status||'MosRasp пока не импортирован')+'.');
+    '. История организации: '+(s.history?.done?(s.history.coverage?.status||'полнота не проверена')+' ('+s.history.from+' — '+s.history.to+')':'не завершена')+'. '+(s.forecast?.status||'MosRasp пока не импортирован')+'.'+
+    (s.dashboard?.error?' Обзор нагрузки НЕ обновлён: '+s.dashboard.error+'.':s.dashboard?.skipped?' Обзор нагрузки не обновлён: '+s.dashboard.skipped+'.':'')+
+    (s.pdError?' План ПД не обновлён: '+s.pdError+'.':''));
   mtsWorkloadSave_(s);
 }
 function mtsWorkloadContinue(){
@@ -483,15 +485,24 @@ function mtsWorkloadContinue(){
     return s;
   }finally{lock.releaseLock();}
 }
+/** Explicit refresh uses today's Moscow history window. Only a genuinely
+ * active job for that same day may be continued. A failed, finished, legacy
+ * or outdated job must not silently return an old reporting period.
+ * The import is an upsert; a fresh generation does not clear registry rows
+ * or editable assumptions. Automatic retries still use their checkpoint.
+ */
+function mtsWorkloadRefreshState_(prior,bookId,today,newGeneration){
+  if(prior?.phase==='running'&&prior.bookId===bookId&&prior.requestedDay===today&&
+     (!prior.history||prior.history.to===today))return prior;
+  return {bookId,sheetId:'',source:0,next:2,
+    generation:newGeneration(),requestedDay:today,phase:'running',scanned:0,updated:0,retries:0};
+}
 function mtsWorkloadFromMenu(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),bookId=book.getId(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Единый реестр / запуск"):LockService.getScriptLock();
-  if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Новый импорт не начат.');
+  const book=SpreadsheetApp.getActiveSpreadsheet(),bookId=book.getId(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Прогноз нагрузки / запуск"):LockService.getScriptLock();
+  if(!lock.tryLock(1000))throw Error('Другая операция выполняется. Запрос обновления прогноза не принят; повторите команду.');
   try{
-    let s=mtsWorkloadState_();
-    if(s&&['running','error'].includes(s.phase)&&s.bookId===bookId){
-      s.phase='running';s.retries=0;delete s.error;
-    }else s={bookId,sheetId:'',source:0,next:2,
-      generation:Utilities.getUuid(),phase:'running',scanned:0,updated:0,retries:0};
+    const today=Utilities.formatDate(new Date(),'Europe/Moscow','yyyy-MM-dd');
+    const s=mtsWorkloadRefreshState_(mtsWorkloadState_(),bookId,today,()=>Utilities.getUuid());
     // Commit request and continuation before any sheet creation or formatting.
     mtsWorkloadSave_(s);
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);

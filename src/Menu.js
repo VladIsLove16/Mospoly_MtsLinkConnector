@@ -38,6 +38,7 @@ function onOpen(){
   const monitoring=ui.createMenu('Мониторинг')
     .addItem('Очередь конвертаций — открыть', 'mtsLogged_mtsOrgQueueView')
     .addItem('Очередь конвертаций — обновить', 'mtsLogged_mtsOrgQueueOpen')
+    .addItem('Обновить прогноз нагрузки', 'mtsLogged_mtsWorkloadFromMenu')
     .addItem('Открыть обзор нагрузки', 'mtsLogged_mtsWorkloadOverviewView')
     .addItem('Открыть единый реестр записей', 'mtsLogged_mtsWorkloadRegistryView')
     .addItem('Сверить отчёт DOCX с записями', 'mtsLogged_mtsReportDocxDialog')
@@ -53,7 +54,6 @@ function onOpen(){
     .addItem('Открыть журнал обработки', 'mtsLogged_mtsCycleOpenJournal')
     .addItem('Обновить мониторинг и сверить партнёров', 'mtsLogged_mtsMonitorCheckNowFromMenu')
     .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
-    .addItem('Обновить единый реестр записей','mtsLogged_mtsWorkloadFromMenu')
     .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
 
     .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
@@ -702,7 +702,7 @@ function mtsLogged_mtsManualConversionCancelFromMenu(){
   return mtsMenuAuditRun_('Конвертация','Отменить отложенные ручные запросы',()=>mtsManualConversionCancelFromMenu());
 }
 
-function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить единый реестр записей',()=>mtsWorkloadFromMenu());}
+function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить прогноз нагрузки',()=>mtsWorkloadFromMenu());}
 
 function mtsLogged_mtsCommissionScheduleFromMenu(){return mtsMenuAuditRun_('Поиск записей','Комиссионные 2026-2027: импорт графиков и конвертация',()=>mtsCommissionScheduleFromMenu());}
 

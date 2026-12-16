@@ -105,7 +105,7 @@ test('manual command registers the import before opening or creating any destina
   const c=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
     LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
-    Utilities:{getUuid:()=>'g'},
+    Utilities:{getUuid:()=>'g',formatDate:()=> '2026-12-16'},
     SpreadsheetApp:{getActiveSpreadsheet:()=>({getId:()=>'book'})},
     mtsBulkAllCheckSchedule_:()=>{assert.equal(JSON.parse(saved).phase,'running');scheduled=true;}
   });
@@ -165,4 +165,17 @@ test('existing 39-column reordered registry migrates by appending only new accou
  assert.equal(ctx.mtsWorkloadSheet_({getSheetByName:()=>sh},false),sh);
  assert.equal(writes,1);
  vm.runInContext('MTS_WORKLOAD.headers.splice(0,MTS_WORKLOAD_CANONICAL.length,...MTS_WORKLOAD_CANONICAL)',ctx);
+});
+
+test('manual forecast refresh starts a new generation for a failed or stale history window',()=>{
+  const today='2026-12-16',prior={bookId:'book',sheetId:'old',phase:'running',generation:'old',requestedDay:'2026-12-09',history:{to:'2026-12-09'},source:3,forecast:{status:'old'},pdChecked:true};
+  const fresh=ctx.mtsWorkloadRefreshState_(prior,'book',today,()=> 'new');
+  assert.equal(fresh.generation,'new');assert.equal(fresh.requestedDay,today);
+  assert.equal(fresh.source,0);assert.equal(fresh.next,2);assert.equal(fresh.history,undefined);assert.equal(fresh.forecast,undefined);assert.equal(fresh.pdChecked,undefined);
+  assert.equal(prior.generation,'old');
+  const current={...prior,requestedDay:today,history:{to:today}};
+  assert.equal(ctx.mtsWorkloadRefreshState_(current,'book',today,()=>{throw Error('duplicate generation');}),current);
+  for(const stale of [{...current,phase:'error'},{...current,phase:'done'},{...current,history:{to:'2026-12-15'}},{...current,requestedDay:undefined}]){
+    assert.equal(ctx.mtsWorkloadRefreshState_(stale,'book',today,()=> 'new').generation,'new');
+  }
 });

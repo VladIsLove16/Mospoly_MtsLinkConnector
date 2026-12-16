@@ -416,3 +416,13 @@ test('automatic priority settings open from the conversion submenu',()=>{
  assert.equal(f.ctx.mtsLogged_mtsDispatchOpen().opened,true);
  assert.deepEqual(f.calls,[['dispatch-priorities']]);
 });
+
+test('one workload refresh command updates the registry and forecast; views and DOCX report remain separate',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const items=f.items.filter(x=>x.handler==='mtsLogged_mtsWorkloadFromMenu');
+ assert.equal(items.length,1);assert.equal(items[0].label,'Обновить прогноз нагрузки');assert.equal(items[0].menu,'Мониторинг');
+ assert.equal(f.items.some(x=>x.label==='Обновить единый реестр записей'),false);
+ assert.ok(f.items.some(x=>x.handler==='mtsLogged_mtsReportDocxDialog'&&x.label==='Сверить отчёт DOCX с записями'));
+ assert.ok(f.items.some(x=>x.handler==='mtsLogged_mtsWorkloadOverviewView'));
+ f.ctx.mtsWorkloadFromMenu=()=>({phase:'running'});assert.equal(f.ctx.mtsLogged_mtsWorkloadFromMenu().phase,'running');
+});
