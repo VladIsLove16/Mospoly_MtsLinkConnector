@@ -151,3 +151,16 @@ test('separately authorized meeting types each get a resumable stage with no rep
  assert.equal(again.complete,true);
  assert.equal(f.calls.filter(x=>x==='update').length,3);
 });
+
+test('full cycle waits on shared partner jobs and does not run separate global synchronization',()=>{
+ const f=fixture();let pending=1;
+ f.ctx.mtsPartnerEntries_=()=>[{partnerId:'a'}];
+ f.ctx.mtsPartnerOnboardQueueCycle_=()=>[{id:'j',partnerId:'a',name:'A'}];
+ f.ctx.mtsPartnerOnboardCycleProgress_=()=>({pending,errors:0,paused:0,done:pending?0:1});
+ const state={};
+ assert.equal(f.ctx.mtsCycleStage_('partners',Date.now()+60000,'scheduled',state).complete,false);
+ pending=0;assert.equal(f.ctx.mtsCycleStage_('partners',Date.now()+60000,'scheduled',state).complete,true);
+ assert.equal(f.calls.includes('partners-apply'),false);
+ f.ctx.mtsAutoCreateMeetingsBatch_=opts=>{assert.deepEqual(Array.from(opts.excludePartners),['A']);return {scanned:80,created:0,issues:[]};};
+ assert.equal(f.ctx.mtsCycleStage_('create',Date.now()+60000,'scheduled',state).complete,true);
+});

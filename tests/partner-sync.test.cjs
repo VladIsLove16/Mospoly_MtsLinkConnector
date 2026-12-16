@@ -876,3 +876,13 @@ test('blank optional source values do not erase existing main values',()=>{
   assert.equal(f.main.rows[1][3],'manager@example.edu');
   assert.equal(r.warnings.some(x=>x.includes('поле «почта менеджеров преподавателя» пусто')),false);
 });
+
+test('partner-scoped synchronization ignores duplicate links in another partner and preserves global cursor',()=>{
+ const f=fixture();
+ f.main.rows.push(['Other','A','a@example.edu','','https://meet.example/other','Other']);
+ f.main.rows.push(['Other','B','b@example.edu','','https://meet.example/other','Other']);
+ f.c.PropertiesService.getScriptProperties().setProperty('MTS_SYNC_APPLY_CURSOR','999');
+ const r=f.c.mtsPartnerRun_({scope:'all',partnerId:'partner-id-1',dryRun:false,from:0});
+ assert.equal(r.conflicts.length,0);
+ assert.equal(f.c.PropertiesService.getScriptProperties().getProperty('MTS_SYNC_APPLY_CURSOR'),'999');
+});

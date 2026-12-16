@@ -78,3 +78,9 @@ test('automatic cycle honors its remaining scan budget',()=>{
   assert.equal(two.created,5);
   assert.deepEqual(f.created,[2,3,4,5,6,7,8,9]);
 });
+
+test('shared partner worker uses same duplicate protection and explicit scope',()=>{
+ const f=scenario([row('A','Алгоритмы'),row('A','Алгоритмы'),row('B','Алгоритмы'),row('A','Физика')]);
+ const r=f.ctx.mtsAutoCreateMeetingsBatch_({partnerName:'A',startRow:2,maxScan:4});
+ assert.deepEqual(f.created,[5]);assert.equal(r.warnings.length,2);
+});

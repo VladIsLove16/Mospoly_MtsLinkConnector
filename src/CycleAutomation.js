@@ -204,6 +204,7 @@ function mtsCyclePreflight_(){
   const autoAdd=!!configured&&configured!=='МТС Тест';
   if(autoAdd)mtsAccountsEnsureSheet_();
   const accounts=mtsAccountsSelected_(mtsRoomsListAll_('organization/members'),autoAdd);
+  if(typeof mtsPartnerOnboardQueueCycle_==='function')return {master:sh.getName(),rows:Math.max(0,sh.getLastRow()-1),partners:mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet()).length,accounts:accounts.length};
   const importEnabled=PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true';
   const pendingImport=importEnabled?mtsPartnerImportPlan_():null;
   if(pendingImport&&pendingImport.conflicts.length)
@@ -219,6 +220,16 @@ function mtsCyclePreflight_(){
 }
 function mtsCycleStage_(stage,deadline,mode,cycleState){
   if(stage==='partners'){
+    if(typeof mtsPartnerOnboardQueueCycle_==='function'&&cycleState){
+      if(!cycleState.partnerJobs){
+        const jobs=mtsPartnerOnboardQueueCycle_(mode);
+        if(!jobs)return {complete:false,detail:'Очередь партнёров занята; повтор автоматически.'};
+        cycleState.partnerJobs=jobs;
+      }
+      const progress=mtsPartnerOnboardCycleProgress_(cycleState.partnerJobs);
+      return {complete:progress.pending===0,detail:'Единая очередь партнёров: всего '+cycleState.partnerJobs.length+
+        '; завершено '+progress.done+'; ожидают '+progress.pending+'; ошибки '+progress.errors+'; на паузе '+progress.paused};
+    }
     if(PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true'){
       const plan=mtsPartnerImportPlan_();
       if(plan.conflicts.length)
@@ -240,7 +251,7 @@ function mtsCycleStage_(stage,deadline,mode,cycleState){
     const count=Math.max(0,mtsAutoMaster_().getLastRow()-1);
     const progress=cycleState?(cycleState.meetingCreate=cycleState.meetingCreate||{total:count,scanned:0}):{total:count,scanned:0};
     if(progress.total!==count){progress.total=count;progress.scanned=0;}
-    const report=mtsAutoCreateMeetingsBatch_({deadline,maxScan:Math.max(0,count-progress.scanned)});
+    const report=mtsAutoCreateMeetingsBatch_({deadline,maxScan:Math.max(0,count-progress.scanned),excludePartners:(cycleState?.partnerJobs||[]).map(j=>j.name)});
     progress.scanned=Math.min(count,progress.scanned+(report.scanned||0));
     const warnings=report.warnings||[];
     if(report.issues&&report.issues.length)
@@ -266,7 +277,7 @@ function mtsCycleStage_(stage,deadline,mode,cycleState){
     const reports=[];
     for(const task of ['details','participants']){
       if(!enabled[task]||progress[task])continue;
-      const report=mtsMeetingBulk_({scope:'all',dryRun:false,limit:8,task});
+      const report=mtsMeetingBulk_({scope:'all',dryRun:false,limit:8,task,excludePartners:(cycleState?.partnerJobs||[]).map(j=>j.name)});
       if(report.errors&&report.errors.length)
         throw Error(task+': '+report.errors.slice(0,5).join('; '));
       if(!report.nextRow)progress[task]=true;
@@ -316,6 +327,8 @@ function mtsCycleRun_(opts){
       mtsCycleSave_(state);
       mtsCycleLog_(state,'цикл','начат','Новый проход по основной таблице');
     }
+    // Upgrade an old full-cycle checkpoint without repeating completed recording work.
+    if(typeof mtsPartnerOnboardQueueCycle_==='function'&&!state.partnerJobs&&state.stage>0&&state.stage<3){state.stage=0;delete state.meetingCreate;delete state.meetingUpdate;mtsCycleSave_(state);}
     // An explicit manual confirmation can take over a paused scheduled cycle.
     if(opts.mode==='manual')state.mode='manual';
     state.status='running';

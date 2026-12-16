@@ -312,6 +312,20 @@ function mtsMonitorCollect_(book){
         'Записи → Права онлайн-записей → Открыть план и статус');
     }
   }
+  if(typeof mtsPartnerOnboardJobs_==='function'){
+    try{
+      const names={import:'Импорт',sync:'Синхронизация',create:'Создание встреч',deliver:'Передача ссылок',update:'Обновление встреч',done:'Завершено'};
+      for(const job of mtsPartnerOnboardJobs_()){
+        if(job.phase==='done')continue;
+        const status={pending:'Ожидает порции',running:'Выполняется',paused:'Приостановлено',error:'Ошибка обработки'}[job.status]||job.status;
+        const detail=[names[job.phase],'импортировано '+(job.imported||0),'синхронизировано '+(job.synced||0),'создано '+(job.created||0),
+          'ссылок проверено '+(job.verified||0),'обновлено '+(job.updated||0),job.lastError].filter(Boolean).join('; ');
+        push(job.status==='error'?'Проблема':'В работе','Обработка партнёров','МТС Партнёры',job.partnerId,job.partnerName,status,detail,
+          job.status==='error'||job.status==='paused'?'Партнёры → Обработать выбранного партнёра':'Автоматическое продолжение; МТС Журнал');
+        if(job.updatedAt&&Number.isFinite(Date.parse(job.updatedAt)))rows[rows.length-1][8]=Utilities.formatDate(new Date(job.updatedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+      }
+    }catch(e){push('Проблема','Обработка партнёров','МТС Партнёры','—','Очередь партнёров','Не удалось прочитать состояние',e.message||e,'Диагностика');}
+  }
   const snapshot=mtsMonitorPartnerRead_();
   const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
   let dailyTrigger=false;

@@ -203,3 +203,43 @@ test('menu queues another partner while an unrelated partner has an active lease
  assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').status,'pending');
  assert.equal(s.calls.length,0);assert.equal(s.triggers.length,1);
 });
+
+test('explicit restart rescans source instead of continuing a stale create cursor',()=>{
+ const s=scenario(),old=s.c.mtsPartnerOnboardRead_('partner-id');
+ old.phase='create';old.createRow=900;s.c.mtsPartnerOnboardSave_(old);
+ const job=s.c.mtsPartnerOnboardEnqueueLocked_({partnerId:'partner-id',partnerName:'Example',tableId:'source'},'manual',true);
+ assert.equal(job.phase,'import');assert.equal(job.createRow,2);
+ assert.equal(s.c.mtsPartnerOnboardContinue().imported,1);
+});
+test('a restart requested during a running batch is applied after it, without losing other jobs',()=>{
+ const s=scenario(),old=s.c.mtsPartnerOnboardRead_('partner-id');
+ old.phase='create';s.c.mtsPartnerOnboardSave_(old);
+ s.props.set('MTS_PARTNER_ONBOARD_LEASE_V1',JSON.stringify({id:'run',partnerId:'partner-id',until:Date.now()+60000}));
+ const queued=s.c.mtsPartnerOnboardEnqueueLocked_({partnerId:'partner-id',partnerName:'Example',tableId:'source'},'manual',true);
+ assert.ok(queued.refreshRequested);
+ s.c.mtsPartnerOnboardFinishBatch_({...old,phase:'deliver',status:'pending'},{id:'run'});
+ assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').phase,'import');
+});
+test('manual and cycle jobs run the same import/sync/create pipeline',()=>{
+ const s=scenario();
+ const ref={partnerId:'partner-id',partnerName:'Example',tableId:'source'};
+ s.c.mtsPartnerEntries_=()=>[ref];s.c.SpreadsheetApp={getActiveSpreadsheet:()=>({})};
+ s.c.mtsPartnerOnboardEnqueueLocked_(ref,'manual',true);
+ s.c.mtsPartnerRun_=opts=>{assert.equal(opts.partnerId,'partner-id');assert.equal(opts.from,0);s.calls.push('sync');return {conflicts:[],applied:2,scanned:1,total:1,next:null};};
+ assert.equal(s.c.mtsPartnerOnboardContinue().phase,'import');
+ assert.equal(s.c.mtsPartnerOnboardContinue().phase,'sync');
+ assert.equal(s.c.mtsPartnerOnboardContinue().phase,'create');
+ assert.equal(s.c.mtsPartnerOnboardContinue().phase,'deliver');
+ assert.equal(s.c.mtsPartnerOnboardContinue().phase,'done');
+ assert.ok(s.calls.indexOf('sync')<s.calls.indexOf('create'));
+ const queued=s.c.mtsPartnerOnboardQueueCycle_('manual');
+ assert.equal(queued.length,1);assert.equal(s.c.mtsPartnerOnboardRead_('partner-id').phase,'import');
+});
+test('a stale saved name is resolved from the stable registry ID before any create',()=>{
+ const s=scenario();
+ const old=s.c.mtsPartnerOnboardRead_('partner-id');old.phase='create';old.partnerName='Wrong';s.c.mtsPartnerOnboardSave_(old);
+ s.c.SpreadsheetApp={getActiveSpreadsheet:()=>({})};
+ s.c.mtsPartnerEntries_=()=>[{partnerId:'partner-id',partnerName:'Example',tableId:'source'}];
+ assert.equal(s.c.mtsPartnerOnboardContinue().partnerName,'Example');
+ assert.ok(s.calls.includes('apply'));assert.ok(!s.calls.includes('create'));
+});
