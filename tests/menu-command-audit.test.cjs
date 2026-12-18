@@ -69,10 +69,10 @@ function fixture(){
  return {ctx,calls,audits,items,menus};
 }
 
-test('all 139 commands are routed through declared static journal wrappers',()=>{
+test('all 141 commands are routed through declared static journal wrappers',()=>{
  const f=fixture();
  f.ctx.onOpen();
- assert.equal(f.items.length,139);
+ assert.equal(f.items.length,141);
  const names=new Set();
  for(const item of f.items){
    assert.match(item.handler,/^mtsLogged_/);
@@ -288,7 +288,7 @@ test('every row-based Meetings command offers Selected and All in the same subme
    /^Изменить название\/описание —/,
    /^Перенести встречи аккаунтов «Нет» —/,
    /^Восстановить фактических владельцев —/,
-   /^Повторить обновление ссылок партнёров —/,/^Удалить —/
+   /^Повторить обновление ссылок партнёров —/,/^Удалить встречи —/
  ].some(re=>re.test(x.label)));
  assert.equal(entries.length,20,'ten actions must expose both scopes');
  const scope=entries.map(x=>x.label.endsWith('— весь лист')?'all':
@@ -400,19 +400,19 @@ test('recording conversion has one menu home; archive setup is under settings',(
  const f=fixture();f.ctx.onOpen();
  for(const handler of ['mtsLogged_mtsBulkConvertSelected','mtsLogged_mtsBulkConvertAll','mtsLogged_mtsBulkCheckSelected','mtsLogged_mtsBulkCheckAll'])
    assert.equal(f.items.find(i=>i.handler===handler).menu,'Конвертация');
- assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueProbeSelected').menu,'Диагностика');
- assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueStop').menu,'Управление фоновыми задачами');
- assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueView').menu,'Мониторинг');
- assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueOpen').menu,'Мониторинг');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueProbeSelected').menu,'Тесты и специальные операции');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveQueueStop').menu,'Остановка отдельных очередей');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueView').menu,'Очередь конвертаций');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsOrgQueueOpen').menu,'Очередь конвертаций');
  assert.ok(!f.menus.some(m=>m.name==='Архивная конвертация'));
  assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveLayoutFromMenu').menu,'Листы и отображение');
- assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveDiscoverFromMenu').menu,'Поиск записей');
+ assert.equal(f.items.find(i=>i.handler==='mtsLogged_mtsArchiveDiscoverFromMenu').menu,'Поиск и импорт записей');
 });
 
-test('automatic priority settings open from the conversion submenu',()=>{
+test('automatic priority settings are separated from operating the queue',()=>{
  const f=fixture();f.ctx.onOpen();
  const item=f.items.find(x=>x.handler==='mtsLogged_mtsDispatchOpen');
- assert.ok(item);assert.equal(item.menu,'Конвертация');
+ assert.ok(item);assert.equal(item.menu,'Настройки');
  assert.equal(f.ctx.mtsLogged_mtsDispatchOpen().opened,true);
  assert.deepEqual(f.calls,[['dispatch-priorities']]);
 });
@@ -420,9 +420,35 @@ test('automatic priority settings open from the conversion submenu',()=>{
 test('one workload refresh command updates the registry and forecast; views and DOCX report remain separate',()=>{
  const f=fixture();f.ctx.onOpen();
  const items=f.items.filter(x=>x.handler==='mtsLogged_mtsWorkloadFromMenu');
- assert.equal(items.length,1);assert.equal(items[0].label,'Обновить прогноз нагрузки');assert.equal(items[0].menu,'Мониторинг');
+ assert.equal(items.length,1);assert.equal(items[0].label,'Обновить прогноз нагрузки');assert.equal(items[0].menu,'Отчёты и нагрузка');
  assert.equal(f.items.some(x=>x.label==='Обновить единый реестр записей'),false);
  assert.ok(f.items.some(x=>x.handler==='mtsLogged_mtsReportDocxDialog'&&x.label==='Сверить отчёт DOCX с записями'));
  assert.ok(f.items.some(x=>x.handler==='mtsLogged_mtsWorkloadOverviewView'));
  f.ctx.mtsWorkloadFromMenu=()=>({phase:'running'});assert.equal(f.ctx.mtsLogged_mtsWorkloadFromMenu().phase,'running');
+});
+
+test('native catalog exposes the exact same 141 commands and stable paths',()=>{
+ const f=fixture();f.ctx.onOpen();
+ const catalog=f.ctx.mtsMenuCatalog_();
+ assert.equal(catalog.length,f.items.length);
+ assert.deepEqual(new Set(Array.from(catalog,x=>x.handler)),new Set(f.items.map(x=>x.handler)));
+ assert.ok(catalog.every(x=>x.path[0]==='МТС Линк'&&x.path.length<=4));
+ const paths=new Map(Array.from(catalog,x=>[x.handler,Array.from(x.path)]));
+ assert.deepEqual(paths.get('mtsLogged_mtsDispatchOpen').slice(0,2),['МТС Линк','Настройки']);
+ assert.deepEqual(paths.get('mtsLogged_mtsRecoverySelected').slice(0,2),['МТС Линк','Исправление и восстановление']);
+ assert.deepEqual(paths.get('mtsLogged_mtsBulkUploadSelected').slice(0,3),['МТС Линк','Записи','Загрузка на Яндекс Диск']);
+ assert.deepEqual(paths.get('mtsLogged_mtsDeleteAll').slice(0,3),['МТС Линк','Диагностика и сервис','Удаление в МТС — необратимо']);
+});
+test('command finder searches Russian labels, partial words and paths without executing actions',()=>{
+ const f=fixture();
+ for(const [query,handler] of [
+  ['отмен конверт','mtsLogged_mtsRecRetryCanceledSelected'],
+  ['яндекс загруз','mtsLogged_mtsBulkUploadSelected'],
+  ['приоритеты автоматической','mtsLogged_mtsDispatchOpen'],
+  ['исправить проблемы','mtsLogged_mtsRecoverySelected'],
+  ['нагрузка расписанию','mtsLogged_mtsScheduleWorkloadView']
+ ])assert.ok(f.ctx.mtsMenuSearch_(query).some(x=>x.handler===handler),query);
+ assert.equal(f.ctx.mtsMenuSearch_('  ').length,0);
+ assert.equal(f.ctx.mtsMenuSearch_('нессуществующийзапрос').length,0);
+ assert.equal(f.calls.length,0);assert.equal(f.audits.length,0);
 });
