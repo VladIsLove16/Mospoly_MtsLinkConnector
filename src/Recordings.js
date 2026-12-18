@@ -327,7 +327,10 @@ function mtsRecRefresh_(c, progressIndex) {
     'records/conversions/' + encodeURIComponent(id));
   const status = String(info.state || '').toLowerCase();
   if (!status) throw new Error('API не вернул статус конвертации.');
-  c.set('Статус конвертации', status);
+  if(info.id!=null&&String(info.id)!==String(id)||info.recordFileId!=null&&String(info.recordFileId)!==c.get('ID записи')||
+     info.recordFile?.id!=null&&String(info.recordFile.id)!==c.get('ID записи')||info.recordFile?.eventSession?.id!=null&&String(info.recordFile.eventSession.id)!==c.get('ID сессии'))
+    throw Error('API вернул конвертацию другой записи или сессии. Статус не изменён.');
+  if(status!=='completed')c.set('Статус конвертации', status);
   const snapshot = progressIndex && progressIndex.get(String(id));
   const raw = snapshot && snapshot.progress != null ? snapshot.progress : info.progress;
   const number = Number(raw);
@@ -345,6 +348,7 @@ function mtsRecRefresh_(c, progressIndex) {
     mtsRecRequireHttps_(file.downloadUrl);
     c.set('MP4 ссылка', file.downloadUrl);
     if (Number(file.size) > 0) c.set('Размер MP4, байт', Number(file.size));
+    c.set('Статус конвертации',status);
   }
   // Keep terminal failures visible on the same row; diagnostics must not
   // interrupt normal polling, conversion or MP4 handling.

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><base target="_top"><style>body{font:14px Arial,sans-serif;padding:16px;color:#202124}label{display:block;margin:12px 0 4px}input{width:100%;box-sizing:border-box;padding:8px}button{padding:9px 14px;margin:12px 6px 0 0}#status{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45}#error{color:#b3261e}</style></head>
+<body><strong><?= caption ?></strong>
+<label for="link">Ранее выданная ссылка МТС</label><input id="link" type="url" required>
+<label for="from">Начало поиска записей</label><input id="from" type="date" required>
+<button id="check" onclick="prepare()">Проверить и найти записи</button><button id="apply" onclick="apply()" hidden>Подтвердить замену</button>
+<p id="status" role="status">До подтверждения таблица не изменяется.</p><p id="error" role="alert"></p>
+<script>
+const token=<?!= JSON.stringify(token) ?>,el=id=>document.getElementById(id);
+function fail(stage,e){el('error').textContent=stage+': '+(e.message||e);el('check').disabled=true;el('apply').disabled=true;el('status').textContent='Откройте команду заново для повторной проверки. Если ошибка на этапе записи — сначала проверьте журнал замены.';}
+function prepare(){
+ if(!el('link').reportValidity()||!el('from').reportValidity())return;
+ el('check').disabled=true;el('link').disabled=true;el('from').disabled=true;
+ el('status').textContent='Проверяем ссылки и владельцев...';
+ google.script.run.withFailureHandler(e=>fail('Проверка встречи',e)).withSuccessHandler(r=>{
+ el('status').textContent='Встреча: '+r.title+'\nВладелец: '+r.owner+'\nИщем записи обеих встреч, независимо от владельца...';
+ scan();
+ }).mtsMeetingReplacePrepare(token,el('link').value,el('from').value);
+}
+function scan(){
+ google.script.run.withFailureHandler(e=>fail('Поиск записей',e)).withSuccessHandler(r=>{
+   if(r.pending){
+     el('status').textContent='Проверены записи по '+r.checkedThrough+' из '+r.to+'\nНайдено: прежняя встреча — '+r.old+', новая — '+r.replacement+'\nПроверяем следующий период...';
+     scan();
+   }else show(r);
+ }).mtsMeetingReplaceScan(token);
+}
+function show(r){
+ el('status').textContent='Название в МТС: '+r.title+'\nОписание: '+r.description+'\nВладелец: '+r.owner+'\nID: '+r.eventId+' / '+r.sessionId+'\nСсылка: '+r.link+'\nПериод: '+r.from+' — '+r.to+'\nЗаписей новой встречи: '+r.replacement+'\nПрежней: '+r.old+'\nНовых ID: '+r.missing+'\nПосле подтверждения прежняя ссылка будет сохранена в журнале. Встречи на сервере не изменяются.';
+ el('apply').hidden=false;
+}
+function apply(){
+ el('apply').disabled=true;el('status').textContent='Повторная проверка и запись в таблицу...';
+ google.script.run.withFailureHandler(e=>fail('Применение',e)).withSuccessHandler(r=>{
+ el('status').textContent='Замена завершена.\nВладелец: '+r.owner+'\nЗаписей новой встречи: '+r.replacement+'\nПрежней: '+r.old+'\nДобавлено: '+r.added;
+ }).mtsMeetingReplaceApply(token);
+}
+</script></body></html>

@@ -580,9 +580,9 @@ function mtsCommissionMergeRows_(oldRows,newRows){
   }
   return [...merged.values()];
 }
-function mtsCommissionPass_(book,sh,rows,action){
-  const history=mtsArchiveExpRemote_(true),start=Date.now();
-  let members=null,block=false;
+function mtsCommissionPass_(book,sh,rows,action,options={}){
+  const history=Array.isArray(options.history)?options.history:mtsArchiveExpRemote_(true),start=Date.now();
+  let members=options.members||null,block=false;
   // Spend the execution budget on known unsubmitted records before a
   // potentially expensive historical search. Existing active jobs are
   // still polled. No local active-job or owner-count gate.
@@ -593,9 +593,9 @@ function mtsCommissionPass_(book,sh,rows,action){
       return {item,index,rank};
     }).sort((a,b)=>a.rank-b.rank||a.index-b.index).map(x=>x.item);
   }
-  const retry=[],errors=[],stats={found:0,started:0,checked:0,deferred:0,terminal:0};
+  const retry=[],errors=[],deferredReasons=[],stats={found:0,started:0,checked:0,deferred:0,terminal:0};
   for(const item of rows){
-    if(Date.now()-start>MTS_COMMISSION.runMs){retry.push(item);continue;}
+    if(Date.now()-start>MTS_COMMISSION.runMs||Date.now()>(options.deadline??Infinity)){retry.push(item);continue;}
     const c=mtsRecContext_(sh,item.row);
     try{
       if(mtsCommissionSource_(c)!==item.link)throw Error('Исходная ссылка изменилась.');
@@ -614,7 +614,7 @@ function mtsCommissionPass_(book,sh,rows,action){
         action==='convert'&&saved){
         result=mtsCommissionCheck_(book,c,history);stats.checked++;
       }else{
-        if(!members)members=mtsRoomsListAll_('organization/members');
+        if(!members){members=mtsRoomsListAll_('organization/members');options.members=members;}
         let p;
         try{
           const scheduled=typeof mtsComSchedulePeriod_==='function'?mtsComSchedulePeriod_(c):null;
@@ -639,7 +639,7 @@ function mtsCommissionPass_(book,sh,rows,action){
       // A server-side 403/409 applies to this request. Attempt every
       // distinct eligible record once per pass even after these responses.
       // A real HTTP 429 remains a backoff signal for the entire API.
-      if(result.kind==='deferred'){stats.deferred++;if(result.reason==='rate')block=true;}
+      if(result.kind==='deferred'){stats.deferred++;deferredReasons.push(result.reason);if(result.reason==='rate')block=true;}
       if(result.kind==='terminal')stats.terminal++;
       if(action==='convert'&&['started','active','deferred'].includes(result.kind))retry.push(item);
     }catch(e){
@@ -654,7 +654,7 @@ function mtsCommissionPass_(book,sh,rows,action){
       if(code===429)block=true;
     }
   }
-  return {stats,errors,retry};
+  return {stats,errors,retry,deferredReasons};
 }
 function mtsCommissionMenu_(action,scope,retryOnly){
   if(action==='convert'&&typeof mtsPriorityGuard_==='function')mtsPriorityGuard_();
@@ -724,6 +724,13 @@ function mtsCommissionTick(){
     const s=mtsCommissionState_();if(!s)return;
     const book=SpreadsheetApp.openById(s.bookId),sh=book.getSheetByName(MTS_COMMISSION.sheet);
     if(!sh||String(sh.getSheetId())!==s.sheetId){mtsCommissionEnd_();throw Error('Лист комиссионных записей изменён.');}
+    // Preserve explicitly approved canceled retries. Ordinary work is now
+    // picked from the live register by the global automatic dispatcher.
+    if(typeof mtsAutoDispatchOwnsSecondary_==='function'&&mtsAutoDispatchOwnsSecondary_(book,'commission')){
+      s.rows=s.rows.filter(row=>row.retryCanceledId);
+      if(!s.rows.length){mtsCommissionEnd_();return {handedOff:true};}
+      mtsCommissionSave_(s);
+    }
     const result=mtsCommissionPass_(book,sh,s.rows,'convert');
     if(result.retry.length){s.rows=result.retry;mtsCommissionSave_(s);}else mtsCommissionEnd_();
     return result.stats;
@@ -734,6 +741,9 @@ function mtsCommissionStop(){
   if(ui.alert('Остановить очередь комиссионных записей','Новые запуски и автоматические проверки прекратятся. Уже принятые МТС задания не отменяются.',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
   const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('commission'):0;
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Отложенных запросов отменено: '+canceled+'. Комиссионная очередь выполняется; повторите остановку.');
-  try{mtsCommissionEnd_();if(typeof MTS_COM_SCHEDULE!=='undefined')PropertiesService.getScriptProperties().setProperty(MTS_COM_SCHEDULE.paused,'true');}finally{lock.releaseLock();}
+  try{
+    if(typeof mtsDispatchPauseSecondary_==='function')mtsDispatchPauseSecondary_(SpreadsheetApp.getActiveSpreadsheet(),'Комиссионные');
+    mtsCommissionEnd_();if(typeof MTS_COM_SCHEDULE!=='undefined')PropertiesService.getScriptProperties().setProperty(MTS_COM_SCHEDULE.paused,'true');
+  }finally{lock.releaseLock();}
   ui.alert('Комиссионная очередь остановлена.');return {stopped:true};
 }

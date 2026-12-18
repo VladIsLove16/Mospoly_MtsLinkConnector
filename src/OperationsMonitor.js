@@ -189,7 +189,9 @@ function mtsMonitorSecondary_(book,push,snapshot){
     if(archive&&typeof mtsArchiveQueueState_==='function'){
       try{
         const s=mtsArchiveQueueState_();
-        if(s&&s.bookId===book.getId()&&['running','error'].includes(s.status))
+        const unified=typeof mtsAutoDispatchRun_==='function'&&mtsDispatchSecondarySettings_(book).archive;
+        if(unified&&pending)push('В работе','Конвертация',name,'—','Архивная очередь','Обрабатывается общей автоочередью','Непроверенных строк: '+pending,'МТС Приоритеты очереди');
+        if(s&&s.bookId===book.getId()&&['running','error'].includes(s.status)&&(!unified||s.probe))
           push(s.status==='error'?'Проблема':'В работе','Конвертация',name,'—','Архивная очередь',
             s.status==='running'?'Очередь работает':'Очередь остановилась с ошибкой',
             [s.reason,s.lastError,'Непроверенных строк: '+pending].filter(Boolean).join(' — '),
@@ -309,6 +311,33 @@ function mtsMonitorCollect_(book){
         'Не удалось прочитать план',e&&e.message||e,
         'Записи → Права онлайн-записей → Открыть план и статус');
     }
+  }
+  if(typeof mtsPartnerOnboardJobs_==='function'){
+    try{
+      const names={import:'Импорт',sync:'Синхронизация',create:'Создание встреч',deliver:'Передача ссылок',update:'Обновление встреч',done:'Завершено'};
+      for(const job of mtsPartnerOnboardJobs_()){
+        if(job.phase==='done')continue;
+        const status={pending:'Ожидает порции',running:'Выполняется',paused:'Приостановлено',error:'Ошибка обработки'}[job.status]||job.status;
+        const detail=[names[job.phase],'импортировано '+(job.imported||0),'синхронизировано '+(job.synced||0),'создано '+(job.created||0),
+          'ссылок проверено '+(job.verified||0),'обновлено '+(job.updated||0),job.lastError].filter(Boolean).join('; ');
+        push(job.status==='error'?'Проблема':'В работе','Обработка партнёров','МТС Партнёры',job.partnerId,job.partnerName,status,detail,
+          job.status==='error'||job.status==='paused'?'Партнёры → Обработать выбранного партнёра':'Автоматическое продолжение; МТС Журнал');
+        if(job.updatedAt&&Number.isFinite(Date.parse(job.updatedAt)))rows[rows.length-1][8]=Utilities.formatDate(new Date(job.updatedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+      }
+    }catch(e){push('Проблема','Обработка партнёров','МТС Партнёры','—','Очередь партнёров','Не удалось прочитать состояние',e.message||e,'Диагностика');}
+  }
+  if(typeof mtsWorkloadState_==='function'&&typeof mtsWorkloadProgress_==='function'){
+    try{
+      const job=mtsWorkloadState_();
+      if(job&&job.bookId===book.getId()){
+        const p=mtsWorkloadProgress_(job);
+        push(job.phase==='error'||p.stale||p.partial?'Проблема':job.phase==='done'?'Готово':'В работе',
+          'Прогноз нагрузки','МТС Единый реестр записей',job.requestedDay||'—','Сбор данных и пересчёт',
+          p.status,mtsWorkloadProgressText_(p)+(job.error?'; '+job.error:''),
+          job.phase==='error'?'Мониторинг → Обновить прогноз нагрузки':'Открыть единый реестр записей (A2)');
+        if(job.updatedAt&&Number.isFinite(Date.parse(job.updatedAt)))rows[rows.length-1][8]=Utilities.formatDate(new Date(job.updatedAt),MTS_MONITOR.zone,'dd.MM.yyyy HH:mm:ss');
+      }
+    }catch(e){push('Проблема','Прогноз нагрузки','МТС Единый реестр записей','—','Состояние пересчёта','Не удалось прочитать состояние',e.message||e,'Диагностика');}
   }
   const snapshot=mtsMonitorPartnerRead_();
   const auto=mtsMonitorProps_().getProperty('MTS_AUTO_ENABLED')==='true';
@@ -474,11 +503,19 @@ function mtsMonitorRefreshUnlocked_(book){
   ]]);
   return {...summary,sheet:sh};
 }
-function mtsMonitorRefresh_(){
+function mtsMonitorRefresh_(syncTiming=false){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return {skipped:true,reason:'Лист занят другим процессом'};
-  try{return mtsMonitorRefreshUnlocked_(SpreadsheetApp.getActiveSpreadsheet());}
-  finally{lock.releaseLock();}
+  try{
+    const book=SpreadsheetApp.getActiveSpreadsheet();
+    // Only the existing ten-minute recording poll requests the local timing
+    // synchronization, after its conversion work. No extra API calls here.
+    if(syncTiming&&typeof mtsProcTimingSyncPending_==='function'){
+      try{mtsProcTimingSyncPending_(book);}
+      catch(e){Logger.log('Хронометраж: '+mtsMonitorSafe_(e&&e.message||e,160));}
+    }
+    return mtsMonitorRefreshUnlocked_(book);
+  }finally{lock.releaseLock();}
 }
 /** One independent daily READ-ONLY partner check, including weekends.
  * Runs via dedicated daily trigger; avoids long partner reads inside MP4 polling.

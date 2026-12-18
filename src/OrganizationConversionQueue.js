@@ -5,7 +5,7 @@
  */
 const MTS_ORG_QUEUE=Object.freeze({
   sheet:'МТС Очередь конвертаций',marker:'МТС — очередь конвертаций (API)',
-  key:'MTS_ORG_QUEUE_V1',handler:'mtsOrgQueueTick',days:89,
+  key:'MTS_ORG_QUEUE_V1',leaseKey:'MTS_ORG_QUEUE_LEASE_V1',leaseMs:10*60000,handler:'mtsOrgQueueTick',days:89,
   headers:['Аккаунт','Дисциплина','Преподаватель','ID записи','Дата записи',
     'МТС: просмотр записи','Статус конвертации','Прогресс конвертации, %',
     'Длительность записи','Дата и время запроса, МСК','Начало конвертации, МСК','Продолжительность конвертации',
@@ -23,6 +23,33 @@ function mtsOrgQueueState_(){
 }
 function mtsOrgQueueSave_(s){
   PropertiesService.getScriptProperties().setProperty(MTS_ORG_QUEUE.key,JSON.stringify(s));
+}
+// The monitor owns only its snapshot and timing ledger. Claim a separate
+// lease under a very short ScriptLock, then release it BEFORE any API or
+// Sheets work. Main, archive, commission and manual conversion operations
+// must never wait for the monitor's network calls or formatting.
+function mtsOrgQueueLeaseActive_(){
+  const raw=PropertiesService.getScriptProperties().getProperty(MTS_ORG_QUEUE.leaseKey);
+  if(!raw)return false;
+  const lease=JSON.parse(raw);
+  if(!lease?.id||!Number.isFinite(lease.until))throw Error('Повреждена блокировка мониторинга очереди.');
+  return lease.until>Date.now();
+}
+function mtsOrgQueueClaim_(){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1))return null;
+  try{
+    if(mtsOrgQueueLeaseActive_())return null;
+    const lease={id:Utilities.getUuid(),until:Date.now()+MTS_ORG_QUEUE.leaseMs};
+    PropertiesService.getScriptProperties().setProperty(MTS_ORG_QUEUE.leaseKey,JSON.stringify(lease));
+    return lease;
+  }finally{lock.releaseLock();}
+}
+function mtsOrgQueueRelease_(lease){
+  // The ten-minute lease exceeds the Apps Script execution limit. No other
+  // live invocation can claim it before this execution finishes.
+  const props=PropertiesService.getScriptProperties(),raw=props.getProperty(MTS_ORG_QUEUE.leaseKey);
+  if(raw&&JSON.parse(raw).id===lease.id)props.deleteProperty(MTS_ORG_QUEUE.leaseKey);
 }
 function mtsOrgQueueRecordDate_(v){
   const iso=mtsRecTimingIso_(v);
@@ -255,9 +282,10 @@ function mtsOrgQueueRefresh_(book,sh,s){
     const m=mtsOrgQueueModel_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));
     const at=new Date().toISOString(),peak=Math.max(Number(s.peak)||0,m.processing);
     try{if(typeof mtsConversionGateScope_==='function'){const scope=mtsConversionGateScope_(book);m.managed=m.rows.filter(r=>mtsConversionGateManaged_(r,scope)).length;}}catch(_){/* Keep the current queue even if account attribution cannot be checked. */}
-    try{if(typeof mtsProcTimingLedger_==='function'){const timing=mtsProcTimingLedger_(book,m,at);mtsProcTimingSync_(book,timing,at);}}catch(e){for(const row of m.rows)row.processingNote='Хронометраж: '+mtsArchiveMetaError_(e);}
+    try{if(typeof mtsProcTimingLedger_==='function')mtsProcTimingLedger_(book,m,at);}catch(e){for(const row of m.rows)row.processingNote='Хронометраж: '+mtsArchiveMetaError_(e);}
     try{mtsOrgQueueEnrich_(book,m);}catch(e){for(const row of m.rows)row.note='Данные записи: '+mtsArchiveMetaError_(e);}
     mtsOrgQueueWrite_(sh,mtsOrgQueueGrid_(m,at,peak,from));
+    SpreadsheetApp.flush();
     s.peak=peak;s.updatedAt=at;mtsOrgQueueSave_(s);
     return {processing:m.processing,waiting:m.waiting,total:m.total,other:m.other,peak,updatedAt:at};
   }catch(e){
@@ -272,11 +300,11 @@ function mtsOrgQueueView_(){
   book.setActiveSheet(sh);return {opened:true};
 }
 function mtsOrgQueueOpen(){
-  const book=SpreadsheetApp.getActiveSpreadsheet(),lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Очередь организации / меню'):LockService.getScriptLock();
-  if(!lock.tryLock(1000)){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),lease=mtsOrgQueueClaim_();
+  if(!lease){
     const sh=book.getSheetByName(MTS_ORG_QUEUE.sheet);
     if(sh&&sh.getRange(1,1).getDisplayValue()===MTS_ORG_QUEUE.marker)book.setActiveSheet(sh);
-    const message=(typeof mtsTrackedLockMessage_==='function'?mtsTrackedLockMessage_():'Другая операция выполняется.')+
+    const message='Мониторинг занят или выполняется основная операция; обновление пропущено.'+
       '\n'+(sh?'Открыт последний сохранённый снимок. ':'')+'Автоматический мониторинг, если включён, продолжит работу по расписанию.';
     SpreadsheetApp.getUi().alert(message);return {busy:true,updated:false};
   }
@@ -295,21 +323,21 @@ function mtsOrgQueueOpen(){
     }
     book.setActiveSheet(sh);
     return result;
-  }finally{lock.releaseLock();}
+  }finally{mtsOrgQueueRelease_(lease);}
 }
 function mtsOrgQueueTick(e){
-  const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_('Очередь организации / триггер'):LockService.getScriptLock();
-  if(!lock.tryLock(1000))return {busy:true};
+  const lease=mtsOrgQueueClaim_();
+  if(!lease)return {busy:true};
   try{
     const s=mtsOrgQueueState_();
     if(!s||!s.triggerUid||(e?.triggerUid&&String(e.triggerUid)!==s.triggerUid))return;
     const book=SpreadsheetApp.openById(s.bookId),sh=mtsOrgQueueFind_(book,s,false);
     return mtsOrgQueueRefresh_(book,sh,s);
-  }finally{lock.releaseLock();}
+  }finally{mtsOrgQueueRelease_(lease);}
 }
 function mtsOrgQueueStop(){
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(1000))throw Error('Обновление выполняется; повторите остановку.');
+  const lease=mtsOrgQueueClaim_();
+  if(!lease)throw Error('Мониторинг занят или выполняется основная операция; повторите остановку.');
   try{
     const s=mtsOrgQueueState_(),book=SpreadsheetApp.getActiveSpreadsheet();
     if(s&&s.bookId!==book.getId())throw Error('Мониторинг привязан к другой таблице.');
@@ -319,6 +347,7 @@ function mtsOrgQueueStop(){
     const sh=book.getSheetByName(MTS_ORG_QUEUE.sheet);
     if(sh&&sh.getRange(1,1).getDisplayValue()===MTS_ORG_QUEUE.marker)
       sh.getRange(4,2).setValue('Автообновление остановлено; показан последний снимок.');
+    SpreadsheetApp.flush();
     return {stopped:true};
-  }finally{lock.releaseLock();}
+  }finally{mtsOrgQueueRelease_(lease);}
 }

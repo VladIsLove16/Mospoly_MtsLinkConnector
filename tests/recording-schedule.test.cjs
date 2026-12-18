@@ -378,3 +378,10 @@ test('custom times are validated, sorted, and reject too-close slots',()=>{
  for(const bad of ['','9:15','24:00','09:99','09:15,09:15','09:15,09:20','23:45'])
    assert.throws(()=>f.ctx.mtsRecordingDiscoveryParseTimes_(bad),/MTS_RECORD_DISCOVERY_TIMES/);
 });
+
+test('existing poll requests local timing synchronization only after conversion work',()=>{
+ const f=fixture();
+ f.ctx.mtsMonitorRefresh_=sync=>{assert.equal(sync,true);f.calls.push('local timing and monitor');};
+ f.ctx.mtsRecordingSchedulePoll();
+ assert.deepEqual(f.calls,['index','check','convert','uploadCheck','local timing and monitor']);
+});

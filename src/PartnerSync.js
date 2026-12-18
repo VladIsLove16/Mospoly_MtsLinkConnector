@@ -669,6 +669,10 @@ function mtsPartnerPlan_(opts){
     }
     if(!selected.size)throw Error('Выделите хотя бы одну строку данных основного листа.');
   }
+  const refs=mtsPartnerEntries_(book).filter(ref=>!opts.partnerId||ref.partnerId===opts.partnerId);
+  if(opts.partnerId&&!refs.length)throw Error('Партнёр не найден или отключён в реестре.');
+  const scopeNames=new Set(refs.map(ref=>mtsPartnerNorm_(ref.partnerName)));
+  const inPartnerScope=m=>!opts.partnerId||scopeNames.has(mtsPartnerNorm_(mtsPartnerGet_(m,mh,MTS_PARTNERS.partnerName)));
   const masters=mtsPartnerRows_(main,mh),byLink=new Map(),
     bySession=new Map(),bySignature=new Map(),
     allByLink=new Map(),allBySession=new Map(),
@@ -691,7 +695,7 @@ function mtsPartnerPlan_(opts){
     if(!raw||!/^https?:\/\//i.test(raw))continue;
     try{m.link=mtsPartnerLink_(raw);}
     catch(e){
-      if(all||selected.has(m.row))
+      if(inPartnerScope(m)&&(all||selected.has(m.row)))
         warnings.push('Основная строка '+m.row+': '+String(e.message||e));
       continue;
     }
@@ -703,14 +707,14 @@ function mtsPartnerPlan_(opts){
     if(!owner){unassignedLinks.add(m.link);continue;}
     const scopeKey=mtsPartnerScopedLink_(owner,m.link);
     if(byLink.has(scopeKey)){
-      if(all||selected.has(m.row)||selected.has(byLink.get(scopeKey).row))
+      if(inPartnerScope(m)&&(all||selected.has(m.row)||selected.has(byLink.get(scopeKey).row)))
         conflicts.push('Повтор ссылки у партнёра «'+owner+
           '» в основном листе: строки '+byLink.get(scopeKey).row+' и '+m.row+'.');
     }else byLink.set(scopeKey,m);
     if(session&&mtsPartnerVerifiedMasterLink_(m,main,mh)){
       const key=mtsPartnerNorm_(owner)+'|'+session;
       if(bySession.has(key)){
-        if(all||selected.has(m.row)||selected.has(bySession.get(key).row))
+        if(inPartnerScope(m)&&(all||selected.has(m.row)||selected.has(bySession.get(key).row)))
           conflicts.push('Один проверенный ID сессии у партнёра «'+
             owner+'» соответствует двум основным строкам: '+
             bySession.get(key).row+' и '+m.row+'.');
@@ -720,7 +724,7 @@ function mtsPartnerPlan_(opts){
     if(signature)remember(bySignature,mtsPartnerNorm_(owner)+'|'+signature,m);
   }
   const items=[],partnerLinks=new Map(),claimed=new Map();
-  for(const ref of mtsPartnerEntries_(book)){
+  for(const ref of refs){
     if(!ref.tableId)continue; // Master-only partner, no sync target.
     // Only read a partner table if the selection contains its master rows.
     if(!all&&!selectedPartners.has(mtsPartnerNorm_(ref.partnerName)))continue;
@@ -860,7 +864,7 @@ function mtsPartnerPlan_(opts){
   }
   const prop=PropertiesService.getScriptProperties();
   const cursorKey=dryRun?'MTS_SYNC_PREVIEW_CURSOR':'MTS_SYNC_APPLY_CURSOR';
-  const from=all?Math.max(0,Number(prop.getProperty(cursorKey)||0)):0;
+  const from=all?Math.max(0,Number(opts.partnerId?(opts.from||0):(prop.getProperty(cursorKey)||0))):0;
   const window=items.slice(from,from+MTS_PARTNERS.batch);
   const plan=[],assignedMaster=new Set();
   for(const item of window){
@@ -924,8 +928,8 @@ function mtsPartnerPlan_(opts){
 function mtsPartnerRun_(opts){
   opts=opts||{};
   const dryRun=opts.dryRun!==false;
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Другая синхронизация выполняется.');
+  const lock=dryRun?null:LockService.getScriptLock();
+  if(lock&&!lock.tryLock(opts.partnerId?1000:30000))throw Error('Другая синхронизация выполняется.');
   try{
     const plan=mtsPartnerPlan_(opts);
     const differences=plan.plan.flatMap(({item,ops})=>ops.map(op=>{
@@ -944,7 +948,7 @@ function mtsPartnerRun_(opts){
       differences,applied:0,created:0,conflicts:plan.conflicts,warnings:plan.warnings,next:plan.next};
     // A conflict may prevent writes, but the read-only findings must remain
     // visible on the derived monitoring sheet after a scheduled or manual scan.
-    if(plan.scope==='all'&&typeof mtsMonitorPartnerSnapshot_==='function'){
+    if(plan.scope==='all'&&!opts.partnerId&&typeof mtsMonitorPartnerSnapshot_==='function'){
       try{mtsMonitorPartnerSnapshot_(report);}
       catch(e){Logger.log('Мониторинг: не удалось сохранить результат сверки.');}
     }
@@ -989,7 +993,7 @@ function mtsPartnerRun_(opts){
         }
       }
     }
-    if(plan.scope==='all'){
+    if(plan.scope==='all'&&!opts.partnerId){
       const p=PropertiesService.getScriptProperties();
       if(plan.next!=null)p.setProperty(plan.cursorKey,String(plan.next));
       else p.deleteProperty(plan.cursorKey);
@@ -998,7 +1002,7 @@ function mtsPartnerRun_(opts){
       'Проверено '+report.scanned+'; синхронизировано ячеек '+report.applied+
       '; конфликтов '+report.conflicts.length+'; предупреждений '+report.warnings.length);
     return report;
-  }finally{lock.releaseLock();}
+  }finally{if(lock)lock.releaseLock();}
 }
 function mtsPartnerShow_(r){
   const quoted=value=>'«'+(String(value||'').trim()||'(пусто)')+'»';

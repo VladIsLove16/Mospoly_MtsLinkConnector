@@ -150,12 +150,15 @@ test('every menu action has exactly one home and resolves to real GAS function',
  assert.ok(entries.length>=55,'all old tasks should be represented');
  assert.equal(new Set(entries).size,entries.length,'no menu function appears in two sections');
  for(const fn of entries)assert.ok(funcs.has(fn),'unknown menu function: '+fn);
- const automation=menu.slice(menu.indexOf("const automation="),menu.indexOf("const meetings="));
- assert.match(automation,/mtsUnifiedStatusFromMenu/);
- assert.match(automation,/mtsUnifiedSetupFromMenu/);
- assert.doesNotMatch(automation,/mtsPartnersApplySelected|mtsBulkConvertSelected/);
+ const automation=menu.slice(menu.indexOf("const automation="),menu.indexOf("const repair="));
+ assert.match(automation,/mtsCycleShowStatus/);
+ assert.match(automation,/mtsCycleRunFromMenu/);
+ assert.doesNotMatch(automation,/mtsPartnersApplySelected|mtsBulkConvertSelected|mtsUnifiedSetupFromMenu|mtsDispatchOpen/);
  const settings=menu.slice(menu.indexOf('const settings='),menu.indexOf('const diagnostics='));
  assert.match(settings,/mtsRecLayoutSetupFromMenu/);
+ assert.match(settings,/mtsUnifiedStatusFromMenu/);
+ assert.match(settings,/mtsUnifiedSetupFromMenu/);
+ assert.match(settings,/mtsDispatchOpen/);
  assert.doesNotMatch(settings,/mtsBulkCreateSelected|mtsRecDeleteSelected/);
 });
 

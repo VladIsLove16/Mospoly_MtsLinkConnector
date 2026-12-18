@@ -1,14 +1,17 @@
 /**
- * A bounded, resumable three-step onboarding for ONE partner selected in
- * "МТС Партнёры": import -> create meetings -> verify/link delivery.
+ * Shared, resumable partner workflow for both scheduled cycles and menu requests:
+ * import -> sync -> create -> deliver -> optional authorized meeting updates.
  * Never deletes meetings, records or partner data.
  */
 const MTS_PARTNER_ONBOARD=Object.freeze({
-  key:'MTS_PARTNER_ONBOARD_V1',
+  key:'MTS_PARTNER_ONBOARD_V1', // legacy job; read until migrated
+  prefix:'MTS_PARTNER_ONBOARD_JOB_V2:',
+  cursor:'MTS_PARTNER_ONBOARD_CURSOR_V2',
+  triggerKey:'MTS_PARTNER_ONBOARD_TRIGGER_V2',
   leaseKey:'MTS_PARTNER_ONBOARD_LEASE_V1',
   handler:'mtsPartnerOnboardContinue',
   deliverBatch:10,
-  delayMs:120000,
+  intervalMinutes:1,
   maxMs:150000
 });
 
@@ -28,23 +31,153 @@ function mtsPartnerOnboardSelection_(){
   return ref;
 }
 
-function mtsPartnerOnboardRead_(){
-  const raw=PropertiesService.getScriptProperties().getProperty(MTS_PARTNER_ONBOARD.key);
-  if(!raw)return null;
-  let state;
-  try{state=JSON.parse(raw);}catch(_){throw Error('Повреждено состояние подключения партнёра.');}
-  if(!state||!state.partnerId||!['import','create','deliver','done'].includes(state.phase))
-    throw Error('Некорректное состояние подключения партнёра.');
-  return state;
+// Each partner owns a separate durable checkpoint. The old singleton is
+// included until its own first save; it is never overwritten by another job.
+function mtsPartnerOnboardJobs_(){
+  const p=PropertiesService.getScriptProperties(),all=p.getProperties(),jobs=new Map();
+  const read=raw=>{
+    let state;
+    try{state=JSON.parse(raw);}catch(_){throw Error('Повреждено состояние обработки партнёра.');}
+    if(!state||!state.partnerId||!['import','sync','create','deliver','update','done'].includes(state.phase))
+      throw Error('Некорректное состояние обработки партнёра.');
+    return state;
+  };
+  if(all[MTS_PARTNER_ONBOARD.key]){
+    const legacy=read(all[MTS_PARTNER_ONBOARD.key]);jobs.set(legacy.partnerId,legacy);
+  }
+  for(const [key,raw] of Object.entries(all)){
+    if(!key.startsWith(MTS_PARTNER_ONBOARD.prefix))continue;
+    const job=read(raw);
+    if(key!==MTS_PARTNER_ONBOARD.prefix+encodeURIComponent(job.partnerId))
+      throw Error('Ключ задания партнёра не соответствует его ID.');
+    jobs.set(job.partnerId,job);
+  }
+  return [...jobs.values()].sort((a,b)=>String(a.partnerId).localeCompare(String(b.partnerId)));
+}
+function mtsPartnerOnboardRead_(partnerId){
+  const jobs=mtsPartnerOnboardJobs_();
+  return (partnerId?jobs.find(j=>j.partnerId===partnerId):jobs[0])||null;
 }
 function mtsPartnerOnboardSave_(state){
-  PropertiesService.getScriptProperties().setProperty(MTS_PARTNER_ONBOARD.key,JSON.stringify(state));
+  const p=PropertiesService.getScriptProperties();
+  // Keep the entire checkpoint below the 9 KB per-property limit.
+  // Full warnings/errors remain in the audit sheet.
+  let raw=JSON.stringify(state);
+  while(raw.length>6800&&state.issues?.length){state.issues.pop();raw=JSON.stringify(state);}
+  p.setProperty(MTS_PARTNER_ONBOARD.prefix+encodeURIComponent(state.partnerId),raw);
+  const legacy=p.getProperty(MTS_PARTNER_ONBOARD.key);
+  if(legacy&&JSON.parse(legacy).partnerId===state.partnerId)p.deleteProperty(MTS_PARTNER_ONBOARD.key);
+}
+function mtsPartnerOnboardRunnable_(job){
+  return job.phase!=='done'&&!['paused','error'].includes(job.status);
+}
+function mtsPartnerOnboardMetaLock_(){
+  // Queue bookkeeping is short and independent of the shared operation lock.
+  // Never hold it while importing data or making MTS requests.
+  return typeof LockService.getDocumentLock==='function'?LockService.getDocumentLock():LockService.getScriptLock();
 }
 function mtsPartnerOnboardTriggers_(enable){
-  for(const t of ScriptApp.getProjectTriggers())
-    if(t.getHandlerFunction()===MTS_PARTNER_ONBOARD.handler)ScriptApp.deleteTrigger(t);
-  if(enable)ScriptApp.newTrigger(MTS_PARTNER_ONBOARD.handler).timeBased()
-    .after(MTS_PARTNER_ONBOARD.delayMs).create();
+  const p=PropertiesService.getScriptProperties(),key=MTS_PARTNER_ONBOARD.triggerKey;
+  const triggers=ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()===MTS_PARTNER_ONBOARD.handler);
+  if(!enable){for(const t of triggers)ScriptApp.deleteTrigger(t);p.deleteProperty(key);return;}
+  const uid=p.getProperty(key);
+  let keep=uid&&triggers.find(t=>String(t.getUniqueId())===uid);
+  if(!keep){
+    // Replace legacy one-shot continuations with a recurring trigger. A
+    // busy execution can skip a tick without losing all future progress.
+    keep=ScriptApp.newTrigger(MTS_PARTNER_ONBOARD.handler).timeBased()
+      .everyMinutes(MTS_PARTNER_ONBOARD.intervalMinutes).create();
+    p.setProperty(key,String(keep.getUniqueId()));
+  }
+  for(const t of triggers)if(String(t.getUniqueId())!==String(keep.getUniqueId()))ScriptApp.deleteTrigger(t);
+}
+function mtsPartnerOnboardAllowed_(job){
+  if(job.mode!=='scheduled')return true;
+  const p=PropertiesService.getScriptProperties();
+  return p.getProperty('MTS_AUTO_ENABLED')==='true'&&
+    p.getProperty('MTS_AUTO_PARTNERS')==='true'&&p.getProperty('MTS_CYCLE_SCHEDULE_ENABLED')==='true'&&
+    p.getProperty('MTS_CYCLE_PAUSED')!=='true'&&
+    (typeof mtsRecordingScheduleAllowed_!=='function'||mtsRecordingScheduleAllowed_('meetings'))&&
+    (typeof mtsRecordingScheduleWindow_!=='function'||mtsRecordingScheduleWindow_());
+}
+function mtsPartnerOnboardOptions_(mode){
+  const p=PropertiesService.getScriptProperties(),manual=mode==='manual';
+  return {import:manual||p.getProperty('MTS_AUTO_IMPORT_PARTNERS')==='true',
+    sync:true,create:manual||p.getProperty('MTS_AUTO_CREATE_MEETINGS')==='true',
+    // Existing meeting edits are never enabled by a general flag. Both
+    // selected/manual and automatic paths use these explicit permissions.
+    details:p.getProperty('MTS_AUTO_MEETING_DETAILS')==='true',
+    participants:p.getProperty('MTS_AUTO_MEETING_PARTICIPANTS')==='true'};
+}
+function mtsPartnerOnboardReset_(job,ref,mode,options){
+  return {...job,partnerId:ref.partnerId,partnerName:ref.partnerName,
+    mode,options,phase:options.import?'import':'sync',status:'pending',
+    imported:0,synced:0,created:0,verified:0,updated:0,
+    syncFrom:0,syncScanned:0,syncTotal:0,createRow:2,deliverRow:2,deliverFrom:0,updateRow:2,updateTask:0,
+    sourceAvailable:!!ref.tableId,deliveryAvailable:undefined,
+    sourceDiagnostics:undefined,lastError:undefined,refreshRequested:undefined,
+    issues:[],startedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+}
+// Caller holds the short document lock. An explicit request always scans
+// live source data again; if currently writing, restart AFTER that batch.
+function mtsPartnerOnboardEnqueueLocked_(ref,mode,explicit){
+  const prior=mtsPartnerOnboardRead_(ref.partnerId),options=mtsPartnerOnboardOptions_(mode),
+    props=PropertiesService.getScriptProperties(),lease=JSON.parse(props.getProperty(MTS_PARTNER_ONBOARD.leaseKey)||'null');
+  const active=prior&&lease&&lease.until>Date.now()&&lease.partnerId===prior.partnerId;
+  if(prior&&!explicit&&prior.status==='paused')return prior;
+  if(prior&&!explicit&&mtsPartnerOnboardRunnable_(prior)&&prior.options&&!(mode==='manual'&&prior.mode==='scheduled'))return prior;
+  let job;
+  if(active){
+    job={...prior,refreshRequested:{mode,options},status:'pending'};
+  }else{
+    job=mtsPartnerOnboardReset_({id:'partner-'+Utilities.getUuid()},ref,mode,options);
+  }
+  mtsPartnerOnboardSave_(job);
+  return job;
+}
+function mtsPartnerOnboardQueueCycle_(mode){
+  const book=SpreadsheetApp.getActiveSpreadsheet(),refs=mtsPartnerEntries_(book);
+  const lock=mtsPartnerOnboardMetaLock_();
+  if(!lock.tryLock(1000))return null;
+  try{
+    const jobs=refs.map(ref=>mtsPartnerOnboardEnqueueLocked_(ref,mode==='manual'?'manual':'scheduled',false));
+    mtsPartnerOnboardTriggers_(mtsPartnerOnboardJobs_().some(mtsPartnerOnboardRunnable_));
+    return jobs.map(j=>({id:j.id,partnerId:j.partnerId,name:j.partnerName}));
+  }finally{lock.releaseLock();}
+}
+function mtsPartnerOnboardCycleProgress_(queued){
+  const jobs=new Map(mtsPartnerOnboardJobs_().map(j=>[j.partnerId,j]));
+  let pending=0,errors=0,paused=0,done=0;
+  for(const q of queued){
+    const j=jobs.get(q.partnerId);
+    if(!j){errors++;continue;}
+    if(j.status==='error')errors++;
+    else if(j.status==='paused')paused++;
+    else if(j.phase==='done')done++;
+    else pending++;
+  }
+  return {pending,errors,paused,done};
+}
+function mtsPartnerOnboardNext_(jobs,cursor){
+  const runnable=jobs.filter(j=>mtsPartnerOnboardRunnable_(j)&&mtsPartnerOnboardAllowed_(j));
+  if(!runnable.length)return null;
+  const after=runnable.find(j=>String(j.partnerId).localeCompare(String(cursor||''))>0);
+  return after||runnable[0];
+}
+/** Save progress without undoing an operator pause requested during a batch. */
+function mtsPartnerOnboardFinishBatch_(job,lease){
+  const lock=mtsPartnerOnboardMetaLock_(),p=PropertiesService.getScriptProperties();
+  if(!lock.tryLock(10000))throw Error('Не удалось сохранить состояние обработки партнёра.');
+  try{
+    const latest=mtsPartnerOnboardRead_(job.partnerId);
+    if(latest?.status==='paused'){job.status=job.phase==='done'?job.status:'paused';delete job.refreshRequested;}
+    else if(latest?.refreshRequested){
+      const req=latest.refreshRequested;
+      Object.assign(job,mtsPartnerOnboardReset_(job,{partnerId:job.partnerId,partnerName:job.partnerName,tableId:job.sourceAvailable},req.mode,req.options));
+    }
+    mtsPartnerOnboardSave_(job);
+    mtsPartnerOnboardTriggers_(mtsPartnerOnboardJobs_().some(mtsPartnerOnboardRunnable_));
+  }finally{lock.releaseLock();}
 }
 /** Log every completed batch and error in the existing shared «МТС Журнал». */
 function mtsPartnerOnboardAudit_(job,stage,status,note){
@@ -74,65 +207,30 @@ function mtsPartnerOnboardIssue_(state,message){
   if(state.issues.length<20)state.issues.push(String(message).slice(0,350));
 }
 
+function mtsPartnerOnboardAfterDelivery_(job){return job.options?.details||job.options?.participants?'update':'done';}
 function mtsPartnerOnboardCreateBatch_(name,startRow){
-  const sh=mtsMeetingMaster_(),map=mtsRoomsHeaderMap_(sh);
-  for(const col of ['дисциплина','преподаватель','почта преподавателя',
-    ...MTS_ROOMS.outputColumns])
-    if(!map[col]||!map[col].length)throw Error('Основной лист: отсутствует столбец «'+col+'».');
-  const h=mtsPartnerHeader_(sh),partnerColumn=h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)];
-  if(!partnerColumn)throw Error('На основном листе отсутствует «Партнёр».');
-  const last=sh.getLastRow(),lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Создание встреч: другая операция выполняется.');
-  let created=0,row=Math.max(2,startRow||2),issues=[],snapshot=null;
-  let found=0,withLinks=0;
-  const began=Date.now();
-  try{
-    while(row<=last&&
-      Date.now()-began<MTS_PARTNER_ONBOARD.maxMs){
-      if(mtsRoomsNormalize_(sh.getRange(row,partnerColumn).getDisplayValue())!==mtsRoomsNormalize_(name)){
-        row++;continue;
-      }
-      found++;
-      const d=mtsRoomsRow_(sh,row,map);
-      if(d.link){withLinks++;row++;continue;}
-      if(!d.title||!d.description||!d.teacherEmails.length){
-        issues.push('Строка '+row+': невозможно создать встречу, отсутствует '+[
-          !d.title?'дисциплина':null,
-          !d.description?'преподаватель':null,
-          !d.teacherEmails.length?'почта преподавателя':null
-        ].filter(Boolean).join(', ')+'.');
-        row++;continue;
-      }
-      try{
-        if(!snapshot)snapshot=mtsRoomsSnapshot_({allowNew:true});
-        const cell=sh.getRange(row,map['ссылка'][0]);
-      const previous=mtsRoomsReadState_(cell);
-      const owner=mtsRoomsChooseOwner_(snapshot,d,previous);
-      const added=mtsRoomsCreateRow_(sh,d,map,owner,previous);
-        if(added)snapshot.counts.set(String(owner.id),
-          (snapshot.counts.get(String(owner.id))||0)+1);
-        created++;
-        if(typeof mtsMeetingCreateAudit_==='function')
-          mtsMeetingCreateAudit_(sh,row,'создано','постоянная ссылка сохранена',
-            'Подключение партнёра');
-        row++;
-      }catch(e){
-        if(typeof mtsMeetingCreateAudit_==='function')
-          mtsMeetingCreateAudit_(sh,row,'ошибка',String(e.message||e),
-            'Подключение партнёра');
-        throw Error('Строка '+row+' (партнёр '+name+'): '+String(e.message||e));
-      }
-    }
-  }finally{lock.releaseLock();}
-  return {created,nextRow:row,done:row>last,issues,found,withLinks};
+  const sh=mtsMeetingMaster_(),last=sh.getLastRow(),start=Math.max(2,startRow||2);
+  if(start>last)return {created:0,nextRow:start,done:true,issues:[]};
+  const r=mtsAutoCreateMeetingsBatch_({partnerName:name,startRow:start,
+    maxScan:last-start+1,deadline:Date.now()+MTS_PARTNER_ONBOARD.maxMs});
+  if(r.issues?.length)throw Error(r.issues.slice(0,5).join('; '));
+  const nextRow=start+(r.scanned||0);
+  return {created:r.created,nextRow,done:nextRow>last,issues:r.warnings||[],found:r.scanned,withLinks:r.skipped};
 }
 
+function mtsPartnerOnboardDeliverScoped_(job){
+  const r=mtsPartnerRun_({scope:'all',partnerId:job.partnerId,from:job.deliverFrom||0,dryRun:false,deliverMissingLinks:true});
+  if(r.conflicts.length)throw Error('Конфликты передачи ссылок: '+r.conflicts.slice(0,5).join('; '));
+  job.deliverFrom=r.next||0;
+  return {checked:(r.differences||[]).filter(d=>d.target==='partner'&&d.field==='Ссылка на встречу').length,
+    nextRow:job.deliverRow,done:r.next==null,issues:r.warnings||[]};
+}
 function mtsPartnerOnboardDeliverBatch_(name,startRow){
   const sh=mtsMeetingMaster_(),h=mtsPartnerHeader_(sh);
   const nameColumn=h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)],linkColumn=h['ссылка'];
   if(!nameColumn||!linkColumn)throw Error('На основном листе нужны «Партнёр» и «ссылка».');
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Передача ссылок: другая операция выполняется.');
+  if(!lock.tryLock(1000))throw Error('Передача ссылок: другая операция выполняется.');
   let checked=0,row=Math.max(2,startRow||2),issues=[];
   const last=sh.getLastRow(),began=Date.now();
   try{
@@ -163,23 +261,38 @@ function mtsPartnerOnboardDeliverBatch_(name,startRow){
 /** Called from a user click or its own one-shot trigger. */
 function mtsPartnerOnboardContinue(){
   const props=PropertiesService.getScriptProperties(),leaseKey=MTS_PARTNER_ONBOARD.leaseKey;
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(10000))return {skipped:true,reason:'Выполняется другая операция'};
-  let lease;
+  const lock=mtsPartnerOnboardMetaLock_();
+  if(!lock.tryLock(1000))return {skipped:true,reason:'Очередь обработки партнёров занята'};
+  let lease,job=null;
   try{
     const old=JSON.parse(props.getProperty(leaseKey)||'null');
-    if(old&&old.until>Date.now())return {skipped:true,reason:'Подключение уже выполняется'};
-    lease={id:Utilities.getUuid(),until:Date.now()+5*60000};
+    if(old&&old.until>Date.now())return {skipped:true,reason:'Порция обработки уже выполняется'};
+    job=mtsPartnerOnboardNext_(mtsPartnerOnboardJobs_(),props.getProperty(MTS_PARTNER_ONBOARD.cursor));
+    if(!job){mtsPartnerOnboardTriggers_(mtsPartnerOnboardJobs_().some(mtsPartnerOnboardRunnable_));return {skipped:true};}
+    // Keep retries alive even if the script is terminated before completion.
+    mtsPartnerOnboardTriggers_(true);
+    lease={id:Utilities.getUuid(),partnerId:job.partnerId,until:Date.now()+10*60000};
     props.setProperty(leaseKey,JSON.stringify(lease));
+    props.setProperty(MTS_PARTNER_ONBOARD.cursor,String(job.partnerId));
+    job.status='running';mtsPartnerOnboardSave_(job);
   }finally{lock.releaseLock();}
-  let job=null;
   try{
-    job=mtsPartnerOnboardRead_();
-    if(!job||job.phase==='done'||job.status==='paused')return {skipped:true};
-    job.status='running';
+    // Resolve the live registry identity before every batch. A stale
+    // display name must never cause creation in another partner's rows.
+    if(typeof mtsPartnerEntries_==='function'){
+      const ref=mtsPartnerEntries_(SpreadsheetApp.getActiveSpreadsheet()).find(r=>r.partnerId===job.partnerId);
+      if(!ref)throw Error('Партнёр с сохранённым ID отключён или отсутствует в реестре.');
+      if(job.partnerName!==ref.partnerName||!job.options){
+        const oldName=job.partnerName;
+        Object.assign(job,mtsPartnerOnboardReset_(job,ref,job.mode||'manual',job.options||mtsPartnerOnboardOptions_('manual')));
+        mtsPartnerOnboardAudit_(job,'идентификация','предупреждение','Проверка сохранённого задания: '+oldName+' → '+ref.partnerName+'; повторная проверка источника.');
+      }
+    }
     const stage=job.phase;
     let detail='';
-    if(job.phase==='import'){
+    if(job.mode==='scheduled'&&job.phase==='import'&&PropertiesService.getScriptProperties().getProperty('MTS_AUTO_IMPORT_PARTNERS')!=='true'){
+      job.phase='sync';detail='Импорт отключён настройкой.';
+    }else if(job.phase==='import'){
       const plan=mtsPartnerImportPlan_({partnerId:job.partnerId});
       if(plan.conflicts.length)throw Error('Конфликты импорта: '+plan.conflicts.slice(0,5).join('; '));
       mtsPartnerOnboardValidateImport_(plan);
@@ -208,7 +321,7 @@ function mtsPartnerOnboardContinue(){
           '; пропущено неполных строк '+(d.skippedIncomplete??'?');
         result.warnings.slice(0,5).forEach(x=>mtsPartnerOnboardIssue_(job,x));
       }else{
-        job.phase='create';
+        job.phase=job.options?.sync&&job.sourceAvailable?'sync':'create';
         detail=(job.sourceAvailable?'Импорт завершён: новых строк 0; ':'Нет внешней таблицы: импорт пропущен; ')+
           'строк источника '+(d.sourceRows??'?')+
           '; с данными '+(d.rowsWithData??'?')+
@@ -216,8 +329,21 @@ function mtsPartnerOnboardContinue(){
           '; пропущено неполных '+(d.skippedIncomplete??'?')+
           '; уже в основном листе '+(d.existingMasterRows??'?');
       }
+    }else if(job.phase==='sync'){
+      if(job.sourceAvailable===false){
+        job.phase='create';detail='Внешний источник не настроен; синхронизация пропущена.';
+      }else{
+        const result=mtsPartnerRun_({scope:'all',partnerId:job.partnerId,from:job.syncFrom||0,dryRun:false,deliverMissingLinks:false});
+        if(result.conflicts.length)throw Error('Конфликты синхронизации: '+result.conflicts.slice(0,5).join('; '));
+        job.synced=(job.synced||0)+result.applied;
+        job.syncFrom=result.next||0;job.syncTotal=result.total;job.syncScanned=(job.syncScanned||0)+result.scanned;
+        detail='Синхронизировано ячеек '+result.applied+'; просмотрено '+job.syncScanned+'/'+result.total;
+        if(result.next==null)job.phase='create';
+      }
     }else if(job.phase==='create'){
-      const result=mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
+      const disabled=job.options?.create===false||job.mode==='scheduled'&&PropertiesService.getScriptProperties().getProperty('MTS_AUTO_CREATE_MEETINGS')!=='true';
+      const result=disabled?{created:0,nextRow:job.createRow,done:true,issues:[]}:
+        mtsPartnerOnboardCreateBatch_(job.partnerName,job.createRow);
       job.created+=result.created;
       detail='Создано '+result.created+' встреч; всего '+job.created+
         '; строк партнёра в порции '+(result.found??'?')+
@@ -228,15 +354,15 @@ function mtsPartnerOnboardContinue(){
         mtsPartnerOnboardAudit_(job,'создание встреч','пропущено',x);
       });
       if(result.done){
-        job.phase=job.sourceAvailable===false||job.deliveryAvailable===false?'done':'deliver';
+        job.phase=job.sourceAvailable===false||job.deliveryAvailable===false?mtsPartnerOnboardAfterDelivery_(job):'deliver';
         if(job.deliveryAvailable===false)detail+='; передача ссылок не предусмотрена настройками источника.';
       }
     }else if(job.phase==='deliver'){
       if(job.sourceAvailable===false||job.deliveryAvailable===false){
-        job.phase='done';
+        job.phase=mtsPartnerOnboardAfterDelivery_(job);
         detail='Передача во внешнюю таблицу пропущена: источник или столбец ссылки не настроен.';
       }else{
-      const result=mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
+      const result=job.options?.sync?mtsPartnerOnboardDeliverScoped_(job):mtsPartnerOnboardDeliverBatch_(job.partnerName,job.deliverRow);
       job.verified+=result.checked;
       detail='Подтверждено '+result.checked+' ссылок; всего '+job.verified;
       job.deliverRow=result.nextRow;
@@ -244,27 +370,47 @@ function mtsPartnerOnboardContinue(){
         mtsPartnerOnboardIssue_(job,x);
         mtsPartnerOnboardAudit_(job,'передача ссылок','предупреждение',x);
       });
-      if(result.done)job.phase='done';
+      if(result.done)job.phase=mtsPartnerOnboardAfterDelivery_(job);
       }
+    }else if(job.phase==='update'){
+      const p=PropertiesService.getScriptProperties();
+      const tasks=['details','participants'].filter(task=>job.options?.[task]);
+      const task=tasks[job.updateTask||0];
+      if(!task){job.phase='done';detail='Разрешённые обновления завершены.';}
+      else if(p.getProperty(task==='details'?'MTS_AUTO_MEETING_DETAILS':'MTS_AUTO_MEETING_PARTICIPANTS')!=='true'){
+        job.updateTask=(job.updateTask||0)+1;job.updateRow=2;detail='Разрешение обновления отозвано; этап пропущен.';
+      }else{
+        const result=mtsMeetingBulk_({scope:'all',partnerName:job.partnerName,startRow:job.updateRow||2,task,dryRun:false,limit:8,deadline:Date.now()+MTS_PARTNER_ONBOARD.maxMs});
+        job.updated=(job.updated||0)+result.changed;
+        for(const issue of result.errors){mtsPartnerOnboardIssue_(job,issue);mtsPartnerOnboardAudit_(job,'обновление встреч','предупреждение',issue);}
+        job.updateRow=result.nextRow||2;
+        if(!result.nextRow)job.updateTask=(job.updateTask||0)+1;
+        detail='Обновление '+task+': изменено '+result.changed+'; проверено '+result.scanned+'; ошибок '+result.errors.length;
+      }
+      if((job.updateTask||0)>=tasks.length)job.phase='done';
     }
     job.status=job.phase==='done'
       ?(job.issues&&job.issues.length?'complete_with_warnings':'complete'):'pending';
     job.updatedAt=new Date().toISOString();
-    mtsPartnerOnboardSave_(job);
-    mtsPartnerOnboardTriggers_(job.phase!=='done');
+    mtsPartnerOnboardFinishBatch_(job,lease);
     mtsPartnerOnboardAudit_(job,stage,job.status,detail+
       '; следующий этап '+job.phase+'; предупреждений в журнале '+(job.issues||[]).length);
     return job;
   }catch(e){
     if(job){
-      job.status='error';job.lastError=String(e.message||e).slice(0,1000);
-      mtsPartnerOnboardSave_(job);
-      mtsPartnerOnboardAudit_(job,job.phase,'ошибка',job.lastError);
+      job.lastError=String(e.message||e).slice(0,1000);
+      const busy=/другая операция (уже )?выполняется|другая синхронизация выполняется|другой запуск ещё работает|Данные изменились после предварительной проверки/i.test(job.lastError);
+      job.status=busy?'pending':'error';
+      job.updatedAt=new Date().toISOString();
+      mtsPartnerOnboardFinishBatch_(job,lease);
+      mtsPartnerOnboardAudit_(job,job.phase,busy?'отложено':'ошибка',job.lastError);
+      if(busy)return job;
     }
-    mtsPartnerOnboardTriggers_(false);
+    // A real error is isolated to this partner. Other pending jobs keep
+    // the recurring trigger and can proceed at its next tick.
     throw e;
   }finally{
-    const unlock=LockService.getScriptLock();
+    const unlock=mtsPartnerOnboardMetaLock_();
     if(unlock.tryLock(10000)){
       try{const saved=JSON.parse(props.getProperty(leaseKey)||'null');
         if(saved&&lease&&saved.id===lease.id)props.deleteProperty(leaseKey);
@@ -276,53 +422,45 @@ function mtsPartnerOnboardContinue(){
 function mtsPartnerOnboardFromMenu(){
   const ui=SpreadsheetApp.getUi();
   try{
-    const ref=mtsPartnerOnboardSelection_(),prior=mtsPartnerOnboardRead_();
-    if(prior&&prior.phase!=='done'&&prior.partnerId!==ref.partnerId)
-      throw Error('Сначала завершите или остановите подключение партнёра «'+prior.partnerName+'».');
-    const plan=mtsPartnerImportPlan_({partnerId:ref.partnerId});
-    if(plan.conflicts.length)throw Error('Импорт блокируют конфликты: '+plan.conflicts.slice(0,5).join('; '));
-    mtsPartnerOnboardValidateImport_(plan);
-    const continuing=prior&&prior.partnerId===ref.partnerId&&prior.phase!=='done';
+    const ref=mtsPartnerOnboardSelection_(),options=mtsPartnerOnboardOptions_('manual');
     if(ui.alert('Обработать партнёра: '+ref.partnerName,
-      (continuing?'Продолжить существующее подключение?':'Начать подключение?')+
-      (ref.tableId?'\n1. Импорт новых строк (порциями по 120).':
-        '\n1. Без внешней таблицы: работаем со строками основного листа.')+
-      '\n2. Создание постоянных встреч (по времени выполнения, с автопродолжением).'+
-      (ref.tableId&&plan.diagnostics?.deliverySources!==0?'\n3. Проверка/повтор передачи ссылок.':
-        '\n3. Передача во внешнюю таблицу не требуется.')+
-      '\nНовых строк сейчас: '+plan.candidates.length+
-      (plan.remaining?'; далее: '+plan.remaining:'')+
-      '; строк источника: '+(plan.diagnostics?.sourceRows??'?')+
-      '; объединённых значений восстановлено: '+(plan.diagnostics?.mergedValuesExpanded??'?')+
-      '; уже в основном листе: '+(plan.diagnostics?.existingMasterRows??'?')+
-      '; предупреждений: '+plan.warnings.length+
-      '\nВозможны уведомления преподавателям. Файлы и встречи не удаляются.',
+      'Заново проверить источник и обработать только этого партнёра?'+
+      '\n'+(ref.tableId?'Импорт новых строк → синхронизация → создание недостающих встреч → передача ссылок.':'Создание недостающих встреч из основного листа.')+
+      (options.details||options.participants?'\nТакже разрешённые обновления существующих встреч: '+[options.details?'названия/описания':null,options.participants?'участники/роли':null].filter(Boolean).join(', ')+'.':'')+
+      '\nДругие партнёры обрабатываются независимо. Существующие встречи не завершаются и не удаляются.',
       ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-    const job=continuing?prior:{
-      id:'partner-'+Utilities.getUuid(),partnerId:ref.partnerId,partnerName:ref.partnerName,phase:'import',
-      status:'pending',imported:0,created:0,verified:0,
-      createRow:2,deliverRow:2,sourceAvailable:!!ref.tableId,
-      issues:[],startedAt:new Date().toISOString()
-    };
-    job.status='pending';delete job.lastError;
-    mtsPartnerOnboardSave_(job);
-    if(!continuing)mtsPartnerOnboardAudit_(job,'подключение','начато',
-      'Запуск вручную; новых строк '+plan.candidates.length);
-    const result=mtsPartnerOnboardContinue();
-    ui.alert('Обработка партнёра: '+ref.partnerName+
-      '\nСтатус: '+(result.status||result.reason||'запущена')+
-      '\nДальнейшая обработка — автоматически по порциям.'+
-      '\nПодробности и ошибки — на листе «МТС Журнал».');
+    const lock=mtsPartnerOnboardMetaLock_();
+    if(!lock.tryLock(10000))throw Error('Очередь обработки партнёров временно занята; запрос не принят.');
+    let job;
+    try{
+      job=mtsPartnerOnboardEnqueueLocked_(ref,'manual',true);
+      mtsPartnerOnboardTriggers_(true);
+    }finally{lock.releaseLock();}
+    mtsPartnerOnboardAudit_(job,'обработка','поставлено в очередь','Запрос принят; этап '+job.phase);
+    ui.alert('Запрос принят: '+ref.partnerName+
+      '\nЭтап: '+(job.refreshRequested?'повторная проверка после текущей порции':{import:'импорт',sync:'синхронизация',create:'создание встреч',deliver:'передача ссылок',update:'обновление встреч',done:'завершено'}[job.phase])+
+      '\nДальше автоматически. Другие партнёры не остановлены.'+
+      '\nХод выполнения — «МТС Журнал».');
+    return job;
   }catch(e){mtsRoomsError_(e);}
 }
 function mtsPartnerOnboardPauseFromMenu(){
-  const ui=SpreadsheetApp.getUi(),s=mtsPartnerOnboardRead_();
-  if(!s||s.phase==='done'){ui.alert('Нет активного подключения.');return;}
-  if(ui.alert('Остановить обработку партнёра «'+s.partnerName+'»?',
-    'Новые продолжения будут отменены. Уже выполненные операции не откатываются.',
-    ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
-  s.status='paused';mtsPartnerOnboardSave_(s);
-  mtsPartnerOnboardTriggers_(false);
-  mtsPartnerOnboardAudit_(s,s.phase,'приостановлено','Остановлены будущие продолжения');
-  ui.alert('Подключение приостановлено. Для возобновления выберите партнёра в реестре.');
+  const ui=SpreadsheetApp.getUi();
+  try{
+    const ref=mtsPartnerOnboardSelection_(),s=mtsPartnerOnboardRead_(ref.partnerId);
+    if(!s||s.phase==='done'){ui.alert('Нет незавершённой обработки этого партнёра.');return;}
+    if(ui.alert('Приостановить обработку «'+s.partnerName+'»?',
+      'Остановятся только будущие порции этого партнёра. Текущая порция может закончиться. Встречи не завершаются, другие партнёры продолжают работу.',
+      ui.ButtonSet.YES_NO)!==ui.Button.YES)return;
+    const lock=mtsPartnerOnboardMetaLock_();
+    if(!lock.tryLock(10000))throw Error('Очередь обработки партнёров временно занята.');
+    try{
+      const latest=mtsPartnerOnboardRead_(ref.partnerId);
+      if(!latest||latest.phase==='done'){ui.alert('Обработка уже завершена.');return;}
+      latest.status='paused';delete latest.refreshRequested;mtsPartnerOnboardSave_(latest);
+      mtsPartnerOnboardTriggers_(mtsPartnerOnboardJobs_().some(mtsPartnerOnboardRunnable_));
+      mtsPartnerOnboardAudit_(latest,latest.phase,'приостановлено','Остановлены будущие порции только этого партнёра');
+    }finally{lock.releaseLock();}
+    ui.alert('Обработка '+ref.partnerName+' приостановлена. Для возобновления выберите этого партнёра.');
+  }catch(e){mtsRoomsError_(e);}
 }

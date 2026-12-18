@@ -93,3 +93,37 @@ test('known external jobs are not counted, but managed record ID or archive emai
  assert.equal(a.filter(j=>f.ctx.mtsConversionGateManaged_(j,scope)).length,2);
  f.setActive(all);assert.equal(f.run().id,100);
 });
+
+test('state-only GET frees accepted capacity while preserving the record-level anti-duplicate marker',()=>{
+ const f=fixture(),key='MTS_CONVERSION_CAPACITY_V1';
+ const reserved={};for(let i=1;i<=10;i++)reserved[String(i+200)]={phase:'accepted',id:String(i+500),at:'2026-12-14'};
+ f.p.set(key,JSON.stringify(reserved));f.p.set('MTS_CONVERSION_GATE_V1:201',JSON.stringify({phase:'accepted',id:'501',at:'2026-12-14'}));
+ f.setOld({state:'completed',progress:100});
+ assert.equal(f.run().id,100);
+ assert.deepEqual(Object.keys(JSON.parse(f.p.get(key))),['7']);
+ assert.equal(JSON.parse(f.p.get('MTS_CONVERSION_GATE_V1:201')).id,'501');
+ assert.ok(f.events.some(a=>a[3]==='сверка лимита'&&a[4].includes('освобождено 10')));
+});
+test('mismatched or nonterminal status and uncertain POST retain capacity',()=>{
+ const f=fixture(),key='MTS_CONVERSION_CAPACITY_V1';
+ const reserved={};for(let i=1;i<=9;i++)reserved[String(i+200)]={phase:'accepted',id:String(i+500)};
+ reserved['300']={phase:'sent',at:'2026-12-14'};
+ f.p.set(key,JSON.stringify(reserved));f.setOld({id:999,state:'completed'});
+ assert.throws(()=>f.run(),e=>e.mtsGateKind==='capacity'&&e.mtsActiveCount===10);
+ f.setOld({state:'processing'});assert.throws(()=>f.run(),e=>e.mtsGateKind==='capacity');
+ f.setOld({state:'completed'});assert.equal(f.run().id,100);
+ assert.ok(JSON.parse(f.p.get(key))['300']);
+});
+test('definite not-ready HTTP 403 releases reservation without marking the POST accepted',()=>{
+ const f=fixture(),e=Error('API HTTP 403 [records/7/conversions]: {"error":{"message":"Record File is not ready yet"}}');e.httpCode=403;
+ f.setResponse(e);assert.throws(()=>f.run(),/not ready/);
+ assert.equal(f.p.size,0);
+});
+test('temporary GET failure is distinguished from ambiguous POST failure',()=>{
+ const f=fixture(),e=Error('HTTP 502');e.httpCode=502;
+ f.setActive(e);assert.throws(()=>f.run(),x=>x.mtsGatePreflight===true);
+ assert.equal(f.posts.length,0);assert.equal(f.p.size,0);
+ const c=vm.createContext({});vm.runInContext(source('MtsApi.js'),c);
+ const rejection=c.mtsRecPostRejection_(e,'7');
+ assert.equal(rejection.kind,'rate');assert.match(c.mtsRecRejectionNote_(rejection),/не отправлен/);
+});

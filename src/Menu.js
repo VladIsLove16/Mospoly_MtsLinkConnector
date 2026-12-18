@@ -1,230 +1,285 @@
 /**
- * МТС Линк menu: one home per task.
- *
- * Автоматизация — launch/status/enable/disable only;
- * Встречи, Записи, Партнёры — business actions only;
- * Настройки — changing configuration or sheet layout;
- * Диагностика — read-only checks and version.
- *
- * Existing handler functions remain unchanged so old menu shortcuts,
- * recorded triggers and external references stay compatible.
+ * Native menu organised by user intent, not implementation module.
+ * Keep one canonical home per operation. Search reads the same menu tree.
+ * Routine data work, task control, repair, configuration and diagnostics
+ * are separate. Existing audited handlers are deliberately unchanged.
  */
 function onOpen(){
-  const ui=SpreadsheetApp.getUi();
-
-  const automation=ui.createMenu('Автоматизация')
-    .addSubMenu(ui.createMenu('Управление фоновыми задачами')
-      .addItem('Остановить мониторинг очереди организации', 'mtsLogged_mtsOrgQueueStop')
-      .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
-      .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
-      .addItem('Отменить отложенные ручные запросы', 'mtsLogged_mtsManualConversionCancelFromMenu')
-      .addItem('Остановить очередь повторов canceled', 'mtsLogged_mtsRecRetryCanceledAllStop')
-      .addItem('Остановить сверку длительности','mtsLogged_mtsRecDurationRepairStopFromMenu')
-      .addItem('Архив: остановить дозаполнение', 'mtsLogged_mtsArchiveMetadataStopFromMenu')
-      .addItem('Остановить обработку партнёра', 'mtsLogged_mtsPartnerOnboardPauseFromMenu'))
-    .addSubMenu(ui.createMenu('Автоматизация встреч')
-      .addItem('Вкл./выкл. автоизменение названия/описания', 'mtsLogged_mtsMeetingAutoDetailsToggleFromMenu')
-      .addItem('Вкл./выкл. автоизменение участников/ADMIN', 'mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu'))
-
-    .addItem('Настроить / включить автоматизацию', 'mtsLogged_mtsUnifiedSetupFromMenu')
-    .addItem('Отключить автоматизацию', 'mtsLogged_mtsUnifiedDisableFromMenu')
-    .addSeparator()
-    .addItem('Запустить / продолжить полный цикл вручную', 'mtsLogged_mtsCycleRunFromMenu')
-
-    .addSeparator()
-    .addItem('Приостановить продолжения', 'mtsLogged_mtsCyclePause')
-    .addItem('Возобновить после паузы', 'mtsLogged_mtsCycleResume');
-
-  const monitoring=ui.createMenu('Мониторинг')
-    .addItem('Очередь конвертаций — открыть', 'mtsLogged_mtsOrgQueueView')
-    .addItem('Очередь конвертаций — обновить', 'mtsLogged_mtsOrgQueueOpen')
-    .addItem('Открыть обзор нагрузки', 'mtsLogged_mtsWorkloadOverviewView')
-    .addItem('Открыть единый реестр записей', 'mtsLogged_mtsWorkloadRegistryView')
-    .addSubMenu(ui.createMenu('Состояние фоновых задач')
-      .addItem('Статус очереди архива / теста', 'mtsLogged_mtsArchiveQueueStatus')
-      .addItem('Статус сверки длительности','mtsLogged_mtsRecDurationRepairStatusFromMenu')
-      .addItem('Архив: статус дозаполнения', 'mtsLogged_mtsArchiveMetadataStatusFromMenu')
-      .addItem('Статус полного цикла', 'mtsLogged_mtsCycleShowStatus')
-      .addItem('Состояние расписаний', 'mtsLogged_mtsUnifiedStatusFromMenu')
-      .addItem('Показать расписание (без HTML)', 'mtsLogged_mtsRecordingScheduleStatusNativeFromMenu')
-      .addItem('Состояние автоизменений встреч', 'mtsLogged_mtsMeetingAutoStatusFromMenu'))
-    .addItem('Открыть журнал обработки', 'mtsLogged_mtsCycleOpenJournal')
-    .addItem('Обновить мониторинг и сверить партнёров', 'mtsLogged_mtsMonitorCheckNowFromMenu')
-    .addItem('Открыть «МТС Контроль»','mtsLogged_mtsMonitorOpenFromMenu')
-    .addItem('Обновить единый реестр записей','mtsLogged_mtsWorkloadFromMenu')
-    .addItem('Исправить — выделенные проблемы','mtsLogged_mtsRecoverySelected')
-
-    .addItem('Открыть «МТС Исключения»','mtsLogged_mtsExceptionOpenFromMenu')
-    .addSeparator()
-    .addItem('Допустимое исключение — выбранная проблема',
-      'mtsLogged_mtsExceptionAllowSelectedFromMenu')
-    .addItem('Игнорировать постоянно — выбранная проблема',
-      'mtsLogged_mtsExceptionPermanentSelectedFromMenu')
-    .addItem('Ожидает до даты — выбранная проблема',
-      'mtsLogged_mtsExceptionWaitSelectedFromMenu')
-    .addItem('Вернуть в работу — из «МТС Исключения»',
-      'mtsLogged_mtsExceptionReopenSelectedFromMenu');
+  mtsMenuBuild_(SpreadsheetApp.getUi()).addToUi();
+}
+function mtsMenuBuild_(ui){
+  const recordings=ui.createMenu('Записи')
+    .addSubMenu(ui.createMenu('Открыть реестр')
+      .addItem('МТС Записи', 'mtsLogged_mtsRecOpenRegister')
+      .addItem('Комиссионные записи', 'mtsLogged_mtsCommissionOpen')
+      .addItem('МТС Архив записей', 'mtsLogged_mtsArchiveOpenFromMenu'))
+    .addSubMenu(ui.createMenu('Поиск и импорт записей')
+      .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
+      .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
+      .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
+      .addItem('Найти комиссионные записи по ссылкам — выделенные', 'mtsLogged_mtsCommissionFindSelected')
+      .addItem('Найти комиссионные записи по ссылкам — весь лист', 'mtsLogged_mtsCommissionFindAll')
+      .addItem('Импортировать графики комиссий и запустить конвертацию', 'mtsLogged_mtsCommissionScheduleFromMenu'))
+    .addSubMenu(ui.createMenu('Конвертация')
+      .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
+      .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
+      .addItem('Проверить конвертации — выделенные', 'mtsLogged_mtsBulkCheckSelected')
+      .addItem('Проверить конвертации — весь лист', 'mtsLogged_mtsBulkCheckAll'))
+    .addSubMenu(ui.createMenu('Загрузка на Яндекс Диск')
+      .addItem('Загрузить на Яндекс Диск — выделенные', 'mtsLogged_mtsBulkUploadSelected')
+      .addItem('Загрузить на Яндекс Диск — весь лист', 'mtsLogged_mtsBulkUploadAll')
+      .addItem('Проверить загрузку — выделенные (до 10)', 'mtsLogged_mtsBulkCheckYandexSelected')
+      .addItem('Проверить загрузку — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckYandexAll'))
+    .addSubMenu(ui.createMenu('Скачивание и экспорт')
+      .addItem('Скачать MP4 на компьютер', 'mtsLogged_mtsRecDownloadToComputer')
+      .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
+    .addSubMenu(ui.createMenu('Доступ к онлайн-записям')
+      .addItem('Подготовить план: сотрудники Московского Политеха', 'mtsLogged_mtsRecAccessPrepareFromMenu')
+      .addItem('Подтвердить и начать выдачу прав', 'mtsLogged_mtsRecAccessApproveFromMenu')
+      .addItem('Открыть план и статус выдачи прав', 'mtsLogged_mtsRecAccessStatusFromMenu')
+      .addItem('Продолжить / повторить ошибки выдачи прав', 'mtsLogged_mtsRecAccessResumeFromMenu')
+      .addItem('Остановить оставшиеся изменения прав', 'mtsLogged_mtsRecAccessStopFromMenu'));
 
   const meetings=ui.createMenu('Встречи')
     .addSubMenu(ui.createMenu('Создание и привязка')
       .addItem('Создать — выделенные', 'mtsLogged_mtsBulkCreateSelected')
       .addItem('Создать — весь лист', 'mtsLogged_mtsBulkCreateAll')
       .addItem('Привязать существующие — выделенные', 'mtsLogged_mtsBulkBindSelected')
-      .addItem('Привязать существующие — весь лист', 'mtsLogged_mtsBulkBindAll'))
-    .addSubMenu(ui.createMenu('Сверка с МТС Линк — только чтение')
+      .addItem('Привязать существующие — весь лист', 'mtsLogged_mtsBulkBindAll')
+      .addItem('Заменить ссылку встречи и найти её записи', 'mtsLogged_mtsMeetingReplaceFromMenu'))
+    .addSubMenu(ui.createMenu('Сверка с МТС Линк')
       .addItem('Сверить встречи — выделенные', 'mtsLogged_mtsMeetingsPreviewSelected')
       .addItem('Сверить встречи — весь лист', 'mtsLogged_mtsMeetingsPreviewAll'))
-    .addSubMenu(ui.createMenu('Управление участниками')
+    .addSubMenu(ui.createMenu('Название и описание')
+      .addItem('Изменить название/описание — выделенные', 'mtsLogged_mtsMeetingsDetailsSelected')
+      .addItem('Изменить название/описание — весь лист', 'mtsLogged_mtsMeetingsDetailsAll'))
+    .addSubMenu(ui.createMenu('Преподаватели и администраторы')
       .addItem('Обновить преподавателей/менеджеров — выделенные', 'mtsLogged_mtsMeetingsParticipantsSelected')
       .addItem('Обновить преподавателей/менеджеров — весь лист', 'mtsLogged_mtsMeetingsParticipantsAll')
       .addItem('Добавить одного администратора — выделенные встречи', 'mtsLogged_mtsMeetingAdminsSelected')
       .addItem('Добавить одного администратора — весь лист', 'mtsLogged_mtsMeetingAdminsAll'))
-    .addSubMenu(ui.createMenu('Редактирование встреч')
-      .addItem('Изменить название/описание — выделенные', 'mtsLogged_mtsMeetingsDetailsSelected')
-      .addItem('Изменить название/описание — весь лист', 'mtsLogged_mtsMeetingsDetailsAll'))
-
-    .addSubMenu(ui.createMenu('Владельцы и перенос')
+    .addSubMenu(ui.createMenu('Смена владельца')
       .addItem('Сменить владельца — выделенные', 'mtsLogged_mtsTransferOwnerManualSelected')
       .addItem('Перенести встречи аккаунтов «Нет» — выделенные', 'mtsLogged_mtsTransferOwnerSelected')
-      .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll')
+      .addItem('Перенести встречи аккаунтов «Нет» — весь лист', 'mtsLogged_mtsTransferOwnerAll'));
+
+  const partners=ui.createMenu('Партнёры и аккаунты')
+    .addItem('Обработать выбранного партнёра', 'mtsLogged_mtsPartnerOnboardFromMenu')
+    .addSubMenu(ui.createMenu('Импорт данных партнёров')
+      .addItem('Проверить записи без ссылок', 'mtsLogged_mtsPartnerCheckUnlinkedFromMenu')
+      .addItem('Проверить новые записи', 'mtsLogged_mtsPartnerImportPreview')
+      .addItem('Импортировать новые записи (без встреч)', 'mtsLogged_mtsPartnerImportFromMenu'))
+    .addSubMenu(ui.createMenu('Синхронизация данных и ссылок')
+      .addItem('Сверить — выделенные', 'mtsLogged_mtsPartnersPreviewSelected')
+      .addItem('Сверить — все строки', 'mtsLogged_mtsPartnersPreviewAll')
+      .addItem('Синхронизировать — выделенные', 'mtsLogged_mtsPartnersApplySelected')
+      .addItem('Синхронизировать — весь лист', 'mtsLogged_mtsPartnersApplyAll')
+      .addItem('Передать ссылки — выделенные', 'mtsLogged_mtsPartnerDeliverSelected')
+      .addItem('Передать ссылки — весь лист', 'mtsLogged_mtsPartnerDeliverAll'))
+    .addSubMenu(ui.createMenu('Аккаунты и комнаты')
+      .addItem('Обновить аккаунты из МТС Линк', 'mtsLogged_mtsAccountsRefreshFromMenu')
+      .addItem('Проверить свободные комнаты', 'mtsLogged_mtsRoomsCheckCapacity')
+      .addItem('Добавить первую свободную комнату', 'mtsLogged_mtsAccountsAddFirstFreeFromMenu')
+      .addItem('Добавить комнаты массово', 'mtsLogged_mtsAccountsAddBulkFromMenu'));
+
+  const reports=ui.createMenu('Отчёты и нагрузка')
+    .addItem('Открыть обзор нагрузки', 'mtsLogged_mtsWorkloadOverviewView')
+    .addItem('Открыть единый реестр записей', 'mtsLogged_mtsWorkloadRegistryView')
+    .addItem('Открыть нагрузку по расписанию', 'mtsLogged_mtsScheduleWorkloadView')
+    .addItem('Обновить прогноз нагрузки', 'mtsLogged_mtsWorkloadFromMenu')
+    .addSubMenu(ui.createMenu('Сверка занятий и отчётов')
+      .addItem('Сверить отчёт DOCX с записями', 'mtsLogged_mtsReportDocxDialog')
+      .addItem('Обновить сверку занятий / записи — текущий лист', 'mtsLogged_mtsReportRecheckFromMenu'));
+
+  const automation=ui.createMenu('Контроль и задачи')
+    .addItem('Открыть «МТС Контроль»', 'mtsLogged_mtsMonitorOpenFromMenu')
+    .addItem('Открыть журнал обработки', 'mtsLogged_mtsCycleOpenJournal')
+    .addItem('Обновить контроль и сверить партнёров', 'mtsLogged_mtsMonitorCheckNowFromMenu')
+    .addSubMenu(ui.createMenu('Общий цикл обработки')
+      .addItem('Статус полного цикла', 'mtsLogged_mtsCycleShowStatus')
+      .addItem('Запустить / продолжить полный цикл вручную', 'mtsLogged_mtsCycleRunFromMenu')
+      .addItem('Приостановить продолжения цикла', 'mtsLogged_mtsCyclePause')
+      .addItem('Возобновить цикл после паузы', 'mtsLogged_mtsCycleResume'))
+    .addSubMenu(ui.createMenu('Очередь конвертаций')
+      .addItem('Очередь конвертаций — открыть', 'mtsLogged_mtsOrgQueueView')
+      .addItem('Очередь конвертаций — обновить', 'mtsLogged_mtsOrgQueueOpen')
+      .addItem('Остановить обновление очереди', 'mtsLogged_mtsOrgQueueStop')
+      .addItem('Отменить ожидающие (waiting) — выделенные', 'mtsLogged_mtsOrgCancelWaiting')
+      .addItem('Прервать выполняемые (processing) — выделенные', 'mtsLogged_mtsOrgCancelProcessing')
+      .addItem('Отменить отложенные ручные запросы', 'mtsLogged_mtsManualConversionCancelFromMenu'))
+    .addSubMenu(ui.createMenu('Приоритет отдельных записей')
+      .addItem('Повысить приоритет — выделенные записи', 'mtsLogged_mtsPriorityStart')
+      .addItem('Приоритет — статус / продолжить', 'mtsLogged_mtsPriorityContinue')
+      .addItem('Приоритет — восстановить без приоритета', 'mtsLogged_mtsPriorityRestore'))
+    .addSubMenu(ui.createMenu('Остановка отдельных очередей')
+      .addItem('Статус архивной очереди / теста', 'mtsLogged_mtsArchiveQueueStatus')
+      .addItem('Остановить очередь архива', 'mtsLogged_mtsArchiveQueueStop')
+      .addItem('Остановить очередь комиссионных записей', 'mtsLogged_mtsCommissionStop')
+      .addItem('Приостановить обработку выбранного партнёра', 'mtsLogged_mtsPartnerOnboardPauseFromMenu'));
+
+  const repair=ui.createMenu('Исправление и восстановление')
+    .addItem('Исправить — выделенные проблемы', 'mtsLogged_mtsRecoverySelected')
+    .addSubMenu(ui.createMenu('Ошибки конвертации')
+      .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
+      .addItem('Повторить отменённую конвертацию (canceled) — одна запись', 'mtsLogged_mtsRecRetryCanceledSelected')
+      .addItem('Повторить все canceled — весь лист', 'mtsLogged_mtsRecRetryCanceledAll')
+      .addItem('Остановить очередь повторов canceled', 'mtsLogged_mtsRecRetryCanceledAllStop'))
+    .addSubMenu(ui.createMenu('Ошибки загрузки и сверка архива')
+      .addItem('Повторить неудачную загрузку — одна запись', 'mtsLogged_mtsYdRetryFailedSelected')
+      .addItem('Сверить файлы в настроенной папке (только чтение)', 'mtsLogged_mtsYdArchiveVerifyFromMenu')
+      .addItem('Применить проверенные пути архива', 'mtsLogged_mtsYdArchiveApplyFromMenu'))
+    .addSubMenu(ui.createMenu('Дозаполнение данных записей')
+      .addItem('Сверить и восстановить длительность — автоматически', 'mtsLogged_mtsRecDurationRepairFromMenu')
+      .addItem('Статус сверки длительности', 'mtsLogged_mtsRecDurationRepairStatusFromMenu')
+      .addItem('Остановить сверку длительности', 'mtsLogged_mtsRecDurationRepairStopFromMenu')
+      .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
+      .addItem('Восстановить время MP4 от запроса (история до 90 дней)', 'mtsLogged_mtsRecTimingBackfillFromMenu')
+      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected'))
+    .addSubMenu(ui.createMenu('Ссылки на записи')
+      .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
+      .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu'))
+    .addSubMenu(ui.createMenu('Исторические записи и метаданные архива')
+      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
+      .addItem('Архив: дозаполнить длительность и размер — автоматически', 'mtsLogged_mtsArchiveMetadataFromMenu')
+      .addItem('Архив: статус дозаполнения', 'mtsLogged_mtsArchiveMetadataStatusFromMenu')
+      .addItem('Архив: остановить дозаполнение', 'mtsLogged_mtsArchiveMetadataStopFromMenu'))
+    .addSubMenu(ui.createMenu('Владельцы и ссылки встреч')
       .addItem('Восстановить фактических владельцев — выделенные', 'mtsLogged_mtsTransferRecoverSelected')
       .addItem('Восстановить фактических владельцев — весь лист', 'mtsLogged_mtsTransferRecoverAll')
       .addItem('Повторить обновление ссылок партнёров — выделенные', 'mtsLogged_mtsTransferRetryLinkHistorySelected')
       .addItem('Повторить обновление ссылок партнёров — весь лист', 'mtsLogged_mtsTransferRetryLinkHistoryAll'))
-    .addSubMenu(ui.createMenu('Удаление встреч — необратимо')
-      .addItem('Удалить — выделенные', 'mtsLogged_mtsDeleteSelected')
-      .addItem('Удалить — весь лист', 'mtsLogged_mtsDeleteAll'));
+    .addSubMenu(ui.createMenu('Исключения из контроля')
+      .addItem('Открыть «МТС Исключения»', 'mtsLogged_mtsExceptionOpenFromMenu')
+      .addItem('Допустимое исключение — выбранная проблема', 'mtsLogged_mtsExceptionAllowSelectedFromMenu')
+      .addItem('Игнорировать постоянно — выбранная проблема', 'mtsLogged_mtsExceptionPermanentSelectedFromMenu')
+      .addItem('Ожидает до даты — выбранная проблема', 'mtsLogged_mtsExceptionWaitSelectedFromMenu')
+      .addItem('Вернуть в работу — из «МТС Исключения»', 'mtsLogged_mtsExceptionReopenSelectedFromMenu'));
 
-  const recordings=ui.createMenu('Записи')
-    .addSubMenu(ui.createMenu('Открыть лист')
-      .addItem('МТС Записи', 'mtsLogged_mtsRecOpenRegister')
-      .addItem('МТС Архив записей', 'mtsLogged_mtsArchiveOpenFromMenu')
-      .addItem('Комиссионные записи', 'mtsLogged_mtsCommissionOpen'))
-    .addSubMenu(ui.createMenu('Поиск записей')
-      .addItem('Найти записи — выделенные встречи', 'mtsLogged_mtsBulkDiscoverSelected')
-      .addItem('Найти записи — все встречи', 'mtsLogged_mtsBulkDiscoverAll')
-      .addItem('Найти архивные записи прежних владельцев — разово', 'mtsLogged_mtsRecHistoricalFromMenu')
-      .addItem('Архив: найти записи аккаунта за период', 'mtsLogged_mtsArchiveDiscoverFromMenu')
-      .addItem('Комиссионные: заполнить по ссылкам — выделенные', 'mtsLogged_mtsCommissionFindSelected')
-      .addItem('Комиссионные: заполнить по ссылкам — весь лист', 'mtsLogged_mtsCommissionFindAll')
-      .addItem('Комиссионные 2026-2027: импорт графиков и конвертация','mtsLogged_mtsCommissionScheduleFromMenu'))
-    .addSubMenu(ui.createMenu('Права онлайн-записей')
-      .addItem('Подготовить план: сотрудники Московского Политеха',
-        'mtsLogged_mtsRecAccessPrepareFromMenu')
-      .addItem('Подтвердить и начать выдачу прав',
-        'mtsLogged_mtsRecAccessApproveFromMenu')
-      .addItem('Открыть план и статус выдачи прав',
-        'mtsLogged_mtsRecAccessStatusFromMenu')
-      .addItem('Продолжить / повторить ошибки выдачи прав',
-        'mtsLogged_mtsRecAccessResumeFromMenu')
-      .addItem('Остановить оставшиеся изменения прав',
-        'mtsLogged_mtsRecAccessStopFromMenu'))
-    .addSubMenu(ui.createMenu('Конвертация')
-      .addItem('Конвертировать — выделенные', 'mtsLogged_mtsBulkConvertSelected')
-      .addItem('Конвертировать — весь лист', 'mtsLogged_mtsBulkConvertAll')
-      .addItem('Проверить конвертации — выделенные', 'mtsLogged_mtsBulkCheckSelected')
-      .addItem('Проверить конвертации — весь лист', 'mtsLogged_mtsBulkCheckAll')
-      .addSeparator()
+  const settings=ui.createMenu('Настройки')
+    .addItem('Настроить / включить автоматизацию', 'mtsLogged_mtsUnifiedSetupFromMenu')
+    .addItem('Отключить автоматизацию', 'mtsLogged_mtsUnifiedDisableFromMenu')
+    .addItem('Состояние расписаний', 'mtsLogged_mtsUnifiedStatusFromMenu')
+    .addSubMenu(ui.createMenu('Расписание обработки')
+      .addItem('Расписание обработки встреч и записей…', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
+      .addItem('Показать расписание (без HTML)', 'mtsLogged_mtsRecordingScheduleStatusNativeFromMenu')
+      .addItem('Время поиска новых записей', 'mtsLogged_mtsRecordingDiscoveryTimesFromMenu')
+      .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu'))
+    .addSubMenu(ui.createMenu('Автоматические изменения встреч')
+      .addItem('Состояние автоизменений встреч', 'mtsLogged_mtsMeetingAutoStatusFromMenu')
+      .addItem('Вкл./выкл. автоизменение названия/описания', 'mtsLogged_mtsMeetingAutoDetailsToggleFromMenu')
+      .addItem('Вкл./выкл. автоизменение участников/ADMIN', 'mtsLogged_mtsMeetingAutoParticipantsToggleFromMenu'))
+    .addItem('Настроить приоритеты автоматической очереди', 'mtsLogged_mtsDispatchOpen')
+    .addSubMenu(ui.createMenu('Листы и отображение')
+      .addItem('Настроить вид трёх листов записей', 'mtsLogged_mtsRecLayoutAllFromMenu')
+      .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
+      .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu'))
+    .addSubMenu(ui.createMenu('Настройки встреч и партнёров')
+      .addItem('Настроить ссылки на редакторы встреч', 'mtsLogged_mtsEditorSetupFromMenu')
+      .addItem('Настроить список партнёров', 'mtsLogged_mtsPartnerSetupFromMenu'));
 
-      .addItem('Отменить waiting — выделенные', 'mtsLogged_mtsOrgCancelWaiting')
-      .addItem('Прервать processing — выделенные', 'mtsLogged_mtsOrgCancelProcessing')
-      .addSeparator()
-
-
-      .addItem('Повысить приоритет — выделенные записи', 'mtsLogged_mtsPriorityStart')
-      .addItem('Приоритет — статус / продолжить', 'mtsLogged_mtsPriorityContinue')
-      .addItem('Приоритет — восстановить без приоритета', 'mtsLogged_mtsPriorityRestore')
-      .addSeparator()
-
-      .addItem('Повторить canceled — выбранная запись', 'mtsLogged_mtsRecRetryCanceledSelected')
-      .addItem('Повторить все canceled — весь лист', 'mtsLogged_mtsRecRetryCanceledAll')
-)
-    .addSubMenu(ui.createMenu('Загрузка и хранение')
-
-      .addItem('Загрузить — выделенные', 'mtsLogged_mtsBulkUploadSelected')
-      .addItem('Загрузить — весь лист', 'mtsLogged_mtsBulkUploadAll')
-      .addItem('Проверить загрузку — выделенные (до 10)', 'mtsLogged_mtsBulkCheckYandexSelected')
-      .addItem('Проверить загрузку — весь лист (автопродолжение)', 'mtsLogged_mtsBulkCheckYandexAll')
-      .addItem('Повторить неудачную загрузку — одна запись', 'mtsLogged_mtsYdRetryFailedSelected')
-      .addItem('Сверить файлы в настроенной папке (только чтение)', 'mtsLogged_mtsYdArchiveVerifyFromMenu')
-      .addItem('Применить проверенные пути архива', 'mtsLogged_mtsYdArchiveApplyFromMenu'))
-    .addSubMenu(ui.createMenu('Скачивание и экспорт')
-      .addItem('Скачать MP4 на компьютер', 'mtsLogged_mtsRecDownloadToComputer')
-      .addItem('Загрузить небольшой MP4 в Google Drive', 'mtsLogged_mtsRecUploadSmallToDrive'))
-    .addSubMenu(ui.createMenu('Данные и ссылки записей')
-      .addItem('Сверить длительность с МТС — автоматически','mtsLogged_mtsRecDurationRepairFromMenu')
-
-      .addItem('Дозаполнить преподавателей — весь лист', 'mtsLogged_mtsRecTeacherBackfillFromMenu')
-      .addItem('Восстановить время MP4 от запроса (история до 90 дней)',
-        'mtsLogged_mtsRecTimingBackfillFromMenu')
-      .addItem('Сверить ссылки онлайн-записей — весь лист (только чтение)', 'mtsLogged_mtsRecViewerAuditFromMenu')
-      .addItem('Исправить подтверждённые ссылки онлайн-записей', 'mtsLogged_mtsRecViewerApplyFromMenu')
-      .addItem('Дозаполнить ссылки и поля — выделенные (до 10)', 'mtsLogged_mtsRecRefreshViewerLinksSelected')
-      .addItem('Архив: дозаполнить длительность и размер — автоматически', 'mtsLogged_mtsArchiveMetadataFromMenu')
-)
-    .addSubMenu(ui.createMenu('Владельцы записей — архив')
+  const diagnostics=ui.createMenu('Диагностика и сервис')
+    .addItem('Самопроверка — проверить реальные данные', 'mtsLogged_mtsSelfCheck')
+    .addItem('Проверить конфигурацию', 'mtsLogged_mtsHealthCheckFromMenu')
+    .addItem('Проверить API и сотрудников', 'mtsLogged_mtsRoomsTestApi')
+    .addItem('Проверить подключение Яндекс Диска', 'mtsLogged_mtsYdTestConnection')
+    .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
+    .addItem('Версия программы', 'mtsLogged_mtsVersionFromMenu')
+    .addItem('Показать данные текущей строки', 'mtsLogged_mtsRoomsPreviewSelected')
+    .addSubMenu(ui.createMenu('Тесты и специальные операции')
+      .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets')
+      .addItem('Тест лимита конвертации — до 10 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
       .addItem('Получить данные мероприятия — одна запись', 'mtsLogged_mtsArchiveExperimentInspect')
       .addItem('Временно сменить владельца — одна запись', 'mtsLogged_mtsArchiveExperimentMove')
       .addItem('Вернуть исходного владельца — одна запись', 'mtsLogged_mtsArchiveExperimentRestore'))
-    .addSubMenu(ui.createMenu('Удаление исходников — необратимо')
+    .addSubMenu(ui.createMenu('Удаление в МТС — необратимо')
+      .addItem('Удалить встречи — выделенные', 'mtsLogged_mtsDeleteSelected')
+      .addItem('Удалить встречи — весь лист', 'mtsLogged_mtsDeleteAll')
       .addItem('Удалить исходную запись МТС — одна строка', 'mtsLogged_mtsRecDeleteSelected'));
 
-  const partners=ui.createMenu('Партнёры')
-    .addItem('Обработать нового партнёра', 'mtsLogged_mtsPartnerOnboardFromMenu')
-
+  return ui.createMenu('МТС Линк')
+    .addItem('Найти команду…', 'mtsLogged_mtsMenuFindCommand')
     .addSeparator()
-    .addSubMenu(ui.createMenu('Синхронизация')
-      .addItem('Синхронизировать — выделенные', 'mtsLogged_mtsPartnersApplySelected')
-      .addItem('Синхронизировать — весь лист', 'mtsLogged_mtsPartnersApplyAll')
-      .addItem('Сверить — выделенные', 'mtsLogged_mtsPartnersPreviewSelected')
-      .addItem('Сверить — все строки', 'mtsLogged_mtsPartnersPreviewAll'))
-    .addSubMenu(ui.createMenu('Записи партнёров')
-      .addItem('Проверить записи без ссылок', 'mtsLogged_mtsPartnerCheckUnlinkedFromMenu')
-      .addItem('Проверить новые записи', 'mtsLogged_mtsPartnerImportPreview')
-      .addItem('Импортировать новые записи (без встреч)', 'mtsLogged_mtsPartnerImportFromMenu'))
-    .addSubMenu(ui.createMenu('Передача ссылок')
-      .addItem('Передать ссылки — выделенные', 'mtsLogged_mtsPartnerDeliverSelected')
-      .addItem('Передать ссылки — весь лист', 'mtsLogged_mtsPartnerDeliverAll'));
-
-  const settings=ui.createMenu('Настройки')
-    .addItem('Расписание обработки встреч и записей (HTML)', 'mtsLogged_mtsRecordingScheduleSettingsFromMenu')
-
-    .addItem('Время поиска новых записей', 'mtsLogged_mtsRecordingDiscoveryTimesFromMenu')
-    .addItem('Запуск MP4 — круглосуточно (без HTML)', 'mtsLogged_mtsRecordingScheduleConvert247NativeFromMenu')
-    .addSubMenu(ui.createMenu('Листы и отображение')
-      .addItem('Настроить вид трёх листов записей', 'mtsLogged_mtsRecLayoutAllFromMenu')
-      .addItem('Настроить вид архивного листа', 'mtsLogged_mtsArchiveLayoutFromMenu')
-      .addItem('Настроить лист «МТС Записи» (порядок и видимость)', 'mtsLogged_mtsRecLayoutSetupFromMenu')
-      .addItem('Создать листы тестовой таблицы', 'mtsLogged_mtsTestPrepareSheets'))
-    .addSubMenu(ui.createMenu('Аккаунты и комнаты')
-      .addItem('Обновить аккаунты из МТС Линк', 'mtsLogged_mtsAccountsRefreshFromMenu')
-      .addItem('Добавить первую свободную комнату', 'mtsLogged_mtsAccountsAddFirstFreeFromMenu')
-      .addItem('Добавить комнаты массово', 'mtsLogged_mtsAccountsAddBulkFromMenu')
-      .addItem('Настроить ссылки на редакторы встреч', 'mtsLogged_mtsEditorSetupFromMenu'))
-    .addItem('Настроить список партнёров', 'mtsLogged_mtsPartnerSetupFromMenu');
-
-  const diagnostics=ui.createMenu('Диагностика')
-      .addItem('Проверить лимит — до 10 выделенных (архив)', 'mtsLogged_mtsArchiveQueueProbeSelected')
-      .addItem('Диагностировать ошибки — весь лист', 'mtsLogged_mtsRecDiagFromMenu')
-      .addItem('Самопроверка — проверить реальные данные','mtsLogged_mtsSelfCheck')
-      .addItem('Проверить архивную папку Яндекс Диска', 'mtsLogged_mtsArchiveYdCheckFromMenu')
-    .addItem('Версия программы', 'mtsLogged_mtsVersionFromMenu')
-    .addItem('Проверить конфигурацию', 'mtsLogged_mtsHealthCheckFromMenu')
-
-    .addItem('Проверить API и сотрудников', 'mtsLogged_mtsRoomsTestApi')
-    .addItem('Проверить подключение Яндекс Диска', 'mtsLogged_mtsYdTestConnection')
-    .addItem('Проверить свободные комнаты', 'mtsLogged_mtsRoomsCheckCapacity')
-    .addItem('Показать данные текущей строки', 'mtsLogged_mtsRoomsPreviewSelected');
-
-  ui.createMenu('МТС Линк')
-    .addSubMenu(automation)
-    .addSubMenu(monitoring)
-    .addSubMenu(meetings)
     .addSubMenu(recordings)
+    .addSubMenu(meetings)
     .addSubMenu(partners)
+    .addSubMenu(reports)
+    .addSubMenu(automation)
+    .addSubMenu(repair)
     .addSubMenu(settings)
-    .addSubMenu(diagnostics)
-    .addToUi();
+    .addSubMenu(diagnostics);
+}
+
+/** Collect paths from the actual native menu builder; never invoke a command. */
+function mtsMenuCatalog_(){
+  const ui={createMenu(name){
+    return {name,children:[],
+      addItem(label,handler){this.children.push({label,handler});return this;},
+      addSubMenu(child){this.children.push(child);return this;},
+      addSeparator(){return this;}
+    };
+  }};
+  const root=mtsMenuBuild_(ui),out=[];
+  function walk(node,path){
+    const here=path.concat(node.name);
+    for(const child of node.children){
+      if(child.handler)out.push({label:child.label,handler:child.handler,path:here.concat(child.label)});
+      else walk(child,here);
+    }
+  }
+  walk(root,[]);
+  return out;
+}
+function mtsMenuNormalize_(value){
+  return String(value||'').toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();
+}
+function mtsMenuSearch_(query){
+  const words=mtsMenuNormalize_(query).split(/\s+/).filter(Boolean);
+  if(!words.length)return [];
+  const synonyms={
+    mtsLogged_mtsRecoverySelected:'ошибка починить исправление ремонт восстановление',
+    mtsLogged_mtsRecRetryCanceledSelected:'отмена отмененные повтор перезапуск ошибка',
+    mtsLogged_mtsRecRetryCanceledAll:'отмена отмененные повтор перезапуск ошибка',
+    mtsLogged_mtsRecDurationRepairFromMenu:'хронометраж время продолжительность видео',
+    mtsLogged_mtsRecTimingBackfillFromMenu:'хронометраж завершение дата конвертации',
+    mtsLogged_mtsBulkUploadSelected:'архивирование диск yandex сохранить',
+    mtsLogged_mtsBulkUploadAll:'архивирование диск yandex сохранить',
+    mtsLogged_mtsYdRetryFailedSelected:'архивирование диск yandex ошибка',
+    mtsLogged_mtsOrgQueueView:'processing waiting очередь статус конвертер',
+    mtsLogged_mtsOrgQueueOpen:'processing waiting очередь статус конвертер',
+    mtsLogged_mtsDispatchOpen:'лимит очередность авто конвертер',
+    mtsLogged_mtsRecordingScheduleSettingsFromMenu:'время триггер график расписание',
+    mtsLogged_mtsHealthCheckFromMenu:'ip токен подключение конфигурация',
+    mtsLogged_mtsSelfCheck:'тест диагностика проверка приложения',
+    mtsLogged_mtsMenuFindCommand:'поиск справка меню'
+  };
+  return mtsMenuCatalog_().map(x=>{
+    const label=mtsMenuNormalize_(x.label),hay=mtsMenuNormalize_(x.path.join(' ')+' '+(synonyms[x.handler]||''));
+    if(!words.every(w=>hay.includes(w)))return null;
+    return {...x,score:words.reduce((sum,w)=>sum+(label.includes(w)?3:1),0)+(label.includes(words.join(' '))?2:0)};
+  }).filter(Boolean).sort((a,b)=>b.score-a.score||a.path.join(' ').localeCompare(b.path.join(' '),'ru'));
+}
+/** Native Sheets dialogs work even when HtmlService is unavailable.
+ * This is a safe command finder, not a second execution interface:
+ * all original confirmation dialogs and sheet/selection checks remain intact.
+ */
+function mtsMenuFindCommand_(){
+  const ui=SpreadsheetApp.getUi();
+  const response=ui.prompt('Найти команду МТС Линк',
+    'Введите слова из названия или задачи, например: отмен, Яндекс, расписание, владелец, права. Поиск покажет путь в меню и не запустит команды.',
+    ui.ButtonSet.OK_CANCEL);
+  if(response.getSelectedButton()!==ui.Button.OK)return {canceled:true};
+  const query=response.getResponseText(),matches=mtsMenuSearch_(query);
+  const lines=matches.slice(0,12).map((x,i)=>(i+1)+'. '+x.path.join(' → '));
+  const result=lines.length?lines.join('\n\n')+(matches.length>12?'\n\nНайдено '+matches.length+' команд. Уточните запрос, чтобы увидеть остальные.':''):
+    'Команды не найдены. Попробуйте часть слова, например «конверт» или «загруз».';
+  ui.alert('Команды: '+query,result,ui.ButtonSet.OK);
+  return {found:matches.length};
+}
+function mtsLogged_mtsMenuFindCommand(){
+  return mtsMenuAuditRun_('Справка','Найти команду',()=>mtsMenuFindCommand_(),true);
+}
+function mtsLogged_mtsScheduleWorkloadView(){
+  return mtsMenuAuditRun_('Отчёты','Открыть нагрузку по расписанию',()=>mtsMenuOpenSheet_('МТС Нагрузка — по расписанию'),true);
 }
 
 /**
@@ -518,10 +573,10 @@ function mtsLogged_mtsRecDeleteSelected(){
   return mtsMenuAuditRun_("Удаление","Удалить исходную запись МТС — одна строка",()=>mtsRecDeleteSelected());
 }
 function mtsLogged_mtsPartnerOnboardFromMenu(){
-  return mtsMenuAuditRun_("Партнёры","Обработать нового партнёра",()=>mtsPartnerOnboardFromMenu());
+  return mtsMenuAuditRun_("Партнёры","Обработать выбранного партнёра",()=>mtsPartnerOnboardFromMenu());
 }
 function mtsLogged_mtsPartnerOnboardPauseFromMenu(){
-  return mtsMenuAuditRun_("Партнёры","Остановить обработку партнёра",()=>mtsPartnerOnboardPauseFromMenu());
+  return mtsMenuAuditRun_("Партнёры","Приостановить обработку выбранного партнёра",()=>mtsPartnerOnboardPauseFromMenu());
 }
 function mtsLogged_mtsPartnersApplySelected(){
   return mtsMenuAuditRun_("Синхронизация ссылок","Синхронизировать — выделенные",()=>mtsPartnersApplySelected());
@@ -698,7 +753,7 @@ function mtsLogged_mtsManualConversionCancelFromMenu(){
   return mtsMenuAuditRun_('Конвертация','Отменить отложенные ручные запросы',()=>mtsManualConversionCancelFromMenu());
 }
 
-function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить единый реестр записей',()=>mtsWorkloadFromMenu());}
+function mtsLogged_mtsWorkloadFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить прогноз нагрузки',()=>mtsWorkloadFromMenu());}
 
 function mtsLogged_mtsCommissionScheduleFromMenu(){return mtsMenuAuditRun_('Поиск записей','Комиссионные 2026-2027: импорт графиков и конвертация',()=>mtsCommissionScheduleFromMenu());}
 
@@ -710,3 +765,11 @@ function mtsMenuOpenSheet_(name){
   if(!sh)throw Error('Лист «'+name+'» ещё не создан.');
   book.setActiveSheet(sh);return {opened:true};
 }
+
+function mtsLogged_mtsReportDocxDialog(){return mtsMenuAuditRun_('Мониторинг','Сверить отчёт DOCX с записями',()=>mtsReportDocxDialog_(),true);}
+
+function mtsLogged_mtsReportRecheckFromMenu(){return mtsMenuAuditRun_('Мониторинг','Обновить сверку занятий / записи — текущий лист',()=>mtsReportRecheckFromMenu(),true);}
+
+function mtsLogged_mtsMeetingReplaceFromMenu(){return mtsMenuAuditRun_('Замена ссылки встречи','Заменить ссылку существующей встречей и найти записи',()=>mtsMeetingReplaceFromMenu());}
+
+function mtsLogged_mtsDispatchOpen(){return mtsMenuAuditRun_('Конвертация','Приоритеты автоматической очереди — настроить',()=>mtsDispatchOpen_(),true);}

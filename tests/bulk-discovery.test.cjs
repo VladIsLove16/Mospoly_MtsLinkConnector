@@ -139,7 +139,7 @@ test('binding more than 150 rows resumes rather than perpetually revisiting the 
   assert.equal([...f.notes.values()].filter(x=>x.eventId).length,160);
   assert.equal([...f.properties.keys()].filter(k=>k!=='MTS_MASTER_SHEET').length,0);
 });
-test('menu groups operations in seven task sections and pairs selected/all inside task submenus',()=>{
+test('menu groups operations in eight task sections and pairs selected/all inside task submenus',()=>{
   const menuSource=fs.readFileSync(path.resolve(__dirname,'../src/Menu.js'),'utf8');
   const menus=new Map();
   const createMenu=name=>{
@@ -156,12 +156,12 @@ test('menu groups operations in seven task sections and pairs selected/all insid
   vm.runInContext(menuSource,context);
   context.onOpen();
   assert.equal(menus.get('МТС Линк').subMenus.map(x=>x.name).join(','),
-    'Автоматизация,Мониторинг,Встречи,Записи,Партнёры,Настройки,Диагностика');
+    'Записи,Встречи,Партнёры и аккаунты,Отчёты и нагрузка,Контроль и задачи,Исправление и восстановление,Настройки,Диагностика и сервис');
   const targets={
     Bind:'Создание и привязка',Create:'Создание и привязка',
-    Discover:'Поиск записей',Convert:'Конвертация',
-    Check:'Конвертация',Upload:'Загрузка и хранение',
-    CheckYandex:'Загрузка и хранение'
+    Discover:'Поиск и импорт записей',Convert:'Конвертация',
+    Check:'Конвертация',Upload:'Загрузка на Яндекс Диск',
+    CheckYandex:'Загрузка на Яндекс Диск'
   };
   for(const [name,subName] of Object.entries(targets)){
     const menu=menus.get(subName);
@@ -175,7 +175,7 @@ test('menu groups operations in seven task sections and pairs selected/all insid
   assert.equal(menus.get('Записи').items.some(x=>x.callback==='mtsRecStartConversion'),false);
   assert.equal(menus.get('Аккаунты и комнаты').items
     .some(x=>x.callback==='mtsLogged_mtsAccountsRefreshFromMenu'),true);
-  assert.equal(menus.get('Автоматизация').items.some(x=>
+  assert.equal(menus.get('Настройки').items.some(x=>
     x.callback==='mtsLogged_mtsUnifiedSetupFromMenu'),true);
 });
 
@@ -194,15 +194,16 @@ test('menu keeps record data repair separate from searching',()=>{
   };
   const ctx=vm.createContext({SpreadsheetApp:{getUi:()=>({createMenu})}});
   vm.runInContext(menuSource,ctx);ctx.onOpen();
-  const search=menus.get('Поиск записей').items.map(x=>x.callback);
-  assert.equal(search.length,7);
+  const search=menus.get('Поиск и импорт записей').items.map(x=>x.callback);
+  assert.equal(search.length,6);
+  assert.ok(menus.get('Исторические записи и метаданные архива').items.some(x=>x.callback==='mtsLogged_mtsRecHistoricalFromMenu'));
   assert.ok(search.includes('mtsLogged_mtsCommissionScheduleFromMenu'));
   assert.ok(search.includes('mtsLogged_mtsCommissionFindSelected'));
   assert.ok(search.includes('mtsLogged_mtsCommissionFindAll'));
   assert.ok(search.includes('mtsLogged_mtsArchiveDiscoverFromMenu'));
   assert.ok(search.includes('mtsLogged_mtsBulkDiscoverAll'));
   assert.ok(!search.includes('mtsLogged_mtsRecTeacherBackfillFromMenu'));
-  const data=menus.get('Данные и ссылки записей').items.map(x=>x.callback);
+  const data=[...menus.get('Дозаполнение данных записей').items,...menus.get('Ссылки на записи').items].map(x=>x.callback);
   for(const action of ['mtsLogged_mtsRecTeacherBackfillFromMenu',
     'mtsLogged_mtsRecViewerAuditFromMenu','mtsLogged_mtsRecViewerApplyFromMenu',
     'mtsLogged_mtsRecRefreshViewerLinksSelected'])assert.ok(data.includes(action));

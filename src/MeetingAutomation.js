@@ -49,16 +49,22 @@ function mtsAutoCreateMeetingsBatch_(options={}){
     if(all.has(k))duplicated.add(k);else all.add(k);
   }
   const lock=typeof mtsTrackedScriptLock_==='function'?mtsTrackedScriptLock_("Автоматическое создание встреч"):LockService.getScriptLock();
-  if(!lock.tryLock(30000))throw Error('Создание встреч: другой запуск ещё работает.');
+  if(!lock.tryLock(options.partnerName==null?30000:1000))throw Error('Создание встреч: другой запуск ещё работает.');
   try{
     const props=PropertiesService.getScriptProperties();
     const key='MTS_AUTO_CREATE_CURSOR';
-    const start=Math.max(2,Math.min(sh.getLastRow(),Number(props.getProperty(key)||2)));
+    const start=Math.max(2,Math.min(sh.getLastRow(),Number(options.startRow??(props.getProperty(key)||2))));
+    const excluded=new Set((options.excludePartners||[]).map(value=>mtsRoomsNormalize_(value)));
+    const target=options.partnerName==null?null:mtsRoomsNormalize_(options.partnerName);
     let snapshot=null;
     let visited=0,created=0,skipped=0;
     const issues=[],warnings=[];
     while(visited<maxScan&&Date.now()<deadline){
       const row=2+((start-2+visited)%count);visited++;
+      if(target!==null||excluded.size){
+        const owner=partnerCol?mtsRoomsNormalize_(sh.getRange(row,partnerCol).getDisplayValue()):'';
+        if(target!==null&&owner!==target||excluded.has(owner)){skipped++;continue;}
+      }
       const d=mtsRoomsRow_(sh,row,map);
       if(d.link){skipped++;continue;}
       if(!d.title){
@@ -109,7 +115,7 @@ function mtsAutoCreateMeetingsBatch_(options={}){
       }
     }
     const next=2+((start-2+visited)%count);
-    props.setProperty(key,String(next));
+    if(options.startRow==null)props.setProperty(key,String(next));
     return {created,skipped,scanned:visited,issues,warnings,nextRow:next};
   }finally{lock.releaseLock();}
 }

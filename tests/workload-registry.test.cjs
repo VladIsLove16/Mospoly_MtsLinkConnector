@@ -105,7 +105,7 @@ test('manual command registers the import before opening or creating any destina
   const c=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
     LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
-    Utilities:{getUuid:()=>'g'},
+    Utilities:{getUuid:()=>'g',formatDate:()=> '2026-12-16'},
     SpreadsheetApp:{getActiveSpreadsheet:()=>({getId:()=>'book'})},
     mtsBulkAllCheckSchedule_:()=>{assert.equal(JSON.parse(saved).phase,'running');scheduled=true;}
   });
@@ -167,21 +167,103 @@ test('existing 39-column reordered registry migrates by appending only new accou
  vm.runInContext('MTS_WORKLOAD.headers.splice(0,MTS_WORKLOAD_CANONICAL.length,...MTS_WORKLOAD_CANONICAL)',ctx);
 });
 
+test('manual forecast refresh starts a new generation for a failed or stale history window',()=>{
+  const today='2026-12-16',prior={bookId:'book',sheetId:'old',phase:'running',generation:'old',requestedDay:'2026-12-09',history:{to:'2026-12-09'},source:3,forecast:{status:'old'},pdChecked:true};
+  const fresh=ctx.mtsWorkloadRefreshState_(prior,'book',today,()=> 'new');
+  assert.equal(fresh.generation,'new');assert.equal(fresh.requestedDay,today);
+  assert.equal(fresh.source,0);assert.equal(fresh.next,2);assert.equal(fresh.history,undefined);assert.equal(fresh.forecast,undefined);assert.equal(fresh.pdChecked,undefined);
+  assert.equal(prior.generation,'old');
+  const current={...prior,requestedDay:today,history:{to:today}};
+  assert.equal(ctx.mtsWorkloadRefreshState_(current,'book',today,()=>{throw Error('duplicate generation');}),current);
+  for(const stale of [{...current,phase:'error'},{...current,phase:'done'},{...current,history:{to:'2026-12-15'}},{...current,requestedDay:undefined}]){
+    assert.equal(ctx.mtsWorkloadRefreshState_(stale,'book',today,()=> 'new').generation,'new');
+  }
+});
 
-test('background import defers a confirmed manual conversion before reading sheets and resumes',()=>{
-  let saved=JSON.stringify({bookId:'book',sheetId:'',source:0,next:42,generation:'g',phase:'running',retries:0});
-  let pending=true,held=false,opened=0,scheduled=[];
+test('planned commission row and exact history row coalesce without losing manual fields or counting two records',()=>{
+ const link='https://my.mts-link.ru/j/100/200';
+ const pending=ctx.mtsWorkloadMerge_(null,item('Комиссионные записи',{'ID записи':'','ID сессии':'','МТС: исходная ссылка':link}),'old');
+ pending[at('Плановая дата занятия')]='2026-12-01';pending[at('Плановая длительность')]='01:30:00';
+ pending[at('Инициатор поручения')]='Ручное значение';pending[at('Комментарий')]='Примечание';
+ pending[at('Приоритет поручения')]='Высокий';pending[at('Источник прогноза')]='График комиссий';
+ const history=ctx.mtsWorkloadMerge_(null,item(),'old');
+ history[at('Источник данных')]='История конвертаций МТС';
+ history[at('Источник прогноза')]='История МТС';history[at('Инициатор поручения')]='';
+ const resolved=item('Комиссионные записи',{'МТС: исходная ссылка':link,'Статус конвертации':'completed'});
+ const merged=ctx.mtsWorkloadCoalesce_(history,pending,resolved,'new');
+ assert.equal(merged[at('Ключ реестра')],'record:123');assert.equal(merged[at('Источник данных')],'Комиссионные записи');
+ assert.equal(merged[at('Статус конвертации')],'completed');
+ for(const k of ['Плановая дата занятия','Плановая длительность','Инициатор поручения','Комментарий','Приоритет поручения','Источник прогноза'])
+   assert.equal(merged[at(k)],pending[at(k)]);
+ // Replaying after target write but before placeholder clear is safe.
+ assert.deepEqual(ctx.mtsWorkloadCoalesce_(merged,pending,resolved,'new'),merged);
+ const wrong=history.slice();wrong[at('ID сессии')]='999';
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(wrong,pending,resolved,'new'),/не совпадают/);
+ const wrongRow=pending.slice();wrongRow[at('Строка источника')]=3;
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(history,wrongRow,resolved,'new'),/не совпадают/);
+ const conflict=history.slice();conflict[at('Комментарий')]='Другая ручная пометка';
+ assert.throws(()=>ctx.mtsWorkloadCoalesce_(conflict,pending,resolved,'new'),/разные значения/);
+});
+
+test('forecast progress is derived from existing checkpoints, with honest stage percentage and no page total invented',()=>{
+ const now=Date.parse('2026-12-16T10:35:00Z');
+ ctx.Utilities={formatDate:()=> '16.12.2026 13:30:00'};
+ const state={phase:'running',source:3,history:{page:13,seen:316,done:false},updatedAt:'2026-12-16T10:30:00Z'};
+ const before=JSON.stringify(state),p=ctx.mtsWorkloadProgress_(state,now);
+ assert.equal(p.step,2);assert.equal(p.completed,1);assert.equal(p.percent,16);assert.equal(p.remaining,5);assert.equal(p.stale,false);
+ assert.match(p.detail,/13.*316/);assert.equal(JSON.stringify(state),before);
+ assert.equal(ctx.mtsWorkloadProgress_(state,now+20*60000).stale,true);
+ const last={...state,phase:'done',history:{done:true},recordScan:{done:true},forecast:{},pdChecked:true,dashboard:{error:'ошибка'}};
+ const end=ctx.mtsWorkloadProgress_(last,now);
+ assert.equal(end.percent,100);assert.equal(end.partial,true);assert.equal(end.status,'Завершено с ограничениями');
+});
+
+
+function manualPriorityFixture(state){
+  let saved=JSON.stringify(state),pending=true,held=false,opened=0,scheduled=[],messages=[];
+  const sh={getSheetId:()=>1,getRange:()=>({setValue:v=>messages.push(v)})},book={};
   const c=vm.createContext({
     PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
     LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
     mtsManualConversionPending_:()=>pending,
     mtsBulkAllCheckClearTrigger_:()=>{},mtsBulkAllCheckSchedule_:(_h,d)=>scheduled.push(d),
-    SpreadsheetApp:{openById:()=>{opened++;throw Error('test stop');}}
+    Utilities:{formatDate:()=> '16.12.2026 13:30:00'},
+    SpreadsheetApp:{openById:()=>{opened++;return book;}}
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),c);
-  assert.equal(c.mtsWorkloadContinue().next,42);
-  assert.equal(opened,0);assert.equal(held,false);assert.equal(scheduled.at(-1),60000);
-  assert.equal(JSON.parse(saved).retries,0);
-  pending=false;c.mtsWorkloadContinue();
-  assert.equal(opened,1);assert.equal(held,false);
+  c.mtsWorkloadSheet_=()=>sh;
+  return {c,sh,book,messages,scheduled,setPending:v=>{pending=v;},
+    state:()=>JSON.parse(saved),held:()=>held,opened:()=>opened};
+}
+
+test('pending confirmed manual request defers import without any spreadsheet access and resumes the same state',()=>{
+  const f=manualPriorityFixture({bookId:'book',sheetId:'1',source:0,next:42,generation:'g',phase:'running',retries:0,summaryRepaired:true});
+  const first=f.c.mtsWorkloadContinue();
+  assert.equal(first.next,42);
+  assert.equal(f.opened(),0);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
+  assert.equal(f.state().retries,0);assert.equal(f.state().waitingForManualConversion,true);
+  assert.equal(f.c.mtsWorkloadProgress_(f.state()).status,'Ожидает ручной конвертации');
+  f.setPending(false);
+  f.c.mtsWorkloadChunk_=(_book,_sh,s)=>{
+    assert.equal(s.next,42);assert.equal(s.generation,'g');assert.equal(s.waitingForManualConversion,undefined);
+    s.next=82;f.setPending(true);
+  };
+  const again=f.c.mtsWorkloadContinue();
+  assert.equal(again.next,82);assert.equal(f.state().next,82);
+  assert.equal(f.opened(),1);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
+  assert.match(f.messages.at(-1),/Импорт ожидает ручную конвертацию/);
+});
+
+test('confirmed request during a history page yields only after persisting the new history cursor',()=>{
+  const f=manualPriorityFixture({bookId:'book',sheetId:'1',source:3,next:2,generation:'g',phase:'running',retries:0,summaryRepaired:true,
+    history:{version:1,from:'2026-12-01',to:'2026-12-16',page:12,seen:100,done:false}});
+  f.setPending(false);f.c.MTS_WORK_HISTORY={version:1};
+  f.c.mtsWorkHistoryInit_=s=>s.history;
+  f.c.mtsWorkHistoryAccounts_=()=>({});
+  f.c.mtsWorkHistoryPage_=(_sh,s)=>{s.history.page++;s.history.seen+=20;f.setPending(true);};
+  f.c.mtsWrPage_=()=>{throw Error('must not begin online inventory');};
+  const result=f.c.mtsWorkloadContinue();
+  assert.equal(result.history.page,13);assert.equal(f.state().history.seen,120);
+  assert.equal(f.state().waitingForManualConversion,true);
+  assert.equal(f.state().retries,0);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
 });

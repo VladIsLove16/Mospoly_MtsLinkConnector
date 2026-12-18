@@ -71,11 +71,19 @@ function mtsConversionGateCapacity_(props,all){
   const key=MTS_CONVERSION_GATE.capacityKey,raw=props.getProperty(key),reserved=raw?JSON.parse(raw):{};
   if(!reserved||Array.isArray(reserved)||typeof reserved!=='object')throw Error('Повреждён журнал общего лимита.');
   const scope=mtsConversionGateScope_(),active=all.filter(x=>mtsConversionGateManaged_(x,scope)),activeIds=new Set(active.map(x=>x.id));
-  let extra=0;
+  let extra=0,released=0,uncertain=0;
   for(const [rid,r] of Object.entries(reserved)){
     if(!mtsConversionGateId_(rid)||!r||!['sent','accepted'].includes(r.phase))throw Error('Повреждён журнал резервов конвертации.');
     const found=all.filter(x=>x.rid===rid);
-    if(r.phase==='sent'&&found.length===1){r.phase='accepted';r.id=found[0].id;}
+    // Recover a crash between persisting the exact accepted POST and updating
+    // the shared capacity ledger. Never infer acceptance from an empty list.
+    if(r.phase==='sent'){
+      const durable=props.getProperty(MTS_CONVERSION_GATE.prefix+rid);
+      const accepted=durable?JSON.parse(durable):null;
+      if(accepted?.phase==='accepted'&&accepted.at===r.at&&mtsConversionGateId_(accepted.id)){
+        r.phase='accepted';r.id=accepted.id;
+      }else if(found.length===1){r.phase='accepted';r.id=found[0].id;}
+    }
     if(r.phase==='accepted'){
       if(!mtsConversionGateId_(r.id))throw Error('Некорректный ID резерва конвертации.');
       if(activeIds.has(r.id))continue;
@@ -84,18 +92,22 @@ function mtsConversionGateCapacity_(props,all){
       // after the exact job endpoint confirms a terminal state.
       try{
         const old=mtsRoomsApi_('get','records/conversions/'+r.id);
-        if(String(old?.id||'')===r.id&&
-          (!old.recordFile?.id||String(old.recordFile.id)===rid)&&
-          (!old.recordFileId||String(old.recordFileId)===rid)&&
-          (mtsConversionGateTerminal_(old.state)||old.state==='completed')){
-          delete reserved[rid];continue;
+        // GET /records/conversions/{id} can return only state/progress.
+        // The exact ID is already bound to this record by the durable POST
+        // response (or the matching active list). Reject contradictory fields
+        // if present, but do not require fields absent from this endpoint.
+        if(old&&(old.id==null||String(old.id)===r.id)&&
+          (old.recordFile?.id==null||String(old.recordFile.id)===rid)&&
+          (old.recordFileId==null||String(old.recordFileId)===rid)&&
+          (mtsConversionGateTerminal_(old.state)||String(old.state||'').toLowerCase()==='completed')){
+          delete reserved[rid];released++;continue;
         }
       }catch(_){}
     }
-    extra++;
+    extra++;if(r.phase==='sent')uncertain++;
   }
   if(Object.keys(reserved).length)props.setProperty(key,JSON.stringify(reserved));else if(raw)props.deleteProperty(key);
-  return {reserved,count:active.length+extra};
+  return {reserved,count:active.length+extra,visible:active.length,extra,released,uncertain};
 }
 function mtsConversionGateReserve_(props,reserved,rid,value){
   if(value)reserved[rid]=value;else delete reserved[rid];
@@ -119,7 +131,9 @@ function mtsConversionGateSubmit_(path,payload,options,send){
     // Check an unfiltered organization-wide active list immediately before
     // every POST. Never use a display-sheet snapshot or owner-only inventory.
     const from=new Date(Date.now()-89*86400000).toISOString().slice(0,10);
-    const all=mtsConversionGateActive_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));
+    let all;
+    try{all=mtsConversionGateActive_(mtsRoomsListAll_('converted-records?from='+from+'&isUncompleted=true'));}
+    catch(e){if([408,429,500,502,503,504].includes(Number(e?.httpCode)))e.mtsGatePreflight=true;throw e;}
     const active=all.filter(x=>x.rid===rid);
     if(active.length>1){
       const ids=active.map(x=>x.id).join(', ');
@@ -137,7 +151,9 @@ function mtsConversionGateSubmit_(path,payload,options,send){
     if(previous?.phase==='sent')
       throw mtsConversionGateError_('Исход предыдущего POST записи '+rid+' неизвестен; автоматический повтор запрещён.','uncertain');
     if(previous?.phase==='accepted'){
-      const old=mtsRoomsApi_('get','records/conversions/'+previous.id);
+      let old;
+      try{old=mtsRoomsApi_('get','records/conversions/'+previous.id);}
+      catch(e){if([408,429,500,502,503,504].includes(Number(e?.httpCode)))e.mtsGatePreflight=true;throw e;}
       if(old?.id!=null&&String(old.id)!==previous.id||
          old?.recordFileId!=null&&String(old.recordFileId)!==rid||
          old?.recordFile?.id!=null&&String(old.recordFile.id)!==rid)
@@ -148,15 +164,24 @@ function mtsConversionGateSubmit_(path,payload,options,send){
     // Session endpoint is allowed only for a verified single attached
     // original record; repeat the identity check at the common gate.
     if(session){
-      const files=mtsCommissionAttachmentGet_('eventsessions/'+session[1]+'/files');
+      let files;
+      try{files=mtsCommissionAttachmentGet_('eventsessions/'+session[1]+'/files');}
+      catch(e){if([408,429,500,502,503,504].includes(Number(e?.httpCode)))e.mtsGatePreflight=true;throw e;}
       if(files.length!==1||String(files[0].id)!==rid)
         throw Error('Сессия не подтверждена как содержащая одну исходную запись; POST запрещён.');
     }
     const capacity=mtsConversionGateCapacity_(props,all);
+    if(capacity.released||capacity.count>=MTS_CONVERSION_GATE.limit)
+      mtsConversionGateAudit_(rid,path,capacity.count>=MTS_CONVERSION_GATE.limit?'ожидание лимита':'сверка лимита',
+        'В API '+capacity.visible+'; дополнительные резервы '+capacity.extra+' (неизвестный POST '+capacity.uncertain+'); освобождено '+capacity.released+'; всего '+capacity.count+' / '+MTS_CONVERSION_GATE.limit+'.');
     if(capacity.count>=MTS_CONVERSION_GATE.limit){
       const e=mtsConversionGateError_('Общий лимит наших аккаунтов: '+capacity.count+' / '+MTS_CONVERSION_GATE.limit+' активных заданий. Новый запрос отложен.','capacity');
       e.mtsActiveCount=capacity.count;
       throw e;
+    }
+    if(typeof mtsDispatchCheck_==='function'){
+      try{mtsDispatchCheck_(rid,all,capacity,props);}
+      catch(e){if(e?.mtsGateKind==='priority')mtsConversionGateAudit_(rid,path,'ожидание приоритета',e.message);throw e;}
     }
     const at=new Date().toISOString();
     mtsConversionGateReserve_(props,capacity.reserved,rid,{phase:'sent',at});
@@ -176,7 +201,8 @@ function mtsConversionGateSubmit_(path,payload,options,send){
         props.setProperty(key,JSON.stringify({phase:'accepted',id:String(rejection.id),at}));
         mtsConversionGateReserve_(props,capacity.reserved,rid,{phase:'accepted',id:String(rejection.id),at});
         mtsConversionGateAudit_(rid,path,'существует','МТС вернул ID '+rejection.id);
-      }else if(['busy','organization','rate'].includes(rejection.kind)){
+      }else if(['busy','organization','rate'].includes(rejection.kind)||
+        (Number(e.httpCode)===403&&/Record File is not ready yet/i.test(String(e.message||'')))){
         // Only documented definite refusal allows a later new attempt.
         if(raw)props.setProperty(key,raw);else props.deleteProperty(key);
         mtsConversionGateReserve_(props,capacity.reserved,rid,null);

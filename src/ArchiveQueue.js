@@ -229,6 +229,11 @@ function mtsArchiveQueueTick(e){
     if(typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_())return {manualPriority:true};
     const began=Date.now(),book=SpreadsheetApp.openById(s.bookId),sh=mtsArchiveSheet_(book,false);
     if(!sh||String(sh.getSheetId())!==s.sheetId)throw Error('Архивный лист отсутствует или заменён.');
+    // Ordinary selected/all continuations no longer need a separate trigger
+    // when the global dispatcher owns this register. Explicit limit probes
+    // retain their original scope; existing remote jobs remain untouched.
+    if(uid&&!s.probe&&typeof mtsAutoDispatchOwnsSecondary_==='function'&&mtsAutoDispatchOwnsSecondary_(book,'archive'))
+      return mtsArchiveQueueFinish_(s,'stopped','Передано в общую автоочередь; уже запущенные конвертации сохранены.');
     const snapshot=mtsArchiveMetaSnapshot_(sh,s.last);
     if(snapshot.hash!==s.hash||snapshot.last!==s.last)throw Error('Порядок исходных записей изменился. Запустите очередь заново.');
     if(mtsArchiveExpState_())throw Error('Есть незавершённый эксперимент переноса владельца.');
@@ -362,8 +367,16 @@ function mtsArchiveQueueTick(e){
     }
     s.reason=s.reason||'Продолжение проверки следующих строк.';return mtsArchiveQueueSave_(s);
   }catch(err){
-    if(s&&s.status==='running'&&(!uid||uid===s.triggerUid))
+    if(s&&s.status==='running'&&(!uid||uid===s.triggerUid)){
+      // Transient read failures are not a reason to destroy the worker's
+      // trigger. Unknown POST failures still stop and retain their binding.
+      if(err?.mtsHttpMethod==='get'&&[408,429,500,502,503,504].includes(Number(err.httpCode))){
+        s.lastError=mtsArchiveMetaError_(err);
+        s.reason='Временная ошибка чтения МТС; очередь сохранена, повтор GET на следующем запуске.';
+        return mtsArchiveQueueSave_(s);
+      }
       return mtsArchiveQueueFinish_(s,'error',mtsArchiveMetaError_(err));
+    }
     throw err;
   }finally{lock.releaseLock();}
 }
@@ -442,9 +455,11 @@ function mtsArchiveQueueStatus(){
 function mtsArchiveQueueStop(){
   const s=mtsArchiveQueueState_(),ui=SpreadsheetApp.getUi();
   const pending=typeof mtsManualConversionJobs_==='function'&&mtsManualConversionJobs_().some(j=>j.kind==='archive'&&j.status==='pending');
-  if((!s||s.status!=='running')&&!pending){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
+  const book=SpreadsheetApp.getActiveSpreadsheet(),autoEnabled=typeof mtsDispatchSecondarySettings_==='function'&&mtsDispatchSecondarySettings_(book).archive;
+  if((!s||s.status!=='running')&&!pending&&!autoEnabled){ui.alert('Нет работающей архивной очереди.');return {stopped:false};}
   if(ui.alert('Остановить очередь архива','Новые запуски прекратятся. Уже запущенная конвертация продолжится в МТС.',ui.ButtonSet.YES_NO)!==ui.Button.YES)
     return {canceled:true};
+  if(typeof mtsDispatchPauseSecondary_==='function')mtsDispatchPauseSecondary_(book,'Архивные');
   const canceled=typeof mtsManualConversionCancel_==='function'?mtsManualConversionCancel_('archive'):0;
   if(!s||s.status!=='running'){ui.alert('Отменено отложенных архивных запросов: '+canceled);return {stopped:true,canceled};}
   mtsArchiveQueueProps_().setProperty(MTS_ARCHIVE_QUEUE.cancel,s.id);

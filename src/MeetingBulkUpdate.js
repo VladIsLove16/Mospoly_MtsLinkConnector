@@ -34,15 +34,25 @@ function mtsMeetingBulk_(opts){
   // cursor or the read-only preview position (including legacy V1 cursors).
   const key='MTS_MEETING_'+task.toUpperCase()+
     (dryRun?'_PREVIEW_ROW':'_APPLY_ROW');
-  const start=all?Math.max(2,Number(prop.getProperty(key)||2)):-1;
+  const start=all?Math.max(2,Number(opts.startRow??(prop.getProperty(key)||2))):-1;
   const rows=all?Array.from({length:Math.max(0,sh.getLastRow()-start+1)},(_,i)=>start+i):mtsBulkRows_(sh);
   const limit=Math.min(Math.max(1,Number(opts.limit||MTS_UPD.limit)),50);
   const report={dryRun,task,scope:all?'all':'selected',
     scanned:0,changed:0,skipped:0,details:[],errors:[],nextRow:null};
-  const begun=Date.now();
+  const begun=Date.now(),excluded=new Set((opts.excludePartners||[]).map(value=>mtsRoomsNormalize_(value)));
+  const target=opts.partnerName==null?null:mtsRoomsNormalize_(opts.partnerName);
   try{
+    let partnerCol=0;
+    if(target!==null||excluded.size){
+      const h=mtsPartnerHeader_(sh);partnerCol=h[mtsPartnerNorm_(MTS_PARTNERS.partnerName)];
+      if(!partnerCol)throw Error('Не найден столбец «Партнёр» для области обновления.');
+    }
     for(const row of rows){
-      if(report.scanned>=limit||Date.now()-begun>MTS_UPD.maxMs){report.nextRow=row;break;}
+      if(partnerCol){
+        const partner=mtsRoomsNormalize_(sh.getRange(row,partnerCol).getDisplayValue());
+        if(target!==null&&partner!==target||excluded.has(partner))continue;
+      }
+      if(report.scanned>=limit||Date.now()-begun>MTS_UPD.maxMs||Date.now()>(opts.deadline??Infinity)){report.nextRow=row;break;}
       report.scanned++;
       try{
         const d=mtsRoomsRow_(sh,row,map);
@@ -91,7 +101,7 @@ function mtsMeetingBulk_(opts){
           warnings:planned.warnings});
       }catch(e){report.errors.push('Строка '+row+': '+String(e.message||e).slice(0,350));}
     }
-    if(all){
+    if(all&&opts.startRow==null){
       if(report.nextRow)prop.setProperty(key,String(report.nextRow));
       else prop.deleteProperty(key);
     }

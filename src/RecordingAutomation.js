@@ -111,7 +111,7 @@ function mtsAutoDiscover_(ctx){
   if(next<owners.length)prop.setProperty(key,JSON.stringify({signature,next}));
   return {owners:owners.length,checked,remote,matched,added,complete:next>=owners.length};
 }
-function mtsAutoRecordRows_(sh,filter,max,cursorKey){
+function mtsAutoRecordRows_(sh,filter,max,cursorKey,previewOnly=false){
   const result=[],n=sh.getLastRow()-1;
   if(n<1)return result;
   const cols=mtsRecColumns_(sh);
@@ -128,7 +128,7 @@ function mtsAutoRecordRows_(sh,filter,max,cursorKey){
       if(!col)throw Error('Нет столбца '+name);
       return String(vals[col-1]||'').trim();
     }};
-    if(filter(preview))result.push(mtsRecContext_(sh,idx+2));
+    if(filter(preview))result.push(previewOnly?preview:mtsRecContext_(sh,idx+2));
   }
   if(cursorKey)prop.setProperty(cursorKey,String((start+examined)%n));
   return result;
@@ -141,16 +141,25 @@ function mtsAutoConvert_(ctx){
   // Permanent-meeting accounts have the usual one-active-job limit.
   // Keep fairness across owners, independently of the archive queue.
   const seenOwners=new Set();
-  const candidates=mtsAutoRecordRows_(sh,c=>{
+  const ranks=ctx.dispatchRanks||(typeof mtsDispatchRead_==='function'?mtsDispatchRead_(SpreadsheetApp.getActiveSpreadsheet()):null);
+  const rankOf=c=>ranks?ranks.get(mtsDispatchCategory_(ctx.index.get(c.get('ID сессии'))?.partnerName)):null;
+  const allCandidates=mtsAutoRecordRows_(sh,c=>{
     const owner=owners.get(c.get('ID сессии'));
-    if(!owner||seenOwners.has(owner)||
+    if(!owner||(ctx.dispatchRank!=null&&rankOf(c)!==ctx.dispatchRank)||
        !['Найдена, не конвертирована','Повтор конвертации','Ожидает лимита МТС','Ожидает API МТС']
          .includes(c.get('Статус конвертации'))||
        (c.get('Статус конвертации')!=='Повтор конвертации'&&c.get('ID конвертации'))||
        !/^\d+$/.test(c.get('ID записи')))return false;
-    seenOwners.add(owner);
     return true;
-  },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR');
+  },Math.max(1,sh.getLastRow()-1),'MTS_AUTO_CONVERT_CURSOR',true);
+  // Rotate by the original scan order; within each configured rank retain
+  // that order. Pick the best-ranked candidate for each owner.
+  if(ranks)allCandidates.sort((a,b)=>rankOf(a)-rankOf(b));
+  const candidates=allCandidates.filter(c=>{
+    const owner=owners.get(c.get('ID сессии'));
+    if(seenOwners.has(owner))return false;
+    seenOwners.add(owner);return true;
+  }).map(c=>mtsRecContext_(sh,c.row));
   if(!candidates.length)return {started:recovery?.started||0,existing:recovery?.adopted||0,recovery};
   // Advance fairness even when a complete scan returns to the same cursor.
   // Otherwise a blocked owner's earliest recording can monopolize future passes.
@@ -161,7 +170,7 @@ function mtsAutoConvert_(ctx){
   const remote=mtsBulkRemoteConversions_(selected,owners);
   let started=recovery?.started||0,existing=recovery?.adopted||0;const usedOwners=new Set();
   for(const c of candidates){
-    if(started>=MTS_AUTO.convert||Date.now()>ctx.deadline)break;
+    if(started>=Math.min(MTS_AUTO.convert,ctx.dispatchLimit??MTS_AUTO.convert)||Date.now()>ctx.deadline)break;
     const id=c.get('ID записи'),owner=owners.get(c.get('ID сессии'));
     const retry=c.get('Статус конвертации')==='Повтор конвертации';
     // The old conversion ID is deliberately retained for a retry. Do not
@@ -188,6 +197,7 @@ function mtsAutoConvert_(ctx){
         // Permission/rate limit errors must not hammer other record IDs in
         // this invocation; future scheduled checks may resume safely.
         if([401,403,429].includes(code))break;
+        if(typeof mtsAutoDispatchExclude_==='function')mtsAutoDispatchExclude_(id);
         continue;
       }
       try{
@@ -220,6 +230,7 @@ function mtsAutoConvert_(ctx){
       existing++;continue;
     }
     if(!owner||remote.busy.has(owner)||usedOwners.has(owner))continue;
+    if(typeof mtsAutoDispatchUnavailable_==='function'&&mtsAutoDispatchUnavailable_(id,owner,true))continue;
     mtsRecFillSourceInfo_(c); // Optional source metadata, never blocks conversion.
     c.set('Статус конвертации','Запрос отправлен — проверить');
     SpreadsheetApp.flush();
@@ -244,6 +255,7 @@ function mtsAutoConvert_(ctx){
         existing++;continue;
       }
       if(['busy','organization','rate'].includes(refusal.kind)){
+        if(refusal.kind==='busy'&&typeof mtsAutoDispatchExclude_==='function')mtsAutoDispatchExclude_(id,owner);
         c.set('Комментарий',mtsRecRejectionNote_(refusal));
         c.set('Статус конвертации',refusal.kind==='rate'?'Ожидает API МТС':'Ожидает лимита МТС');
         SpreadsheetApp.flush();
@@ -340,6 +352,8 @@ function mtsSecondaryReconcile_(ctx){
 
 function mtsAutoCheckConversions_(ctx){
   const sh=mtsRecSheet_();let done=0,checked=0;
+  // Secondary checks used to be skipped when main consumed the entire slice.
+  const secondary=mtsSecondaryReconcile_({...ctx,deadline:Math.min(ctx.deadline,Date.now()+32000)});
   const cands=mtsAutoRecordRows_(sh,c=>c.get('ID конвертации')&&
     !['completed','failed','canceled','cancelled','повтор конвертации']
       .includes(c.get('Статус конвертации').toLowerCase()),MTS_AUTO.check,'MTS_AUTO_CHECK_CURSOR');
@@ -349,7 +363,6 @@ function mtsAutoCheckConversions_(ctx){
     try{if(mtsRecRefresh_(c,progress)==='completed')done++;checked++;}
     catch(e){c.set('Комментарий',String(e.message||e).slice(0,300));}
   }
-  const secondary=mtsSecondaryReconcile_(ctx);
   return {checked:checked+secondary.checked,done:done+secondary.done,secondary};
 }
 function mtsAutoUpload_(ctx){
@@ -549,7 +562,7 @@ function mtsAutoRecordingsRun_(options){
     if(scheduledAllowed('check')&&Date.now()<ctx.deadline)
       report.conversionChecks=mtsAutoCheckConversions_(ctx);
     if(scheduledAllowed('convert')&&Date.now()<ctx.deadline)
-      report.conversions=mtsAutoConvert_(ctx);
+      report.conversions=typeof mtsAutoDispatchRun_==='function'?mtsAutoDispatchRun_(ctx):mtsAutoConvert_(ctx);
     if(scheduledAllowed('upload')&&
        (options.scheduled!==true||
          mtsAutoProps_().getProperty('MTS_RECORD_AUTO_UPLOAD')==='true')&&
