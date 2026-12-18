@@ -233,7 +233,7 @@ function mtsWorkloadProgress_(s,now=Date.now()){
   const stale=s.phase==='running'&&Number.isFinite(at)&&now-at>15*60000;
   const partial=!!(s.dashboard?.error||s.dashboard?.skipped||s.pdError||s.forecast?.error);
   const status=s.phase==='done'?(partial?'Завершено с ограничениями':'Завершено'):s.phase==='error'?'Ошибка':
-    stale?'Нет свежего подтверждения прогресса':s.retries?'Ожидает автоматического повтора':'В процессе / между порциями';
+    stale?'Нет свежего подтверждения прогресса':s.waitingForManualConversion?'Ожидает ручной конвертации':s.retries?'Ожидает автоматического повтора':'В процессе / между порциями';
   const detail=idx===0?'Источник '+(Number(s.source||0)+1)+'/'+MTS_WORKLOAD.sources.length+'; следующая строка '+(s.next||2)+'; просмотрено '+(s.scanned||0):
     idx===1?'Страница '+(s.history?.page||1)+'; получено ответов '+(s.history?.seen||0)+(s.history?.mode==='completedProbe'?'; проверка завершённых':''):
     idx===2?'Получено записей '+(s.recordScan?.seen||0)+'; смещение '+(s.recordScan?.offset||0):
@@ -477,8 +477,21 @@ function mtsWorkloadContinue(){
     mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
     s=mtsWorkloadState_();
     if(!s||s.phase!=='running')return {skipped:true};
+    // Yield to operator-confirmed conversion commands only at durable checkpoints.
+    // The manual worker still acquires its own ScriptLock before any MTS write.
+    const manualPending=()=>typeof mtsManualConversionPending_==='function'&&mtsManualConversionPending_();
+    const yieldManual=()=>{
+      if(!manualPending())return false;
+      s.waitingForManualConversion=true; mtsWorkloadSave_(s);
+      mtsBulkAllCheckClearTrigger_(MTS_WORKLOAD.handler);
+      mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,60000);
+      mtsWorkloadStatusSafe_(sh,'Импорт ожидает ручную конвертацию; продолжится автоматически.',s);
+      return true;
+    };
+    if(yieldManual())return s;
     // Arm watchdog BEFORE the first Spreadsheet service call.
     mtsBulkAllCheckSchedule_(MTS_WORKLOAD.handler,360000);
+    if(s.waitingForManualConversion){delete s.waitingForManualConversion;mtsWorkloadSave_(s);}
     const book=SpreadsheetApp.openById(s.bookId);
     sh=mtsWorkloadSheet_(book,!s.sheetId);
     if(!sh||s.sheetId&&String(sh.getSheetId())!==s.sheetId)throw Error('Лист реестра изменён.');
@@ -490,14 +503,18 @@ function mtsWorkloadContinue(){
       for(const k of ['history','recordScan','historySummarized','historyTotals','forecast','forecastPending','pd','pdChecked','pdWeekly'])delete s[k];
       s.summaryRepaired=false;mtsWorkloadSave_(s);
     }
+    if(yieldManual())return s;
     if(!s.summaryRepaired){mtsWorkloadSummaryRepair_(book,sh);s.summaryRepaired=true;mtsWorkloadSave_(s);}
+    if(yieldManual())return s;
     if(s.forecastPending&&!s.forecast){
       mtsWorkloadStatusSafe_(sh,'MosRasp: получение расписания и сопоставление наблюдавшихся занятий',s);
       s.forecast=mtsWfRun_(sh,s,book);s.forecastPending=false;s.retries=0;mtsWorkloadSave_(s);
     }
+    if(yieldManual())return s;
     if(s.source<MTS_WORKLOAD.sources.length){
       const started=Date.now();
-      do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);}
+      do{mtsWorkloadChunk_(book,sh,s);s.retries=0;mtsWorkloadSave_(s);
+        if(yieldManual())return s;}
       while(s.source<MTS_WORKLOAD.sources.length&&Date.now()-started<35000);
       mtsWorkloadStatusSafe_(sh,'Импорт: '+(MTS_WORKLOAD.sources[s.source]||'подведение итогов')+
         '; следующая строка '+s.next+'; просмотрено '+s.scanned+'; обновлено '+s.updated,s);
@@ -508,19 +525,32 @@ function mtsWorkloadContinue(){
         mtsWorkloadSave_(s);
         mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; страница '+h.page+'; получено '+h.seen,s);
         const began=Date.now(),accounts=mtsWorkHistoryAccounts_(book,sh);
-        do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);}
+        if(yieldManual())return s;
+        do{mtsWorkHistoryPage_(sh,s,book,accounts);s.retries=0;mtsWorkloadSave_(s);
+          if(yieldManual())return s;}
         while(!h.done&&Date.now()-began<25000);
         mtsWorkloadStatusSafe_(sh,'История МТС: '+h.from+' — '+h.to+'; '+(h.done?'завершена':'страница '+h.page)+'; получено '+h.seen,s);
       }
       if(s.history?.done&&!s.recordScan?.done&&Date.now()<executionDeadline-10000){
         const accounts=mtsWorkHistoryAccounts_(book,sh);
         mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+(s.recordScan?.seen||0),s);
-        do{mtsWrPage_(sh,s,accounts,executionDeadline-10000);s.retries=0;mtsWorkloadSave_(s);
+        if(yieldManual())return s;
+        // A 500-record page can itself take minutes. Probe no more often
+        // than every five seconds; write the consumed part before yielding.
+        let nextProbe=0;
+        const shouldYield=()=>{
+          if(Date.now()<nextProbe)return false;
+          nextProbe=Date.now()+5000;return manualPending();
+        };
+        do{mtsWrPage_(sh,s,accounts,executionDeadline-10000,shouldYield);s.retries=0;mtsWorkloadSave_(s);
+          if(yieldManual())return s;
           mtsWorkloadStatusSafe_(sh,'Онлайн-записи МТС: '+s.history.from+' — '+s.history.to+'; получено '+s.recordScan.seen,s);}
         while(!s.recordScan.done&&Date.now()<executionDeadline-10000);
       }
       if(s.history?.done&&s.recordScan?.done&&Date.now()<executionDeadline-45000){
+        if(yieldManual())return s;
         if(!s.historySummarized){mtsWorkHistorySummary_(sh,s,book);s.historySummarized=true;mtsWorkloadSave_(s);}
+        if(yieldManual())return s;
         // Give the schedule fetch/parse a separate execution budget.
         // Existing local and history data are already checkpointed.
         if(!s.forecast){
@@ -533,10 +563,13 @@ function mtsWorkloadContinue(){
             try{s.pd=mtsWfPdPlan_(book);}catch(e){s.pd=null;s.pdError=String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,200);}
             s.pdChecked=true;mtsWorkloadSave_(s);
           }
+          if(yieldManual())return s;
           mtsWorkloadStatusSafe_(sh,'Итоговые расчёты нагрузки и обновление обзора',s);
           mtsWfPdSummary_(sh,s.pd);
           s.pdWeekly=mtsWfPdWeeklySummary_(book,sh,s.pd);
+          if(yieldManual())return s;
           if(s.formatPending){mtsWorkloadFormat_(sh);s.formatPending=false;mtsWorkloadSave_(s);}
+          if(yieldManual())return s;
           // Dashboard refresh is a secondary read-only reporting step; do not
           // fail an otherwise complete registry import if dashboard is edited.
           try{s.dashboard=mtsWorkloadDashboardRefresh_(book,sh,s);}

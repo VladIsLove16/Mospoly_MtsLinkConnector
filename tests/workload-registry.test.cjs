@@ -217,3 +217,53 @@ test('forecast progress is derived from existing checkpoints, with honest stage 
  const end=ctx.mtsWorkloadProgress_(last,now);
  assert.equal(end.percent,100);assert.equal(end.partial,true);assert.equal(end.status,'Завершено с ограничениями');
 });
+
+
+function manualPriorityFixture(state){
+  let saved=JSON.stringify(state),pending=true,held=false,opened=0,scheduled=[],messages=[];
+  const sh={getSheetId:()=>1,getRange:()=>({setValue:v=>messages.push(v)})},book={};
+  const c=vm.createContext({
+    PropertiesService:{getScriptProperties:()=>({getProperty:()=>saved,setProperty:(_k,v)=>{saved=v;}})},
+    LockService:{getScriptLock:()=>({tryLock:()=>{held=true;return true;},releaseLock:()=>{held=false;}})},
+    mtsManualConversionPending_:()=>pending,
+    mtsBulkAllCheckClearTrigger_:()=>{},mtsBulkAllCheckSchedule_:(_h,d)=>scheduled.push(d),
+    Utilities:{formatDate:()=> '16.12.2026 13:30:00'},
+    SpreadsheetApp:{openById:()=>{opened++;return book;}}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/WorkloadRegistry.js'),'utf8'),c);
+  c.mtsWorkloadSheet_=()=>sh;
+  return {c,sh,book,messages,scheduled,setPending:v=>{pending=v;},
+    state:()=>JSON.parse(saved),held:()=>held,opened:()=>opened};
+}
+
+test('pending confirmed manual request defers import without any spreadsheet access and resumes the same state',()=>{
+  const f=manualPriorityFixture({bookId:'book',sheetId:'1',source:0,next:42,generation:'g',phase:'running',retries:0,summaryRepaired:true});
+  const first=f.c.mtsWorkloadContinue();
+  assert.equal(first.next,42);
+  assert.equal(f.opened(),0);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
+  assert.equal(f.state().retries,0);assert.equal(f.state().waitingForManualConversion,true);
+  assert.equal(f.c.mtsWorkloadProgress_(f.state()).status,'Ожидает ручной конвертации');
+  f.setPending(false);
+  f.c.mtsWorkloadChunk_=(_book,_sh,s)=>{
+    assert.equal(s.next,42);assert.equal(s.generation,'g');assert.equal(s.waitingForManualConversion,undefined);
+    s.next=82;f.setPending(true);
+  };
+  const again=f.c.mtsWorkloadContinue();
+  assert.equal(again.next,82);assert.equal(f.state().next,82);
+  assert.equal(f.opened(),1);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
+  assert.match(f.messages.at(-1),/Импорт ожидает ручную конвертацию/);
+});
+
+test('confirmed request during a history page yields only after persisting the new history cursor',()=>{
+  const f=manualPriorityFixture({bookId:'book',sheetId:'1',source:3,next:2,generation:'g',phase:'running',retries:0,summaryRepaired:true,
+    history:{version:1,from:'2026-12-01',to:'2026-12-16',page:12,seen:100,done:false}});
+  f.setPending(false);f.c.MTS_WORK_HISTORY={version:1};
+  f.c.mtsWorkHistoryInit_=s=>s.history;
+  f.c.mtsWorkHistoryAccounts_=()=>({});
+  f.c.mtsWorkHistoryPage_=(_sh,s)=>{s.history.page++;s.history.seen+=20;f.setPending(true);};
+  f.c.mtsWrPage_=()=>{throw Error('must not begin online inventory');};
+  const result=f.c.mtsWorkloadContinue();
+  assert.equal(result.history.page,13);assert.equal(f.state().history.seen,120);
+  assert.equal(f.state().waitingForManualConversion,true);
+  assert.equal(f.state().retries,0);assert.equal(f.held(),false);assert.equal(f.scheduled.at(-1),60000);
+});

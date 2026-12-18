@@ -41,3 +41,27 @@ test('short page is not treated as exhausted; cursor advances by consumed record
  ctx.mtsWrPage_(sh,state,accounts);
  assert.equal(state.recordScan.done,true);assert.match(calls[0],/offset=250&limit=500$/);assert.match(calls[1],/offset=251&limit=500$/);
 });
+
+
+test('manual conversion yields inside a 500-record page, commits consumed rows and resumes from exact offset',()=>{
+ const state={generation:'g',history:{from:'2026-11-25',to:'2026-12-09'}};
+ const records=Array.from({length:500},(_,i)=>({id:22+i,name:'Math',createAt:'2026-12-09 12:00:00',eventSession:{id:33,createUser:{id:20,email:'outside@example.org'}}}));
+ const saved=[],notes=[],calls=[];
+ ctx.mtsRoomsApi_=(_method,path)=>{calls.push(path);return records.slice(Number(path.match(/offset=(\d+)/)[1]));};
+ ctx.mtsRoomsItems_=x=>x;ctx.mtsWorkHistoryMeta_=()=>meta;ctx.SpreadsheetApp={flush:()=>{}};
+ const sh={getLastRow:()=>9+saved.length,getMaxRows:()=>1000,
+   getRange:()=>({setNumberFormat:()=>{},setValues:x=>saved.push(...x),setNotes:x=>notes.push(...x),
+     getDisplayValues:()=>saved.slice(),getNotes:()=>notes.slice()})};
+ let probes=0;
+ ctx.mtsWrPage_(sh,state,accounts,Date.now()+60000,()=>++probes===2);
+ assert.equal(state.recordScan.offset,2);assert.equal(state.recordScan.seen,2);
+ assert.equal(state.recordScan.done,false);assert.equal(state.recordScan.previous,'');
+ assert.deepEqual(saved.map(x=>x[at('ID записи')]),['22','23']);
+ ctx.mtsWrPage_(sh,state,accounts,Date.now()+60000,()=>false);
+ assert.equal(state.recordScan.offset,500);assert.equal(state.recordScan.done,false);
+ assert.equal(saved.length,500);assert.equal(new Set(saved.map(x=>x[at('ID записи')])).size,500);
+ assert.deepEqual(saved.map(x=>x[at('ID записи')]),records.map(x=>String(x.id)));
+ assert.match(calls[1],/offset=2&limit=500$/);
+ ctx.mtsWrPage_(sh,state,accounts);assert.equal(state.recordScan.done,true);
+ assert.match(calls[2],/offset=500&limit=500$/);
+});
